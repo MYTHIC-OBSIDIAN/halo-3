@@ -13,9 +13,12 @@ and writes, for port/sdk/kernel/content.c's built-in content, a package folder n
 (the file name in lower case) holding sandbox.map, beside its .header (the port's package header: file and display
 names).
 
-Usage: variant_to_pc.py <sandbox.map from the 360 package> <output content folder> <file name> [display name]
+Usage: variant_to_pc.py [--stock] <sandbox.map from the 360 package> <output content folder> <file name> [display name]
+  --stock       list the variant like a stock map: author Bungie, no date or size (see stock_metadata)
   file name     the package's file name on the console (usermap...), which names the item to the game
   display name  default: the variant's own name (its metadata)
+       variant_to_pc.py --restock <converted sandbox.map>...
+                applies --stock to files this tool already converted, in place
 The sandbox.map comes out of the console's package with the port's STFS reader, e.g. the profile importer's code or
 port/sdk/kernel/stfs.c.
 """
@@ -97,6 +100,44 @@ def convert_blf(data):
     name = bytes(buf[metadata + 8:metadata + 40]).decode('utf-16-le').split('\0')[0]
     return bytes(buf), name  # anything after _eof (padding) is kept as it is
 
+# ---- stock-map metadata ----
+
+STOCK_AUTHOR = b'Bungie'
+
+def stock_metadata(buf, off):
+    """Make a converted (little-endian) s_saved_game_item_metadata_packed at off read like a stock map's.
+
+    The map list builds stock entries with saved_game_files_initialize_metadata(..., identifier 0, size 0)
+    (tu/interfacelibxbox/gui_selected_items_map.cpp): author is the Bungie global string, no author id, and
+    size 0, which makes saved_game_files_try_and_get_metadata_string leave the date and size lines blank.
+    """
+    buf[off + 0xa8:off + 0xb8] = STOCK_AUTHOR.ljust(16, b'\0')      # author
+    buf[off + 0xbc:off + 0xc0] = bytes(4)                           # author_is_online, zero fill
+    struct.pack_into('<QQQ', buf, off + 0xc0, 0, 0, 0)              # author_id, size_in_bytes, date
+
+def chunk_offsets(buf):
+    """Little-endian (converted) blf: {chunk type: body offset}."""
+    out = {}
+    off = 0
+    while off + 12 <= len(buf):
+        kind, size = struct.unpack_from('<II', buf, off)
+        kind = struct.pack('>I', kind).decode('latin-1')
+        out[kind] = off + 12
+        if kind == '_eof' or size < 12:
+            break
+        off += size
+    return out
+
+def restock(data):
+    """Apply stock_metadata to both metadata copies of a converted map variant: chdr's and the variant's own."""
+    buf = bytearray(data)
+    chunks = chunk_offsets(buf)
+    if 'chdr' not in chunks or 'mapv' not in chunks:
+        raise ValueError('not a converted map variant file: %s' % sorted(chunks))
+    stock_metadata(buf, chunks['chdr'] + 4)
+    stock_metadata(buf, chunks['mapv'] + 4)
+    return bytes(buf)
+
 # ---- the port's package folder and header ----
 
 def host_name(file_name):
@@ -115,13 +156,25 @@ def fnv1a(data):
     return h
 
 def main():
-    if len(sys.argv) < 4:
+    args = sys.argv[1:]
+    if args[:1] == ['--restock']:
+        for path in args[1:]:
+            data = restock(open(path, 'rb').read())
+            open(path, 'wb').write(data)
+            print('%s: listed as a stock map' % path)
+        return 0 if args[1:] else 1
+    stock = args[:1] == ['--stock']
+    if stock:
+        args = args[1:]
+    if len(args) < 3:
         print(__doc__)
         return 1
-    source, out_dir, file_name = sys.argv[1], sys.argv[2], sys.argv[3]
+    source, out_dir, file_name = args[0], args[1], args[2]
     data = open(source, 'rb').read()
     converted, name = convert_blf(data)
-    display = sys.argv[4] if len(sys.argv) > 4 else name
+    if stock:
+        converted = restock(converted)
+    display = args[3] if len(args) > 3 else name
     folder = os.path.join(out_dir, host_name(file_name))
     os.makedirs(folder, exist_ok=True)
     open(os.path.join(folder, 'sandbox.map'), 'wb').write(converted)
