@@ -622,6 +622,16 @@ EOF
       cp -R /src/port/packaging/builtin/. "$WIN_STAGE/bin/builtin/"
       find "$WIN_STAGE/bin/builtin" -type d -exec chmod 0755 {} +
       find "$WIN_STAGE/bin/builtin" -type f -exec chmod 0644 {} +
+      # Optional local media (not in the repository): build-pc/media/startup.mp4 is played by the launcher before
+      # the game starts, build-pc/media/achievement.wav replaces the achievement toast sound. bin/media, when present.
+      if [ -d /src/build-pc/media ]; then
+        install -d -m 0755 "$WIN_STAGE/bin/media"
+        for m in startup.mp4 achievement.wav; do
+          if [ -f "/src/build-pc/media/$m" ]; then
+            install -m 0644 "/src/build-pc/media/$m" "$WIN_STAGE/bin/media/$m"
+          fi
+        done
+      fi
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"

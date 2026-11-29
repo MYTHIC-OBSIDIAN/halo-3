@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <mfplay.h>
 
 #include "../sdk/kernel/storage.h"
 
@@ -2438,6 +2439,140 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     return g_ui.launch_after_ui;
 }
 
+// ---- the startup video: bin\media\startup.mp4, played fullscreen before the game starts ----
+// Media Foundation's player (mfplay.dll, loaded at run time so a Windows without Media Foundation still starts the
+// game). Any key, click or controller button skips it; a file that cannot be played is skipped silently.
+typedef HRESULT(WINAPI *mfp_create_fn)(LPCWSTR, BOOL, MFP_CREATION_OPTIONS, IMFPMediaPlayerCallback *, HWND,
+    IMFPMediaPlayer **);
+typedef DWORD(WINAPI *xinput_get_state_fn)(DWORD, void *);
+
+typedef struct {
+    IMFPMediaPlayerCallback iface;
+    volatile LONG done;
+} startup_video_callback;
+
+static HRESULT STDMETHODCALLTYPE svc_query_interface(IMFPMediaPlayerCallback *self, REFIID iid, void **out)
+{
+    (void)iid;
+    *out = self; // only the player asks, for IUnknown or IMFPMediaPlayerCallback
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE svc_add_ref(IMFPMediaPlayerCallback *self) { (void)self; return 2; }
+static ULONG STDMETHODCALLTYPE svc_release(IMFPMediaPlayerCallback *self) { (void)self; return 1; }
+static void STDMETHODCALLTYPE svc_on_event(IMFPMediaPlayerCallback *self, MFP_EVENT_HEADER *event)
+{
+    startup_video_callback *callback = (startup_video_callback *)self;
+    if (event->eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED || event->eEventType == MFP_EVENT_TYPE_ERROR ||
+        FAILED(event->hrEvent))
+        InterlockedExchange(&callback->done, 1);
+}
+static IMFPMediaPlayerCallbackVtbl g_startup_video_vtbl = {
+    svc_query_interface, svc_add_ref, svc_release, svc_on_event,
+};
+
+static IMFPMediaPlayer *g_startup_video_player;
+static volatile LONG g_startup_video_skip;
+
+static LRESULT CALLBACK startup_video_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        if (g_startup_video_player)
+            IMFPMediaPlayer_UpdateVideo(g_startup_video_player);
+        else
+            FillRect(dc, &ps.rcPaint, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        InterlockedExchange(&g_startup_video_skip, 1);
+        return 0;
+    case WM_SETCURSOR:
+        SetCursor(NULL);
+        return TRUE;
+    case WM_ERASEBKGND:
+        return 1;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void play_startup_video(void)
+{
+    wchar_t path[PATH_CAP];
+    if (!join_path(path, PATH_CAP, g_cfg.bin_dir, L"media\\startup.mp4") || !file_exists(path))
+        return;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); // Media Foundation's player needs COM (S_FALSE when it is up)
+    HMODULE mfplay = LoadLibraryW(L"mfplay.dll");
+    mfp_create_fn create = mfplay ? (mfp_create_fn)(void *)GetProcAddress(mfplay, "MFPCreateMediaPlayer") : NULL;
+    if (!create)
+        return;
+    HMODULE xinput = LoadLibraryW(L"xinput1_4.dll");
+    if (!xinput)
+        xinput = LoadLibraryW(L"xinput9_1_0.dll");
+    xinput_get_state_fn get_state = xinput ? (xinput_get_state_fn)(void *)GetProcAddress(xinput, "XInputGetState") : NULL;
+
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = startup_video_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = L"Halo3StartupVideo";
+    RegisterClassW(&wc);
+    // the monitor the launcher is on (else the primary)
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    HMONITOR monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+    if (!GetMonitorInfoW(monitor, &mi))
+        SetRect(&mi.rcMonitor, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"Halo 3", WS_POPUP | WS_VISIBLE, mi.rcMonitor.left,
+        mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, NULL, NULL,
+        wc.hInstance, NULL);
+    if (!hwnd)
+        return;
+    SetForegroundWindow(hwnd);
+    ShowCursor(FALSE);
+
+    startup_video_callback callback;
+    callback.iface.lpVtbl = &g_startup_video_vtbl;
+    callback.done = 0;
+    g_startup_video_skip = 0;
+    if (SUCCEEDED(create(path, TRUE, 0, &callback.iface, hwnd, &g_startup_video_player)) && g_startup_video_player) {
+        IMFPMediaPlayer_SetAspectRatioMode(g_startup_video_player, 1 /* MFVideoARMode_PreservePicture */);
+        const DWORD started = GetTickCount();
+        WORD held = 0xffff; // buttons already down when it starts do not skip it
+        while (!callback.done && !g_startup_video_skip && GetTickCount() - started < 60000) {
+            MsgWaitForMultipleObjects(0, NULL, FALSE, 16, QS_ALLINPUT);
+            MSG msg;
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (get_state) {
+                WORD down = 0;
+                for (DWORD pad = 0; pad < 4; pad++) {
+                    BYTE state[16]; // XINPUT_STATE: dwPacketNumber, then wButtons
+                    if (get_state(pad, state) == ERROR_SUCCESS)
+                        down |= (WORD)(state[4] | state[5] << 8);
+                }
+                if (down & ~held & 0xf030) // A B X Y, Start, Back
+                    g_startup_video_skip = 1;
+                held = down;
+            }
+        }
+        IMFPMediaPlayer_Stop(g_startup_video_player);
+        IMFPMediaPlayer_Shutdown(g_startup_video_player);
+        IMFPMediaPlayer_Release(g_startup_video_player);
+        g_startup_video_player = NULL;
+    }
+    ShowCursor(TRUE);
+    DestroyWindow(hwnd);
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&msg);
+}
+
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
 
@@ -2474,6 +2609,8 @@ static int launch_game(void) {
         MessageBoxW(NULL, L"bin\\halo3.exe was not found next to Halo3.exe.", L"Halo 3 - Missing Binary", MB_ICONERROR);
         return 1;
     }
+    // the console's own startup first, then the game's (bink\\intro_60.bik: Halo 3's or Halo 3 Mythic's)
+    play_startup_video();
 
     wchar_t cmd[CMD_CAP];
     const wchar_t *argv[] = { game_exe, NULL };

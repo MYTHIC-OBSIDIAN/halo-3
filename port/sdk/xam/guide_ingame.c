@@ -18,6 +18,7 @@ char *getenv(const char *name);
 #include "../input/pointer_viewport.h"
 #include "../online/invite.h"
 #include "../runtime/port_runtime.h"
+#include "../audio/port_audio.h"
 
 int guide_view_get_osk(guide_view *view, const char **grids, int *selected);
 const char *guide_osk_label(char key, int compact, char literal[2]);
@@ -599,7 +600,8 @@ PORT_MS_ABI int guide_ingame_toast_frame(unsigned long now, int drawable, guide_
         if (g_toasts.queue[0].kind == GUIDE_TOAST_INVITE)
             chime = GUIDE_SOUND_PARTY_UP;
         else if (g_toasts.queue[0].kind == GUIDE_TOAST_ACHIEVEMENT)
-            chime = GUIDE_SOUND_RANK_UP;
+            // bin/media/achievement.wav when the release has it (port_audio_overlay_play), else the promotion's
+            chime = port_audio_overlay_play() ? -1 : GUIDE_SOUND_RANK_UP;
     }
     g_toasts.last = now;
     g_toasts.last_drawable = drawable;
