@@ -685,12 +685,18 @@ static __forceinline long game_results_tracked_damage_type(unsigned char damage_
 }
 
 // @address 0x245168 ?game_results_insert_kill_event@@YAXJJE@Z
-// PC: Tank Dropper (SPA 83): a local player who, as the monitor in Forge (sandbox edit mode), kills another player. The
-// title update awards it on the Mythic maps alone (0x822ad978); here on any map.
+// PC: Tank Dropper (SPA 83): a local player who, as the monitor in Forge (sandbox edit mode), kills another player on a
+// Mythic map (Assembly, Citadel, Heretic, Longshore, Orbital, Sandbox), as the title update awards it (0x822ad978).
 extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
 extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
 static void game_results_award_tank_dropper(long killing_player_index, long dead_player_index)
 {
+    switch (g_current_game_results.map_id) {
+    case 490: case 740: case 720: case 440: case 500: case 730:
+        break;
+    default:
+        return;
+    }
     if (killing_player_index < 0 || killing_player_index >= 16 || killing_player_index == dead_player_index ||
         dead_player_index < 0 || !game_engine_sandbox_is_active() ||
         !game_engine_sandbox_is_player_in_edit_mode((unsigned long)killing_player_index))

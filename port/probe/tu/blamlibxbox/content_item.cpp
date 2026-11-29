@@ -31,6 +31,8 @@
 #include "cseries/async_xoverlapped.h"
 #include "saved_games/saved_game_files.h"
 #include "tag_files/files.h"
+#include "tag_files/files_windows.h"
+#include "tag_files/file_reference.h"
 #include "saved_games/content_item.h"
 #include "interface/controller_types.h"
 #include "saved_games/content_synchronization_globals_types.h"
@@ -422,13 +424,43 @@ static __forceinline long content_item_name_index_of(const c_static_wchar_string
 
 // PC: a line in the log for a content item whose metadata cannot be read (it is listed under no map then)
 extern "C" void port_write_error(const char *text);
-static void content_item_report_unreadable(const wchar_t *display_name)
+static void content_item_report_unreadable(const wchar_t *display_name, s_file_reference *file)
 {
-    char line[200] = "port: content: cannot read the metadata of '";
+    static const char k_hex[] = "0123456789abcdef";
+    char line[600] = "port: content: cannot read the metadata of '";
     unsigned long n = (unsigned long)strlen(line);
-    for (unsigned long i = 0; display_name[i] != 0 && n + 4 < sizeof(line); i++)
+    for (unsigned long i = 0; display_name[i] != 0 && n + 4 < 120; i++)
         line[n++] = display_name[i] < 0x80 ? (char)display_name[i] : '?';
     line[n++] = '\'';
+    // what the file gives: its path, the open's error, and the bytes of its _blf and chdr chunk headers
+    const char *path = file->path;
+    line[n++] = ' ';
+    for (unsigned long i = 0; path[i] != 0 && n < 300; i++)
+        line[n++] = path[i];
+    unsigned long error = 0;
+    unsigned char bytes[0x240];
+    memset(bytes, 0xcc, sizeof(bytes));
+    const bool opened = file_open(file, 1, &error);
+    bool read = false;
+    if (opened) {
+        read = file_read(file, sizeof(bytes), true, bytes);
+        file_close(file);
+    }
+    const char *state = !opened ? " open-error=" : !read ? " read-failed " : " bytes ";
+    for (unsigned long i = 0; state[i] != 0; i++)
+        line[n++] = state[i];
+    if (!opened) {
+        line[n++] = (char)('0' + (error % 10));
+    } else {
+        static const unsigned long k_offsets[] = { 0x00, 0x0c, 0x30, 0x3c, 0x40, 0xf0, 0x138 };
+        for (unsigned long k = 0; k < sizeof(k_offsets) / sizeof(k_offsets[0]); k++) {
+            for (unsigned long b = 0; b < 4; b++) {
+                line[n++] = k_hex[bytes[k_offsets[k] + b] >> 4];
+                line[n++] = k_hex[bytes[k_offsets[k] + b] & 15];
+            }
+            line[n++] = ' ';
+        }
+    }
     line[n++] = '\n';
     line[n] = 0;
     port_write_error(line);
@@ -455,7 +487,7 @@ extern "C" bool content_item_load_metadata(s_content_item *content_item)
                         wchar_t display_name[128];
                         c_static_wchar_string<128> name;
                         content_item->get_display_name(display_name, 128);
-                        content_item_report_unreadable(display_name); // PC
+                        content_item_report_unreadable(display_name, &file); // PC
                         name.set(display_name);
                         long index = content_item_name_index_of(&name, L"(");
                         if (index != -1) {

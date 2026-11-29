@@ -1435,6 +1435,12 @@ static void update_button_states(void) {
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.btn_odst) {
+        MoveWindow(g_ui.btn_odst, pad + (bw + gap) * 2, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_odst, SW_SHOW);
+        EnableWindow(g_ui.btn_odst, idle);
+        InvalidateRect(g_ui.btn_odst, NULL, FALSE);
+    }
     if (g_ui.combo_menu) {
         ShowWindow(g_ui.combo_menu, idle ? SW_SHOW : SW_HIDE);
         refresh_menu_combo();
@@ -2295,8 +2301,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
                                       hwnd, (HMENU)IDC_COMBO_MENU, hInst, NULL);
     if (g_ui.combo_menu) {
         SendMessageW(g_ui.combo_menu, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
-        SendMessageW(g_ui.combo_menu, CB_ADDSTRING, 0, (LPARAM)L"Halo 3 (Disc 1)");
-        SendMessageW(g_ui.combo_menu, CB_ADDSTRING, 0, (LPARAM)L"Halo 3: ODST (Disc 2)");
+        SendMessageW(g_ui.combo_menu, CB_ADDSTRING, 0, (LPARAM)L"Halo 3");
+        SendMessageW(g_ui.combo_menu, CB_ADDSTRING, 0, (LPARAM)L"Halo 3: Mythic");
         refresh_menu_combo();
     }
 
@@ -2319,6 +2325,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_play    = make_button(hwnd, hInst, IDC_BTN_PLAY,    L"Play Halo 3",     c0, y1, bw, bh);
     g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Select .ISO...",  c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
+    g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Add ODST Disc 2 DLC", c1 + (bw + gap), y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();
@@ -2365,7 +2372,14 @@ static int launch_game(void) {
     SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
     SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.custom_shader_pack ? g_cfg.shader_pack : NULL);
     wchar_t odst_menu[PATH_CAP];
-    SetEnvironmentVariableW(L"HALO3_MAINMENU", g_cfg.main_menu && odst_main_menu_path(odst_menu) ? odst_menu : NULL);
+    const int mythic_menu = g_cfg.main_menu && odst_main_menu_path(odst_menu);
+    SetEnvironmentVariableW(L"HALO3_MAINMENU", mythic_menu ? odst_menu : NULL);
+    // and Disc 2's own startup video with it (bink\intro_60.bik, dumped beside its mainmenu.map)
+    wchar_t odst_intro[PATH_CAP], odst_dir[PATH_CAP];
+    const int mythic_intro = mythic_menu && join_path(odst_dir, PATH_CAP, g_cfg.data_dir, L"dlc\\odst_mythic") &&
+                             join_path(odst_intro, PATH_CAP, odst_dir, L"intro_60.bik") &&
+                             GetFileAttributesW(odst_intro) != INVALID_FILE_ATTRIBUTES;
+    SetEnvironmentVariableW(L"HALO3_INTRO", mythic_intro ? odst_intro : NULL);
     if (g_cfg.profile_name[0] && !gamertag_ieq(g_cfg.profile_name, "Player 1")) {
         wchar_t wprof[64] = {0};
         MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name, -1, wprof, 63);

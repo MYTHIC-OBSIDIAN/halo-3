@@ -946,6 +946,13 @@ int main(int argc, char **argv)
         } else {
             printf("ok\n");
         }
+        printf("[INTRO] Startup video | intro_60.bik ... ");
+        fflush(stdout);
+        snprintf(out, sizeof(out), "%s%cintro_60.bik", dst_dir, PATH_SEP);
+        if (extract_one(&ex, "bink/intro_60.bik", out, 0, "intro_60") != 0)
+            printf("not on this disc (the Halo 3 one plays)\n"); // not a failure
+        else
+            printf("ok\n");
         printf("[ XEX ] Executable   | default.xex ... ");
         fflush(stdout);
         snprintf(out, sizeof(out), "%s%cdefault.xex", dst_dir, PATH_SEP);
