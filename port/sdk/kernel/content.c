@@ -19,6 +19,11 @@
 //     package's size: a changed package is installed again). The drive is that directory;
 //   - directories in the drop-in directory: a package already extracted, named and displayed as the directory is
 //     (at most 40 printable ASCII characters a drive name can hold), its drive the directory itself.
+// Built-in content: the STFS package files in "content" beside the game's executable (bin/content in a release), of
+// this title and a saved-game type (map and game variants, films, screenshots: XCONTENTTYPE_SAVEDGAME), are listed
+// to every profile after its own packages, named by their file names and displayed by their headers' names, and
+// opened as downloadable content is (installed once into <data>/dlc_cache/<content id>/). A profile's own package of
+// the same file name comes first. Like downloadable content they are read-only and cannot be deleted.
 // Both are read-only, as downloaded content is on a console: they open with XCONTENTFLAG_OPENEXISTING or
 // OPENALWAYS; a CREATENEW finds them (ERROR_ALREADY_EXISTS); CREATEALWAYS, TRUNCATEEXISTING, XContentDelete and any
 // write through the drive are ERROR_ACCESS_DENIED. A name found in several places is the first: the type directory's
@@ -55,6 +60,7 @@ void PORT_MS_ABI Sleep(port_dword milliseconds); // kernel_linux.c, win32_window
 #define PORT_CONTENT_HOST_ENTRY 256                              // a host directory entry's name and its terminator
 #define PORT_CONTENT_DLC_NAME 40                                 // a drop-in directory's longest name
 #define PORT_XCONTENTTYPE_MARKETPLACE 2ul
+#define PORT_XCONTENTTYPE_SAVEDGAME 1ul
 
 enum { k_create_new = 1, k_create_always, k_open_existing, k_open_always, k_truncate_existing };
 enum { k_disposition_none, k_disposition_created, k_disposition_opened };
@@ -327,10 +333,50 @@ static port_dword port_make_package(const char *directory, const char *header, c
 // ---- downloadable content: where it comes from ----
 
 enum { k_source_package, k_source_stfs, k_source_folder };
+enum { k_place_type, k_place_drop, k_place_builtin }; // where a listed package was found
+
+// Built-in content (above): the saved games every profile is given.
+static int port_is_builtin(unsigned long long owner, port_dword content_type)
+{
+    return owner != 0 && content_type == PORT_XCONTENTTYPE_SAVEDGAME;
+}
+
+// The built-in content directory: "content" beside the executable.
+static int port_builtin_directory(char path[PORT_STORAGE_PATH])
+{
+    char executable[PORT_STORAGE_PATH];
+    if (!port_host_executable_directory(executable, sizeof(executable)))
+        return 0;
+    const char tail[] = { PORT_HOST_SEPARATOR, 'c', 'o', 'n', 't', 'e', 'n', 't', 0 };
+    port_size length = 0;
+    path[0] = 0;
+    return port_append(path, &length, executable) && port_append(path, &length, tail);
+}
+
+// A built-in package file's name, the file name the title sees: 1 to PORT_CONTENT_FILE_NAME of A-Z a-z 0-9 _ - .
+static int port_builtin_file_name(const char *name)
+{
+    port_size length = port_length(name);
+    if (length == 0 || length > PORT_CONTENT_FILE_NAME || name[0] == '.')
+        return 0;
+    for (port_size i = 0; i < length; i++) {
+        const char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+              c == '.'))
+            return 0;
+    }
+    return 1;
+}
 
 static int port_is_dlc(unsigned long long owner, port_dword content_type)
 {
     return owner == 0 && content_type == PORT_XCONTENTTYPE_MARKETPLACE;
+}
+
+// Whether packages of this owner and type can come from a read-only place (downloadable or built-in content).
+static int port_has_read_only_sources(unsigned long long owner, port_dword content_type)
+{
+    return port_is_dlc(owner, content_type) || port_is_builtin(owner, content_type);
 }
 
 static int port_same_name_ignoring_case(const char *a, const char *b)
@@ -674,7 +720,7 @@ port_dword PORT_MS_ABI port_content_open(const char *root, const port_content_pa
     port_dword result = port_package_paths(package, directory, header);
     if (result != PORT_ERROR_SUCCESS)
         return result;
-    if (port_is_dlc(package->owner, package->content_type)) {
+    if (port_has_read_only_sources(package->owner, package->content_type)) {
         int kind = k_source_package;
         char source[PORT_STORAGE_PATH];
         port_content_lock();
@@ -784,8 +830,9 @@ port_dword PORT_MS_ABI port_content_delete(const port_content_package *package)
     char source[PORT_STORAGE_PATH];
     port_content_lock();
     if (!port_host_directory_exists(directory))
-        result = port_is_dlc(package->owner, package->content_type) && port_dlc_resolve(package, &kind, source)
-                     ? PORT_ERROR_ACCESS_DENIED // downloadable content: the game does not delete it
+        result = port_has_read_only_sources(package->owner, package->content_type) &&
+                         port_dlc_resolve(package, &kind, source)
+                     ? PORT_ERROR_ACCESS_DENIED // downloadable or built-in content: never deleted
                      : PORT_ERROR_FILE_NOT_FOUND;
     else if (port_directory_is_open(directory))
         result = PORT_ERROR_SHARING_VIOLATION;
@@ -804,7 +851,7 @@ port_dword PORT_MS_ABI port_content_delete(const port_content_package *package)
 typedef struct port_list_item {
     char name[PORT_CONTENT_FILE_NAME + 1];   // the file name the title sees, terminated
     unsigned char kind;                      // k_source_package, k_source_stfs, k_source_folder
-    unsigned char dropped;                   // found in the drop-in directory (else the type directory)
+    unsigned char dropped;                   // where it was found: k_place_type, k_place_drop or k_place_builtin
     char entry[PORT_CONTENT_HOST_ENTRY];     // its host directory entry
 } port_list_item;
 
@@ -814,9 +861,11 @@ typedef struct port_listing {
     port_dword seen;  // packages found
     char type_directory[PORT_STORAGE_PATH];
     char drop_directory[PORT_STORAGE_PATH]; // "" when the listing has none
+    char builtin_directory[PORT_STORAGE_PATH]; // "" when the listing has none
     // the directory being visited
     int dropped;
     int dlc;
+    int builtin;
     port_dword title_id, content_type;
 } port_listing;
 
@@ -858,9 +907,26 @@ static void port_list_add(port_listing *listing, const char *name, int kind, con
     listing->count++;
 }
 
+// The directory a listed package was found in.
+static const char *port_list_directory(const port_listing *listing, int place)
+{
+    return place == k_place_drop ? listing->drop_directory
+         : place == k_place_builtin ? listing->builtin_directory
+                                    : listing->type_directory;
+}
+
 static int port_list_visit(void *context, const char *name, int is_directory)
 {
     port_listing *listing = (port_listing *)context;
+    if (listing->dropped == k_place_builtin) {
+        // built-in content: STFS package files of the title and type, named by their file names
+        char path[PORT_STORAGE_PATH], package_name[PORT_CONTENT_DLC_NAME + 1];
+        port_stfs_summary summary;
+        if (!is_directory && port_builtin_file_name(name) && port_join(path, listing->builtin_directory, name) &&
+            port_peek_package(path, listing->title_id, listing->content_type, &summary, package_name))
+            port_list_add(listing, name, k_source_stfs, name);
+        return 1;
+    }
     if (is_directory && listing->dropped) {
         if (port_dlc_folder_name(name))
             port_list_add(listing, name, k_source_folder, name);
@@ -881,7 +947,7 @@ static int port_list_visit(void *context, const char *name, int is_directory)
         // a file: an STFS package of the title's downloadable content
         char path[PORT_STORAGE_PATH], package_name[PORT_CONTENT_DLC_NAME + 1];
         port_stfs_summary summary;
-        const char *directory = listing->dropped ? listing->drop_directory : listing->type_directory;
+        const char *directory = port_list_directory(listing, listing->dropped);
         if (port_join(path, directory, name) &&
             port_peek_package(path, listing->title_id, listing->content_type, &summary, package_name))
             port_list_add(listing, package_name, k_source_stfs, name);
@@ -896,20 +962,28 @@ static port_dword port_list_sources(unsigned long long owner, port_dword title_i
     port_size length = 0;
     listing->count = listing->seen = 0;
     listing->dlc = port_is_dlc(owner, content_type);
+    listing->builtin = port_is_builtin(owner, content_type);
+    listing->builtin_directory[0] = 0;
     listing->title_id = title_id;
     listing->content_type = content_type;
     listing->drop_directory[0] = 0;
     if (!port_type_directory(owner, title_id, content_type, listing->type_directory, &length))
         return PORT_ERROR_PATH_NOT_FOUND;
-    listing->dropped = 0;
+    listing->dropped = k_place_type;
     port_dword result = port_host_list_directory(listing->type_directory, port_list_visit, listing);
     if (result == PORT_ERROR_PATH_NOT_FOUND)
         result = PORT_ERROR_SUCCESS; // nothing of this type yet
     if (result == PORT_ERROR_SUCCESS && listing->dlc && port_drop_directory(listing->drop_directory)) {
-        listing->dropped = 1;
+        listing->dropped = k_place_drop;
         const port_dword dropped = port_host_list_directory(listing->drop_directory, port_list_visit, listing);
         if (dropped != PORT_ERROR_PATH_NOT_FOUND)
             result = dropped;
+    }
+    if (result == PORT_ERROR_SUCCESS && listing->builtin && port_builtin_directory(listing->builtin_directory)) {
+        listing->dropped = k_place_builtin;
+        const port_dword builtin = port_host_list_directory(listing->builtin_directory, port_list_visit, listing);
+        if (builtin != PORT_ERROR_PATH_NOT_FOUND)
+            result = builtin;
     }
     return result;
 }
@@ -929,7 +1003,7 @@ static int port_dlc_resolve(const port_content_package *package, int *kind, char
         if (item->kind == k_source_package || port_compare_names_ignoring_case(item->name, file_name) != 0)
             continue;
         *kind = item->kind;
-        return port_join(source, item->dropped ? listing->drop_directory : listing->type_directory, item->entry);
+        return port_join(source, port_list_directory(listing, item->dropped), item->entry);
     }
     return 0;
 }
@@ -952,7 +1026,7 @@ port_dword PORT_MS_ABI port_content_list(unsigned long long owner, port_dword ti
             package->title_id = title_id;
             package->content_type = content_type;
             __builtin_memcpy(package->file_name, item->name, PORT_CONTENT_FILE_NAME);
-            const char *directory = item->dropped ? listing->drop_directory : listing->type_directory;
+            const char *directory = port_list_directory(listing, item->dropped);
             char path[PORT_STORAGE_PATH], real_name[PORT_CONTENT_HOST_NAME], package_name[PORT_CONTENT_DLC_NAME + 1];
             port_content_package named = *package;
             port_stfs_summary summary;
@@ -976,6 +1050,19 @@ port_dword PORT_MS_ABI port_content_list(unsigned long long owner, port_dword ti
     }
     port_content_unlock();
     return result;
+}
+
+port_dword PORT_MS_ABI port_content_read_only(const port_content_package *package)
+{
+    char directory[PORT_STORAGE_PATH], header[PORT_STORAGE_PATH], source[PORT_STORAGE_PATH];
+    int kind = k_source_package;
+    if (package == 0 || port_package_paths(package, directory, header) != PORT_ERROR_SUCCESS ||
+        !port_has_read_only_sources(package->owner, package->content_type))
+        return 0;
+    port_content_lock();
+    const int read_only = !port_host_directory_exists(directory) && port_dlc_resolve(package, &kind, source);
+    port_content_unlock();
+    return read_only ? 1u : 0u;
 }
 
 port_dword PORT_MS_ABI port_content_dlc_read_file(const char *folder, const char *file, void *buffer,

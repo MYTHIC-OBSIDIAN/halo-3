@@ -3,9 +3,9 @@
   <assemblyIdentity
     version="1.0.0.0"
     processorArchitecture="*"
-    name="Halo3.PC.Port.Launcher"
+    name="Halo3.Launcher"
     type="win32"/>
-  <description>Halo 3 Native PC Port</description>
+  <description>Halo 3</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity

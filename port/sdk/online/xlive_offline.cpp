@@ -675,6 +675,20 @@ DWORD XContentDelete(DWORD dwUserIndex, const XCONTENT_DATA *pContentData, PXOVE
     return complete_xam(pOverlapped, result);
 }
 
+// Not an XDK call: whether user `dwUserIndex`'s package is read-only (built-in or downloadable content, which the game
+// opens but must not rename or delete: port/sdk/kernel/content.h). The map and variant pickers ask before they offer to
+// (port/probe/tu/interfacelibxbox/gui_screen_pregame_selection.cpp).
+BOOL port_xcontent_read_only(DWORD dwUserIndex, const XCONTENT_DATA *pContentData)
+{
+    unsigned long long owner = 0;
+    if (pContentData == 0 || pContentData->DeviceID != PORT_CONTENT_DEVICE_HARD_DRIVE ||
+        content_owner(dwUserIndex, pContentData->dwContentType, &owner) != ERROR_SUCCESS)
+        return FALSE;
+    port_content_package package;
+    package_from_content_data(pContentData, owner, &package);
+    return port_content_read_only(&package) ? TRUE : FALSE;
+}
+
 DWORD XMarketplaceCreateAssetEnumerator(DWORD dwUserIndex, DWORD cItem, PDWORD pcbBuffer, PHANDLE phEnum)
 {
     (void)dwUserIndex; (void)cItem;

@@ -4,8 +4,7 @@
 // controller signs its own user in), any other request the pane of the controller that opened it. A pane is a stack of
 // pages (the first is the request's; the menu leads to others), each a list of items with one selected, built from the
 // state it shows (the profiles, the request) whenever it is drawn or acted on. Pages:
-//   menu           Resume Game, Profiles, Achievements, Friends, Recent Players, Messages, Settings, Copy
-//                  Lobby Code, Join by Lobby Code, Sign Out
+//   menu           Resume Game, Profiles, Achievements, Settings, Sign Out, Close Game
 //   sign-in        each profile (one signed in on another controller cannot be chosen), Sign in to SlopBoxLive (when a Live
 //                  server is configured and this slot is offline), Create Profile, Sign in as Guest (when XShowSigninUI
 //                  or XEnableGuestSignin requests guest sign-in and a profile is signed in to sponsor one), Sign Out
@@ -883,29 +882,6 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
     }
 }
 
-// The menu's lobby items: Copy Lobby Code (while the players are in a lobby another console can join), Join by Lobby
-// Code (a profile signed in to join with).
-static void lobby_items(const port_profile_user_info *info, guide_item *items, int *count)
-{
-    const char *why = "";
-    guide_item *item = &items[(*count)++];
-    item->id = ITEM_LOBBY_CODE;
-    copy(item->text, GUIDE_LABEL, "Copy Lobby Code");
-    port_invite_lobby lobby;
-    item->enabled = port_invite_current_lobby(&lobby, &why);
-    item->why = why;
-    if (item->enabled) {
-        copy(item->detail, GUIDE_LABEL, lobby.session_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
-        copy(item->about, sizeof(item->about), "Copies a code that lets a friend join this lobby from their Guide.");
-    }
-    item = &items[(*count)++];
-    item->id = ITEM_JOIN_CODE;
-    copy(item->text, GUIDE_LABEL, "Join by Lobby Code");
-    item->enabled = info->kind != PORT_SIGNIN_NONE;
-    item->why = "Sign in to a profile first.";
-    copy(item->about, sizeof(item->about), "Joins a friend's lobby with the code they copied from their Guide.");
-}
-
 // The friends list (Live) as items: Copy Lobby Code first on the Invite to Game page.
 static void friend_items(int blade, guide_item *items, int *count)
 {
@@ -1346,19 +1322,13 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             const char *text;
         } k_menu[] = {
             { ITEM_RESUME, 0, "Resume Game" },
-            { ITEM_CONNECT_LIVE, 0, 0 },
             { ITEM_PROFILES, 0, "Profiles" },
             { ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
-            { ITEM_BLADE, GUIDE_BLADE_FRIENDS, "Friends" },
-            { ITEM_BLADE, GUIDE_BLADE_PLAYERS, "Recent Players" },
-            { ITEM_BLADE, GUIDE_BLADE_MESSAGES, "Messages" },
             { ITEM_BLADE, GUIDE_BLADE_SETTINGS, "Settings" },
         };
+        // the menu is these four, then Sign Out (when signed in) and Close Game: no Live, friends, players,
+        // messages or lobby codes (System Link and splitscreen only)
         for (unsigned i = 0; i < sizeof(k_menu) / sizeof(k_menu[0]); i++) {
-            if (k_menu[i].id == ITEM_CONNECT_LIVE) {
-                add_live_signin(user, &info, items, &count);
-                continue;
-            }
             guide_item *item = &items[count++];
             item->id = k_menu[i].id;
             item->arg = (unsigned long)k_menu[i].blade;
@@ -1371,15 +1341,8 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                        info.kind == PORT_SIGNIN_GUEST) {
                 item->enabled = 0;
                 item->why = "Guests do not earn achievements.";
-            } else if (item->id == ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_MESSAGES) {
-                const unsigned long invites = port_invite_inbox_count();
-                if (invites != 0) {
-                    append_number(item->detail, GUIDE_LABEL, invites);
-                    append(item->detail, GUIDE_LABEL, invites == 1 ? " game invite" : " game invites");
-                }
             }
         }
-        lobby_items(&info, items, &count);
         if (info.kind != PORT_SIGNIN_NONE) {
             guide_item *item = &items[count++];
             item->id = ITEM_SIGN_OUT;

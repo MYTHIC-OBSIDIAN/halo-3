@@ -32,12 +32,12 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "Halo 3 PC Port"
-            VALUE "FileDescription", "Halo 3 (Native PC Port)"
+            VALUE "CompanyName", "Halo 3"
+            VALUE "FileDescription", "Halo 3"
             VALUE "FileVersion", HALO3_RC_VER_STR
             VALUE "InternalName", "Halo3"
             VALUE "OriginalFilename", "Halo3.exe"
-            VALUE "ProductName", "Halo 3 PC Port"
+            VALUE "ProductName", "Halo 3"
             VALUE "ProductVersion", HALO3_RC_VER_STR
         END
     END

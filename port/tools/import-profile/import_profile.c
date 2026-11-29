@@ -12,8 +12,13 @@
 // xlive_offline.cpp): profile_settings.bin ("H3PS") and achievements.bin ("H3AC"). This tool writes all three.
 //
 // Usage: import-profile <profile package | folder holding one> [data folder] [--gamertag NAME] [--force]
+//
+// Built with IMPORT_PROFILE_GUI it is "Import 360 Profile.exe", beside Halo3.exe: it asks for the profile's folder (a
+// copied Content\<XUID> folder, or any folder holding the profile package), imports it into data\ beside it, and says
+// what it did; the launcher's gamertag list shows the profile the next time its window is activated.
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +36,14 @@
 #define mkdir_one(p) _mkdir(p)
 #define stat64_t struct __stat64
 #define stat64_fn _stat64
+#ifdef IMPORT_PROFILE_GUI
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shlobj.h>
+#else
 __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *filename, unsigned long size);
 __declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to, unsigned long flags);
+#endif
 static int str_ieq(const char *a, const char *b) { return _stricmp(a, b) == 0; }
 #else
 #include <dirent.h>
@@ -48,6 +59,27 @@ static int str_ieq(const char *a, const char *b) { return strcasecmp(a, b) == 0;
 #endif
 
 #define PATH_CAP 1024
+
+// Everything the import says, kept for the caller to print (the tool) or show (the app).
+static char g_report[8192];
+static size_t g_report_length;
+
+static void report(const char *format, ...)
+{
+    if (g_report_length >= sizeof(g_report) - 1)
+        return;
+    va_list args;
+    va_start(args, format);
+    const int n = vsnprintf(g_report + g_report_length, sizeof(g_report) - g_report_length, format, args);
+    va_end(args);
+    if (n > 0)
+        g_report_length += (size_t)n < sizeof(g_report) - g_report_length ? (size_t)n : sizeof(g_report) - 1 - g_report_length;
+}
+
+#define IMPORT_OK 0
+#define IMPORT_FAILED 1
+#define IMPORT_EXISTS 2 // the profile already has progress: --force replaces it
+#define IMPORT_HELP 100
 #define HALO3_TITLE_ID 0x4D5307E6u
 #define PROFILE_CONTENT_TYPE 0x00010000u
 #define GAMERTAG_MAX 15
@@ -439,7 +471,7 @@ static port_stfs g_package;
 
 static void usage(const char *self)
 {
-    fprintf(stderr,
+    report(
         "Halo 3 Xbox 360 profile importer\n"
         "Copies an Xbox 360 profile's Halo 3 progress (campaign, skulls, controls, emblem, service tag,\n"
         "achievements) into the port's data folder as a local profile with the same gamertag.\n\n"
@@ -455,12 +487,12 @@ static void usage(const char *self)
         self);
 }
 
-int main(int argc, char **argv)
+static int import_run(int argc, char **argv)
 {
     const char *source = NULL, *data_arg = NULL, *gamertag_arg = NULL;
     int force = 0;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { usage(argv[0]); return 0; }
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) { usage(argv[0]); return IMPORT_HELP; }
         else if (strcmp(argv[i], "--force") == 0) force = 1;
         else if (strcmp(argv[i], "--gamertag") == 0 && i + 1 < argc) gamertag_arg = argv[++i];
         else if (!source) source = argv[i];
@@ -474,27 +506,27 @@ int main(int argc, char **argv)
         char probe[PATH_CAP];
         if (!(join(probe, source, "FFFE07D1") && is_dir(probe) && find_in_dir(probe, package_path, 2)) &&
             !find_in_dir(source, package_path, 3)) {
-            fprintf(stderr, "error: no Xbox 360 profile package found in %s\n", source);
+            report("error: no Xbox 360 profile package found in %s\n", source);
             return 1;
         }
     } else if (snprintf(package_path, sizeof(package_path), "%s", source) >= (int)sizeof(package_path)) {
-        fprintf(stderr, "error: path too long\n");
+        report("error: path too long\n");
         return 1;
     }
 
     FILE *f = fopen(package_path, "rb");
-    if (!f) { fprintf(stderr, "error: cannot open %s: %s\n", package_path, strerror(errno)); return 1; }
+    if (!f) { report("error: cannot open %s: %s\n", package_path, strerror(errno)); return 1; }
     fseek64(f, 0, SEEK_END);
     const long long package_size = ftell64(f);
     unsigned long err = port_stfs_open(&g_package, package_read, f, (unsigned long long)package_size, 1);
     if (err != 0) {
-        fprintf(stderr, "error: %s is not a readable STFS package (error %lu%s)\n", package_path, err,
+        report("error: %s is not a readable STFS package (error %lu%s)\n", package_path, err,
             err == 1392 ? ": a hash does not match, the file is damaged" : "");
         fclose(f);
         return 1;
     }
     if (g_package.summary.content_type != PROFILE_CONTENT_TYPE) {
-        fprintf(stderr, "error: %s is not a profile (content type %08lX)\n", package_path, g_package.summary.content_type);
+        report("error: %s is not a profile (content type %08lX)\n", package_path, g_package.summary.content_type);
         fclose(f);
         return 1;
     }
@@ -511,14 +543,14 @@ int main(int argc, char **argv)
         if (account < 0 || g_package.entries[account].size != sizeof(file) ||
             port_stfs_read(&g_package, (unsigned long)account, 0, file, sizeof(file), &got) != 0 ||
             got != sizeof(file) || !account_gamertag(file, sizeof(file), tag)) {
-            fprintf(stderr, "error: cannot read the profile's gamertag; give one with --gamertag\n");
+            report("error: cannot read the profile's gamertag; give one with --gamertag\n");
             fclose(f);
             return 1;
         }
         snprintf(gamertag, sizeof(gamertag), "%s", tag);
     }
     if (!gamertag_valid(gamertag)) {
-        fprintf(stderr, "error: the gamertag \"%s\" is not one the port accepts (a letter, then letters, digits and\n"
+        report("error: the gamertag \"%s\" is not one the port accepts (a letter, then letters, digits and\n"
                         "single spaces, at most 15); choose one with --gamertag\n", gamertag);
         fclose(f);
         return 1;
@@ -527,7 +559,7 @@ int main(int argc, char **argv)
         char builtin[16];
         snprintf(builtin, sizeof(builtin), "Player %d", n);
         if (str_ieq(gamertag, builtin)) {
-            fprintf(stderr, "error: \"%s\" is a built-in profile's name; choose another with --gamertag\n", gamertag);
+            report("error: \"%s\" is a built-in profile's name; choose another with --gamertag\n", gamertag);
             fclose(f);
             return 1;
         }
@@ -536,7 +568,7 @@ int main(int argc, char **argv)
     // Halo 3's GPD
     const long entry = port_stfs_find(&g_package, "4D5307E6.gpd");
     if (entry < 0) {
-        fprintf(stderr, "error: this profile has never played Halo 3 (no 4D5307E6.gpd)\n");
+        report("error: this profile has never played Halo 3 (no 4D5307E6.gpd)\n");
         fclose(f);
         return 1;
     }
@@ -544,14 +576,14 @@ int main(int argc, char **argv)
     unsigned char *gpd = (unsigned char *)malloc(gpd_size ? gpd_size : 1);
     unsigned int done = 0;
     if (!gpd || port_stfs_read(&g_package, (unsigned long)entry, 0, gpd, gpd_size, &done) != 0 || done != gpd_size) {
-        fprintf(stderr, "error: cannot read 4D5307E6.gpd from the profile\n");
+        report("error: cannot read 4D5307E6.gpd from the profile\n");
         fclose(f);
         return 1;
     }
     fclose(f);
 
     xdbf x;
-    if (!xdbf_open(&x, gpd, gpd_size)) { fprintf(stderr, "error: 4D5307E6.gpd is not an XDBF database\n"); return 1; }
+    if (!xdbf_open(&x, gpd, gpd_size)) { report("error: 4D5307E6.gpd is not an XDBF database\n"); return 1; }
 
     unsigned char block[BLOCK_SIZE];
     int have_block = 0;
@@ -561,7 +593,7 @@ int main(int argc, char **argv)
         uint32_t ns, length;
         uint64_t id;
         const unsigned char *b;
-        if (!xdbf_entry(&x, i, &ns, &id, &b, &length)) { fprintf(stderr, "error: 4D5307E6.gpd is damaged\n"); return 1; }
+        if (!xdbf_entry(&x, i, &ns, &id, &b, &length)) { report("error: 4D5307E6.gpd is damaged\n"); return 1; }
         if ((id >> 32) != 0) continue; // the sync list and sync data entries
         if (ns == 3 && id == SETTING_TITLE_SPECIFIC1 && length >= 24 && b[8] == XUSER_DATA_TYPE_BINARY) {
             const uint32_t size = be32(b + 16);
@@ -569,7 +601,7 @@ int main(int argc, char **argv)
                 memcpy(block, b + 24, BLOCK_SIZE);
                 have_block = 1;
             } else {
-                fprintf(stderr, "warning: Halo 3's saved settings are not the version this build reads (%u bytes, "
+                report("warning: Halo 3's saved settings are not the version this build reads (%u bytes, "
                                 "version %u); campaign progress and controls are not imported\n",
                     size, length >= 28 ? be32(b + 24) : 0);
             }
@@ -589,14 +621,14 @@ int main(int argc, char **argv)
     }
     free(gpd);
     if (!have_block && achievement_count == 0) {
-        fprintf(stderr, "error: the profile holds no Halo 3 progress to import\n");
+        report("error: the profile holds no Halo 3 progress to import\n");
         return 1;
     }
 
     // where it goes
     char data_dir[PATH_CAP];
     if (data_arg) snprintf(data_dir, sizeof(data_dir), "%s", data_arg);
-    else if (!default_data_dir(data_dir)) { fprintf(stderr, "error: no data folder; pass one\n"); return 1; }
+    else if (!default_data_dir(data_dir)) { report("error: no data folder; pass one\n"); return 1; }
     const uint64_t xuid = gamertag_xuid(gamertag);
     char xuid_hex[17];
     snprintf(xuid_hex, sizeof(xuid_hex), "%016llX", (unsigned long long)xuid);
@@ -606,7 +638,7 @@ int main(int argc, char **argv)
     if (!join(profiles_dir, data_dir, "profiles") || !join(profile_dir, profiles_dir, xuid_hex) ||
         !join(catalog_path, profiles_dir, "catalog.txt") || !join(settings_path, profile_dir, "profile_settings.bin") ||
         !join(achievements_path, profile_dir, "achievements.bin")) {
-        fprintf(stderr, "error: path too long\n");
+        report("error: path too long\n");
         return 1;
     }
 
@@ -617,13 +649,13 @@ int main(int argc, char **argv)
     int listed = 0, lines = 0;
     if (catalog) {
         if (catalog_size < header_len || memcmp(catalog, CATALOG_HEADER, header_len) != 0) {
-            fprintf(stderr, "error: %s is not a catalog this tool understands; not changed\n", catalog_path);
+            report("error: %s is not a catalog this tool understands; not changed\n", catalog_path);
             return 1;
         }
         for (size_t at = header_len; at < catalog_size;) {
             const char *line = (const char *)catalog + at;
             const char *end = memchr(line, '\n', catalog_size - at);
-            if (!end || end - line < 18) { fprintf(stderr, "error: %s is damaged; not changed\n", catalog_path); return 1; }
+            if (!end || end - line < 18) { report("error: %s is damaged; not changed\n", catalog_path); return 1; }
             char name[32] = { 0 };
             snprintf(name, sizeof(name), "%.*s", (int)(end - line - 17), line + 17);
             int match_xuid = 1;
@@ -634,7 +666,7 @@ int main(int argc, char **argv)
             }
             if (match_xuid) listed = 1;
             else if (str_ieq(name, gamertag)) {
-                fprintf(stderr, "error: the data folder already has a profile named \"%s\" with another XUID; "
+                report("error: the data folder already has a profile named \"%s\" with another XUID; "
                                 "choose another name with --gamertag\n", gamertag);
                 return 1;
             }
@@ -643,28 +675,28 @@ int main(int argc, char **argv)
         }
     }
     if (!listed && lines >= CATALOG_CREATED_MAX) {
-        fprintf(stderr, "error: the data folder already has the most profiles the port lists (%d)\n", CATALOG_CREATED_MAX);
+        report("error: the data folder already has the most profiles the port lists (%d)\n", CATALOG_CREATED_MAX);
         return 1;
     }
 
     // existing progress for that profile
     if (is_file(settings_path) || is_file(achievements_path)) {
         if (!force) {
-            fprintf(stderr, "error: the profile \"%s\" already has progress in %s\n"
+            report("error: the profile \"%s\" already has progress in %s\n"
                             "       pass --force to replace it (the old files are kept as .bak)\n", gamertag, profile_dir);
-            return 1;
+            return IMPORT_EXISTS;
         }
         const char *paths[2] = { settings_path, achievements_path };
         for (int k = 0; k < 2; k++) {
             char bak[PATH_CAP];
             if (is_file(paths[k]) && snprintf(bak, sizeof(bak), "%s.bak", paths[k]) < (int)sizeof(bak)) {
                 remove(bak);
-                if (rename(paths[k], bak) != 0) { fprintf(stderr, "error: cannot back up %s\n", paths[k]); return 1; }
+                if (rename(paths[k], bak) != 0) { report("error: cannot back up %s\n", paths[k]); return 1; }
             }
         }
     }
 
-    if (make_dirs(profile_dir) != 0) { fprintf(stderr, "error: cannot create %s\n", profile_dir); return 1; }
+    if (make_dirs(profile_dir) != 0) { report("error: cannot create %s\n", profile_dir); return 1; }
 
     // profile_settings.bin: one record, TITLE_SPECIFIC1 (xlive_offline.cpp's format)
     if (have_block) {
@@ -682,7 +714,7 @@ int main(int argc, char **argv)
         put32(file + 12, 12 + BLOCK_SIZE);
         put32(file + 16, fnv1a32(rec, 12 + BLOCK_SIZE));
         if (write_file_atomic(settings_path, file, sizeof(file)) != 0) {
-            fprintf(stderr, "error: cannot write %s\n", settings_path);
+            report("error: cannot write %s\n", settings_path);
             return 1;
         }
     }
@@ -698,7 +730,7 @@ int main(int argc, char **argv)
         put32(file + 12, 16 * achievement_count);
         put32(file + 16, fnv1a32(file + 24, 16 * achievement_count));
         if (write_file_atomic(achievements_path, file, 24 + 16 * achievement_count) != 0) {
-            fprintf(stderr, "error: cannot write %s\n", achievements_path);
+            report("error: cannot write %s\n", achievements_path);
             return 1;
         }
     }
@@ -713,16 +745,76 @@ int main(int argc, char **argv)
         else { memcpy(text, CATALOG_HEADER, header_len); n = header_len; }
         n += (size_t)sprintf((char *)text + n, "%s %s\n", xuid_hex, gamertag);
         if (make_dirs(profiles_dir) != 0 || write_file_atomic(catalog_path, text, n) != 0) {
-            fprintf(stderr, "error: cannot write %s\n", catalog_path);
+            report("error: cannot write %s\n", catalog_path);
             return 1;
         }
         free(text);
     }
     free(catalog);
 
-    printf("Imported \"%s\" into %s\n", gamertag, profile_dir);
-    printf("  campaign progress, skulls, controls, emblem, service tag: %s\n", have_block ? "yes" : "no");
-    printf("  achievements: %u earned (%u online), %u gamerscore\n", achievement_count, online_count, cred);
-    printf("Sign in as \"%s\" in the game to use it.\n", gamertag);
+    report("Imported \"%s\" into %s\n", gamertag, profile_dir);
+    report("  campaign progress, skulls, controls, emblem, service tag: %s\n", have_block ? "yes" : "no");
+    report("  achievements: %u earned (%u online), %u gamerscore\n", achievement_count, online_count, cred);
+    report("Sign in as \"%s\" in the game to use it.\n", gamertag);
     return 0;
 }
+
+#ifndef IMPORT_PROFILE_GUI
+int main(int argc, char **argv)
+{
+    const int result = import_run(argc, argv);
+    fputs(g_report, result == IMPORT_OK || result == IMPORT_HELP ? stdout : stderr);
+    return result == IMPORT_HELP ? 0 : result;
+}
+#else
+// ---- Import 360 Profile.exe (windows.h and shlobj.h are included above) ----
+
+static void show_report(UINT icon)
+{
+    wchar_t text[sizeof(g_report)];
+    if (!MultiByteToWideChar(CP_ACP, 0, g_report, -1, text, (int)(sizeof(text) / sizeof(text[0]))))
+        text[0] = 0;
+    MessageBoxW(NULL, text, L"Import 360 Profile", icon | MB_OK);
+}
+
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, int show)
+{
+    (void)instance; (void)previous; (void)command_line; (void)show;
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    BROWSEINFOW browse;
+    ZeroMemory(&browse, sizeof(browse));
+    browse.lpszTitle = L"Select the Xbox 360 profile folder to import (the folder named with the profile's ID, "
+                       L"holding FFFE07D1\\00010000\\<profile>)";
+    browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+    PIDLIST_ABSOLUTE chosen = SHBrowseForFolderW(&browse);
+    if (!chosen)
+        return 0;
+    wchar_t folder[MAX_PATH] = { 0 };
+    const BOOL have = SHGetPathFromIDListW(chosen, folder);
+    CoTaskMemFree(chosen);
+    char path[PATH_CAP];
+    BOOL lossy = FALSE;
+    if (!have || !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder, -1, path, sizeof(path), NULL, &lossy) ||
+        lossy) {
+        MessageBoxW(NULL, L"That folder's path cannot be read. Move the profile folder somewhere with a plain name "
+                          L"(for example C:\\360 Profile) and try again.",
+            L"Import 360 Profile", MB_ICONERROR | MB_OK);
+        return 1;
+    }
+    char self[] = "Import 360 Profile", force[] = "--force";
+    char *args[3] = { self, path, 0 };
+    int result = import_run(2, args);
+    if (result == IMPORT_EXISTS) {
+        g_report_length = 0;
+        g_report[0] = 0;
+        if (MessageBoxW(NULL, L"This profile has already been imported, and it has progress here.\n\n"
+                              L"Replace that progress with the Xbox 360 profile's? (The old files are kept as .bak.)",
+                L"Import 360 Profile", MB_ICONQUESTION | MB_YESNO) != IDYES)
+            return 0;
+        args[2] = force;
+        result = import_run(3, args);
+    }
+    show_report(result == IMPORT_OK ? MB_ICONINFORMATION : MB_ICONERROR);
+    return result == IMPORT_OK ? 0 : 1;
+}
+#endif

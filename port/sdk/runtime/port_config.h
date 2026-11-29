@@ -54,7 +54,6 @@ enum port_setting {
     PORT_SETTING_LAN,           // [network] lan            HALO3_LAN            1 | 0
     PORT_SETTING_LAN_PORT,      // [network] lan_port       HALO3_LAN_PORT       1..65535
     PORT_SETTING_LAN_PEER,      // [network] lan_peer       HALO3_LAN_PEER       ip[:port],...
-    PORT_SETTING_LIVE_SERVER,   // [network] live_server    HALO3_LIVE_SERVER    http://host:port
     PORT_SETTING_COOP_4P,       // [network] coop_4p        HALO3_COOP_4P        1 | 0                            (live)
     PORT_SETTING_MAPS_DIR,      // [paths]   maps_dir       HALO3_DISC           the maps' folder, or the game folder
     PORT_SETTING_SHADERS_PACK,  // [paths]   shaders_pack   HALO3_SHADER_PACK    the shader pack file

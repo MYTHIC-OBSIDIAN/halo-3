@@ -50,6 +50,9 @@ unsigned int PORT_MS_ABI port_content_delete(const port_content_package *package
 unsigned int PORT_MS_ABI port_content_list(unsigned long long owner, unsigned int title_id, unsigned int content_type,
     unsigned int first, port_content_package *packages, unsigned int capacity, unsigned int *count,
     unsigned int *total);
+// Whether the package is one the game can open but not change or delete: downloadable content, or built-in content
+// (a saved game shipped in "content" beside the executable, listed to every profile). 1 or 0.
+unsigned int PORT_MS_ABI port_content_read_only(const port_content_package *package);
 // Reads a file from a subfolder of the DLC drop-in directory (HALO3_DLC, else <data>/dlc): <drop>/<folder>/<file>.
 // Returns 0 (ERROR_SUCCESS) or a Win32 error.
 unsigned int PORT_MS_ABI port_content_dlc_read_file(const char *folder, const char *file, void *buffer,

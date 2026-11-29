@@ -6,21 +6,22 @@ No Xbox 360 XDK, MCC files, or redistributed assets are required. Building and r
 
 ## Overview
 
-- **Runtime:** Native 64-bit (`x86_64`) Linux and Windows executables (0 function stubs), clean-room Xbox 360 API layer (`port/sdk/xbox-api/`), VMX128-to-SSE2 intrinsics, Bink 1 playback, D3DX image encoding, and an in-game Xbox Guide (`Profiles`, `Achievements`, `Friends`, `Messages`, `Lobby Codes`, `Settings`).
+- **Runtime:** Native 64-bit (`x86_64`) Linux and Windows executables (0 function stubs), clean-room Xbox 360 API layer (`port/sdk/xbox-api/`), VMX128-to-SSE2 intrinsics, Bink 1 playback, D3DX image encoding, and an in-game Xbox Guide (`Resume Game`, `Profiles`, `Achievements`, `Settings`, `Sign Out`, `Close Game`).
 - **Graphics:** Vulkan 1.3 renderer with ahead-of-time Xenos microcode-to-SPIR-V translation (`port/tools/xenos_spirv`, `port/tools/shaderpack`), `VK_EXT_graphics_pipeline_library`, persistent pipeline caches, texture memexport (1080p Theater screenshots), high-resolution UI typography (`HD Text`), shadow resolution up to 2048, draw distance up to 4x, and anisotropic filtering up to 16x.
 - **Assets & DLC:** Load-time conversion of unmodified retail `.map` files and STFS (`LIVE`/`PIRS`/`CON`) DLC packages (big-endian byte-swapping, vertex/index unpacking, Xenos texture untiling and transcoding).
 - **Audio & Voice:** XMA2 software decoder, XAudio voice/submix mixer, I3DL2 reverb, Waves Q10 EQs, L360 master limiter (stereo or 5.1), and XHV microphone voice chat.
-- **PC & Multiplayer:** Frame interpolation up to 240+ Hz or uncapped, arbitrary resolutions up to 4K and ultrawide (`2560x1080`, `3440x1440`, `3840x2160`), raw mouse-look and rebindable keyboard/mouse, 1-4P gamepad with rumble, 1-4P local split-screen, 4-player local/LAN Campaign co-op, System Link LAN over UDP, and online multiplayer via **SlopBoxLive** (or a self-hosted Live server) with NAT hole-punching and UDP relay fallback.
+- **PC & Multiplayer:** Frame interpolation up to 240+ Hz or uncapped, arbitrary resolutions up to 4K and ultrawide (`2560x1080`, `3440x1440`, `3840x2160`), raw mouse-look and rebindable keyboard/mouse, 1-4P gamepad with rumble, 1-4P local split-screen, 4-player local/LAN Campaign co-op, and System Link LAN over UDP. Offline only: no Xbox Live or online services (the Matchmaking menu is the retail one, which needs Live). Multiplayer achievements can be earned in System Link and split-screen custom games. QUIT on the main menu (under THEATER) closes the game.
 
 ## Prebuilt Releases
 
-Packages are published on the [Releases](https://github.com/summers-aaron/halo-3/releases) page.
+Releases are the Windows portable build only.
 
 ### Windows (`x86_64`)
-- **Installer:** `Halo3-Setup.exe` (per-user install, Start Menu and Desktop shortcuts).
-- **Portable:** Extract `Halo3-Windows-Portable.zip` and run `Halo3.exe`.
+- **Portable:** Extract `Halo3-Windows-Portable.zip` somewhere you can write to and run `Halo3.exe`.
 
-On first launch, select your retail Halo 3 Xbox 360 `.iso` or extracted disc folder. The launcher extracts the disc, compiles the local Vulkan 1.3 shader pack into the `data` folder next to `Halo3.exe`, and boots the game.
+On first launch, select your retail Halo 3 Xbox 360 `.iso` or extracted disc folder. The launcher extracts the disc, compiles the local Vulkan 1.3 shader pack into the `data` folder next to `Halo3.exe`, and boots the game. After that the launcher is just **Select Profile**: the gamertag dropdown, **Play Halo 3** and **Close**.
+
+The release includes four Forge map variants (Pit Stop, Boundless, Sand Tarp and Epilogue) in `bin\content\`. Every profile has them, and they cannot be renamed or deleted in game.
 
 ### Linux (`x86_64`)
 Pure 64-bit (`GLIBC_2.31+`). No 32-bit or multilib packages required.
@@ -103,18 +104,16 @@ Settings are persisted in `halo3.ini` and editable in-game via **Xbox Guide -> S
 | `--lan-addr IP` | `HALO3_LAN_ADDRESS` | System Link bind address |
 | `--lan-slots N` | `HALO3_LAN_SLOTS` | Multi-instance LAN slot count |
 | `--lan-peer IP[:PORT]` | `HALO3_LAN_PEER` | Direct System Link peer(s) |
-| `--live URL` | `HALO3_LIVE_SERVER` | Live server URL (e.g. `https://slopboxlive.com`) |
-| `--live-account PATH` | `HALO3_LIVE_ACCOUNT` | Live account token JSON path |
 | `--map NAME` | `HALO3_PROBE_MAP` | Boot directly into a map (e.g. `010_jungle`) |
 | `--frame-stats N` | `HALO3_FRAME_STATS` | Log frame timing every `N` frames |
 | `--version` | | Print release version and shader ABI |
 
 ## Importing an Xbox 360 Profile
 
-`import-profile` (in `bin\` beside `Halo3.exe`, or beside `halo3-launcher` on Linux) copies a console profile's Halo 3 progress into the port as a local profile with the same gamertag: campaign progress and unlocks, skulls, controller settings, emblem, service tag, training and difficulty, and earned achievements (with their unlock times).
+**Import 360 Profile.exe** (beside `Halo3.exe`) asks for the profile's folder, imports it into `data\`, and the profile appears in the launcher's gamertag list. `import-profile` (in `bin\`, or beside `halo3-launcher` on Linux) is the same importer on the command line. Either copies a console profile's Halo 3 progress into the port as a local profile with the same gamertag: campaign progress and unlocks, skulls, controller settings, emblem, service tag, training and difficulty, and earned achievements (with their unlock times).
 
-1. Copy the profile off the console to a 360-formatted USB drive (System Settings → Storage → Copy), then copy its folder off the drive with a tool such as Horizon or Velocity: `Content\<XUID>\FFFE07D1\00010000\<XUID>`.
-2. Run:
+1. Copy the profile off the console to a 360-formatted USB drive (System Settings → Storage → Copy), then copy its folder off the drive with a tool such as Horizon or Velocity: `Content\<XUID>` (holding `FFFE07D1\00010000\<XUID>`).
+2. Run **Import 360 Profile.exe** and choose that folder, or on the command line:
 
 ```bash
 bin\import-profile.exe C:\path\to\<XUID>            # Windows: into data\ beside Halo3.exe

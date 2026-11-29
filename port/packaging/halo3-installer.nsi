@@ -1,4 +1,4 @@
-; Halo 3 Native PC Port — Per-User Windows Installer (NSIS 3, Unicode, zero UAC)
+; Halo 3 — Per-User Windows Installer (NSIS 3, Unicode, zero UAC)
 ;
 ; Installs to %LOCALAPPDATA%\Programs\Halo 3 without requiring administrator privileges.
 ; User game data and config (halo3.ini) live in the "data" folder beside Halo3.exe
@@ -29,8 +29,8 @@ SetDateSave off
 !endif
 
 !define APP_NAME "Halo 3"
-!define APP_FULL_NAME "Halo 3 (Native PC Port)"
-!define APP_PUBLISHER "Halo 3 PC Port"
+!define APP_FULL_NAME "Halo 3"
+!define APP_PUBLISHER "Halo 3"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Halo3PCPort"
 
 Name "${APP_NAME} ${APP_VERSION}"
@@ -38,7 +38,7 @@ Caption "${APP_FULL_NAME} Setup"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\Halo 3"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
-BrandingText "Halo 3 Native PC Port"
+BrandingText "Halo 3"
 ShowInstDetails nevershow
 ShowUnInstDetails nevershow
 
@@ -73,6 +73,7 @@ Section "Halo 3 (Required)" SecMain
 
   ; Install launcher, metadata, and bin/ tools
   File "${STAGE_DIR}\Halo3.exe"
+  File "${STAGE_DIR}\Import 360 Profile.exe"
   File "${STAGE_DIR}\VERSION"
   File "${STAGE_DIR}\SHADER_ABI"
   File "${STAGE_DIR}\BUILD_MANIFEST.txt"
@@ -87,6 +88,7 @@ Section "Halo 3 (Required)" SecMain
   CreateDirectory "$SMPROGRAMS\Halo 3"
   CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3.lnk" "$INSTDIR\Halo3.exe" "" "$INSTDIR\Halo3.exe" 0
   CreateShortcut "$SMPROGRAMS\Halo 3\Halo 3 Setup.lnk" "$INSTDIR\Halo3.exe" "--setup" "$INSTDIR\Halo3.exe" 0
+  CreateShortcut "$SMPROGRAMS\Halo 3\Import 360 Profile.lnk" "$INSTDIR\Import 360 Profile.exe" "" "$INSTDIR\Import 360 Profile.exe" 0
   CreateShortcut "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\Uninstall.exe" 0
 
   ; Add / Remove Programs (per-user HKCU)
@@ -121,12 +123,14 @@ Section "Uninstall"
   Delete "$DESKTOP\Halo 3.lnk"
   Delete "$SMPROGRAMS\Halo 3\Halo 3.lnk"
   Delete "$SMPROGRAMS\Halo 3\Halo 3 Setup.lnk"
+  Delete "$SMPROGRAMS\Halo 3\Import 360 Profile.lnk"
   Delete "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk"
   RMDir  "$SMPROGRAMS\Halo 3"
 
   ; Remove installed program binaries (user saves/data in $INSTDIR\data are preserved,
   ; so RMDir "$INSTDIR" below leaves the folder when data exists)
   Delete "$INSTDIR\Halo3.exe"
+  Delete "$INSTDIR\Import 360 Profile.exe"
   Delete "$INSTDIR\Halo3.exe.old"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\SHADER_ABI"

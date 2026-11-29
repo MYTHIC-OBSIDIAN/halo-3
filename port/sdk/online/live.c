@@ -770,8 +770,9 @@ static void live_configure(void)
         return;
     const char *log = lan_host_getenv("HALO3_LIVE_LOG");
     g_live.log_enabled = (log != 0 && log[0] != 0 && log[0] != '0');
-    g_live.enabled = parse_origin(lan_host_getenv("HALO3_LIVE_SERVER"), g_live.server_host, &g_live.server_port,
-        &g_live.use_tls, g_live.server_origin);
+    // System Link and splitscreen only: this build never connects to a Live server (HALO3_LIVE_SERVER is ignored),
+    // so every Live path (sign-in, friends, invites, online profiles, matchmaking servers) stays off.
+    g_live.enabled = 0;
     g_live.relay_port = live_relay_port();
 
     const char *data = lan_host_getenv("HALO3_DATA");

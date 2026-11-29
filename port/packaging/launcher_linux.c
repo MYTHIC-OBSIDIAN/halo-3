@@ -1,4 +1,4 @@
-// Halo 3 Native PC Port - Linux GUI Launcher & First-Run Setup (halo3-launcher)
+// Halo 3 - Linux GUI Launcher & First-Run Setup (halo3-launcher)
 //
 // Shared by BOTH Halo3-x86_64.AppImage and Halo3-x86_64.flatpak.
 // Links ONLY against libc, libm, libpthread, libdl (GLIBC <= 2.31).
@@ -2105,13 +2105,8 @@ static void xgui_render(XGui *g) {
     int pad = 28;
     // 48x48 icon at y=23..71 (center y=47); title+subtitle block visually centered on y=47
     surf_draw_halo_badge(s, pad, 23);
-    surf_draw_text(s, pad + 64, 28, 26, COL_TEXT, "HALO 3", 0);
+    surf_draw_text(s, pad + 64, 36, 26, COL_TEXT, "Select Profile", 0);
 
-    char sub[256];
-    snprintf(sub, sizeof(sub), "Native 64-bit PC Port - %s%s",
-             g_cfg.local_version[0] ? g_cfg.local_version : "Linux",
-             g_cfg.is_flatpak ? "  (Flatpak)" : "");
-    surf_draw_text(s, pad + 64, 55, 13, COL_TEXT_DIM, sub, s->w - pad * 2 - 64);
 
     // Main card
     surf_round_rect(s, UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 10, COL_CARD, COL_CARD_BORDER);
@@ -2788,7 +2783,7 @@ static void show_fatal_error(const char *title, const char *msg) {
 // Help / CLI / Defaults / Launch
 // ---------------------------------------------------------------------------
 static void print_version(void) {
-    printf("Halo 3 PC Port %s (x86_64%s, shader ABI %s)\n",
+    printf("Halo 3 %s (x86_64%s, shader ABI %s)\n",
            g_cfg.local_version[0] ? g_cfg.local_version : "unknown",
            g_cfg.is_flatpak ? " Flatpak" : "",
            g_cfg.shader_abi[0] ? g_cfg.shader_abi : "unknown");
@@ -2796,7 +2791,7 @@ static void print_version(void) {
 
 static void print_help(void) {
     puts(
-        "Halo 3 - Native 64-bit PC Port (Linux)\n"
+        "Halo 3 (Linux)\n"
         "\n"
         "Usage:\n"
         "  Halo3-x86_64.AppImage [/path/to/Halo3.iso | /path/to/halo3-disc] [options]\n"
@@ -2848,7 +2843,7 @@ static void print_help(void) {
         "  --guests 0..3           Sign in 0-3 local guest players\n"
         "  --coop-4p               Allow up to 4 local players in Campaign co-op\n"
 #endif
-        "  --gamertag NAME         Set local profile / SlopBoxLive gamertag\n"
+        "  --gamertag NAME         Set local profile gamertag\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --guide MODE            Guide UI mode (interactive or auto)\n"
         "  --guide-render MODE     Guide renderer (ingame or window)\n"
@@ -2864,9 +2859,7 @@ static void print_help(void) {
         "  --lan-slots N           Local console slots for multi-instance LAN\n"
         "  --lan-peer IP[:PORT]    Additional broadcast peer(s) for System Link\n"
 #endif
-        "  --live URL              Connect to a SlopBoxLive server URL\n"
 #ifndef HALO3_RELEASE_BUILD
-        "  --live-account PATH     Path to persist Xbox Live account token JSON\n"
         "  --map NAME              Quick-boot directly into a map (e.g. 010_jungle)\n"
         "  --frame-stats N         Print frame timing stats every N frames\n"
 #endif
@@ -3029,9 +3022,7 @@ static int parse_args(int argc, char **argv) {
         } else if (strcmp(a, "--lan-slots") == 0 && v) { setenv("HALO3_LAN_SLOTS", v, 1); i++;
         } else if (strcmp(a, "--lan-peer") == 0 && v) { setenv("HALO3_LAN_PEER", v, 1); i++;
 #endif
-        } else if (strcmp(a, "--live") == 0 && v) { setenv("HALO3_LIVE_SERVER", v, 1); i++;
 #ifndef HALO3_RELEASE_BUILD
-        } else if (strcmp(a, "--live-account") == 0 && v) { setenv("HALO3_LIVE_ACCOUNT", v, 1); i++;
         } else if (strcmp(a, "--map") == 0 && v) { setenv("HALO3_PROBE_MAP", v, 1); i++;
         } else if (strcmp(a, "--frame-stats") == 0 && v) { setenv("HALO3_FRAME_STATS", v, 1); i++;
 #endif
@@ -3098,15 +3089,6 @@ static int launch_game(void) {
     } else if (!g_cfg.profile_from_cli) {
         unsetenv("HALO3_PROFILE_NAME");
         unsetenv("HALO3_GAMERTAG");
-    }
-
-    if (!getenv("HALO3_LIVE_ACCOUNT")) {
-        char acct[PATH_CAP];
-        if (!join_path(acct, sizeof(acct), g_cfg.data_dir, "live_account.json") ||
-            setenv("HALO3_LIVE_ACCOUNT", acct, 0) != 0) {
-            show_fatal_error("Halo 3 - Data Path Error", "Could not set the Live account path in the data folder.");
-            return 1;
-        }
     }
 
     char game_bin[PATH_CAP];

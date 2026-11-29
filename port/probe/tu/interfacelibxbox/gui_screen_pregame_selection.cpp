@@ -70,6 +70,12 @@ class c_font_cache;
 template <long k_maximum_count> class c_static_wchar_string;
 #include "saved_games/content_catalogue_types.h"
 #include "interface/gui_screen_pregame_selection_dependencies.h"
+#include "interface/user_interface_sound.h"
+#include "saved_games/content_item_types.h"
+
+// PC: built-in content (port/sdk/kernel/content.h: the map variants shipped beside the game) can be played but not
+// renamed or deleted; port/sdk/online/xlive_offline.cpp answers whether a package is such content.
+extern "C" int port_xcontent_read_only(unsigned long user_index, const void *content_data);
 
 
 
@@ -398,9 +404,34 @@ bool c_gui_screen_pregame_selection::is_current_category_recent_items_list()
 class c_content_catalogue;
 
 
+// PC: whether the focused saved-game item is read-only (built-in) content, which keeps its name and cannot be deleted.
+static bool gui_screen_pregame_selection_focused_item_read_only(c_gui_screen_widget *screen, e_controller_index controller)
+{
+    if ((unsigned long)controller >= 4)
+        return false;
+    c_gui_list_widget *list = (c_gui_list_widget *)screen->get_child_widget(_gui_list_widget, _string_id_subitem);
+    c_gui_data *data = list != 0 ? list->get_data() : 0;
+    const c_gui_selected_item *item = data != 0 ? data->get_gui_selected_item(list->get_focused_element_handle()) : 0;
+    char path[256];
+    if (item == 0 || item->get_location() != _gui_stored_item_location_saved_game_file || !item->get_file_path(path, 256))
+        return false;
+    c_content_catalogue *catalogue = &content_catalogues().catalogues[controller];
+    if (!content_catalogue_has_storage_device(catalogue))
+        return false;
+    s_file_reference reference;
+    const long index = content_catalogue_find_item_by_file_reference(catalogue,
+        file_reference_create_from_path(&reference, path, false));
+    const s_content_item *content_item = index != -1 ? content_catalogue_try_and_get_item(catalogue, index) : 0;
+    return content_item != 0 && port_xcontent_read_only((unsigned long)controller, &content_item->content_data) != 0;
+}
+
 // @address 0x4ca3c8 ?begin_deletion_of_selected_item@c_gui_screen_pregame_selection@@QAAXW4e_controller_index@@@Z
 void c_gui_screen_pregame_selection::begin_deletion_of_selected_item(e_controller_index controller)
 {
+    if (gui_screen_pregame_selection_focused_item_read_only(this, controller)) {
+        user_interface_play_sound(_ui_sound_error, -1);
+        return;
+    }
     c_gui_list_widget *list = (c_gui_list_widget *)this->get_child_widget(_gui_list_widget, _string_id_subitem);
     if (list != 0) {
         c_gui_data *data = (list)->get_data();
@@ -974,6 +1005,14 @@ bool c_gui_screen_pregame_selection::handle_dialog_result(const c_dialog_result_
     {
     case _string_id_pregame_selection_item_options:
         handled = true;
+        // PC: built-in content keeps its name and description and cannot be deleted
+        if (gui_screen_pregame_selection_focused_item_read_only(this, dialog_result_message->get_controller())) {
+            if (dialog_result_message->get_dialog_result() == _gui_dialog_choice_first ||
+                dialog_result_message->get_dialog_result() == _gui_dialog_choice_second ||
+                dialog_result_message->get_dialog_result() == 2)
+                user_interface_play_sound(_ui_sound_error, -1);
+            break;
+        }
         switch (dialog_result_message->get_dialog_result())
         {
         case _gui_dialog_choice_first:
@@ -1003,6 +1042,10 @@ bool c_gui_screen_pregame_selection::handle_dialog_result(const c_dialog_result_
         break;
     case _string_id_pregame_selection_item_options_corrupt:
         handled = true;
+        if (gui_screen_pregame_selection_focused_item_read_only(this, dialog_result_message->get_controller())) {
+            user_interface_play_sound(_ui_sound_error, -1);
+            break;
+        }
         if (dialog_result_message->get_dialog_result() == _gui_dialog_choice_first && m_pending_delete_task == -1)
         {
             void *allocation = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);

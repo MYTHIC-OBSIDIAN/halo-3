@@ -2,7 +2,7 @@
 Type=Application
 Name=Halo 3
 GenericName=First-Person Shooter
-Comment=Native 64-bit PC Port of Halo 3 (Xbox 360)
+Comment=Halo 3
 Exec=halo3-launcher %f
 Icon=io.github.summers_aaron.Halo3
 Categories=Game;ActionGame;Shooter;
