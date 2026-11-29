@@ -1098,6 +1098,91 @@ bool profile_setting_holds(const s_profile_setting *stored, const XUSER_DATA &da
 
 extern "C" {
 
+// Not an XDK call: the rank (0..13) and grade (0..3) chosen for user `dwUserIndex`'s profile in the launcher, which its
+// service record shows (port/probe/tu/interfacelibxbox/gui_start_menu_hq_service_record.cpp): Xbox Live's ranks are out
+// of reach. profiles/ranks.txt in the data directory, a line per profile: "<rank> <grade> <gamertag>". FALSE when the
+// profile has none (or no profile is signed in on the user, or it is a guest).
+BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
+{
+    port_profile_user_info info;
+    if (rank == 0 || grade == 0 || dwUserIndex >= XUSER_MAX_COUNT || !port_profile_user(dwUserIndex, &info) ||
+        port_profile_user_is_guest(dwUserIndex))
+        return FALSE;
+    static char text[8192];
+    unsigned int size = 0;
+    if (port_storage_data_read("profiles/ranks.txt", text, sizeof(text) - 1, &size) != ERROR_SUCCESS)
+        return FALSE;
+    text[size] = 0;
+    for (char *line = text; *line != 0;) {
+        char *end = line;
+        while (*end != 0 && *end != '\n')
+            end++;
+        const char next = *end;
+        *end = 0;
+        if (end > line && end[-1] == '\r')
+            end[-1] = 0;
+        long values[2] = { -1, -1 };
+        char *p = line;
+        for (int k = 0; k < 2; k++) {
+            while (*p == ' ')
+                p++;
+            if (*p < '0' || *p > '9')
+                break;
+            values[k] = 0;
+            while (*p >= '0' && *p <= '9')
+                values[k] = values[k] * 10 + (*p++ - '0');
+        }
+        while (*p == ' ')
+            p++;
+        int same = values[0] >= 0 && values[1] >= 0 && *p != 0;
+        for (int i = 0; same && (p[i] != 0 || info.name[i] != 0); i++) {
+            char a = p[i], b = info.name[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            same = a == b;
+        }
+        if (same && values[0] <= 13 && values[1] <= 3) {
+            *rank = values[0];
+            *grade = values[1];
+            return TRUE;
+        }
+        if (next == 0)
+            break;
+        line = end + 1;
+    }
+    return FALSE;
+}
+
+// Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile, counted in its folder of the data
+// directory (profiles/<XUID>/custom_wins.txt, a decimal number), which the rank achievements (Graduate, UNSC Spartan,
+// Spartan Officer) follow in this build, Xbox Live's ranks being out of reach
+// (port/probe/tu/blamlibxbox/game_results.cpp). Returns the wins counted, 0 for no profile (none signed in, a guest).
+DWORD port_profile_count_custom_win(DWORD dwUserIndex)
+{
+    if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
+        return 0;
+    char name[64];
+    store_file_name(dwUserIndex, "custom_wins.txt", name);
+    char text[16];
+    unsigned int size = 0;
+    DWORD wins = 0;
+    if (port_storage_data_read(name, text, sizeof(text), &size) == ERROR_SUCCESS)
+        for (unsigned int i = 0; i < size && text[i] >= '0' && text[i] <= '9' && wins < 100000000; i++)
+            wins = wins * 10 + (DWORD)(text[i] - '0');
+    wins++;
+    char digits[12];
+    unsigned int n = 0, length = 0;
+    for (DWORD value = wins; value != 0 || n == 0; value /= 10)
+        digits[n++] = (char)('0' + value % 10);
+    while (n != 0)
+        text[length++] = digits[--n];
+    text[length++] = '\n';
+    const DWORD result = port_storage_data_write(name, text, length);
+    if (result != ERROR_SUCCESS)
+        store_warning("cannot save", name, result);
+    return wins;
+}
+
 DWORD XUserReadProfileSettings(DWORD dwTitleId, DWORD dwUserIndex, DWORD dwNumSettingIds, const DWORD *pdwSettingIds,
     DWORD *pcbResults, PXUSER_READ_PROFILE_SETTING_RESULT pResults, PXOVERLAPPED pXOverlapped)
 {
@@ -1849,6 +1934,23 @@ extern "C" long port_achievements_earned_gamerscore(long user_index)
     }
     lock_leave(&g_lock);
     return total;
+}
+
+// Not an XDK call: TRUE when user_index has earned all four Vidmaster achievements (Annual 63, Brainpan 90, Lightswitch
+// 91, 7 on 7 92), which unlock the Recon armour (port/probe/tu/interfacelibxbox/c_player_profile.cpp).
+extern "C" long port_achievements_has_vidmaster(long user_index)
+{
+    if (user_index < 0 || (unsigned long)user_index >= XUSER_MAX_COUNT || !port_profile_signed_in((unsigned long)user_index))
+        return 0;
+    static const WORD k_vidmaster[] = { 63, 90, 91, 92 };
+    lock_enter(&g_lock);
+    const s_achievements *table = achievements_load((unsigned long)user_index);
+    long all = 1;
+    for (unsigned int i = 0; i < sizeof(k_vidmaster) / sizeof(k_vidmaster[0]); i++)
+        if (achievement_record_find(table, k_vidmaster[i]) == 0)
+            all = 0;
+    lock_leave(&g_lock);
+    return all;
 }
 
 DWORD XFriendsCreateEnumerator(DWORD dwUserIndex, DWORD dwStartingIndex, DWORD dwFriendsToReturn, DWORD *pcbBuffer,

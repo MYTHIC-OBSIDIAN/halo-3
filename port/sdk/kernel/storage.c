@@ -3,7 +3,8 @@
 // Drives the game addresses:
 //   d: / game:            the read-only title disc (HALO3_DISC, else <exe>/disc, <exe>, <exe>/../../local/h3disc,
 //                         "./local/h3disc", "." or the user's data folder, the first with "maps" inside it; halo3.ini's
-//                         maps_dir sets HALO3_DISC: port/sdk/runtime/port_config.h);
+//                         maps_dir sets HALO3_DISC: port/sdk/runtime/port_config.h); HALO3_MAINMENU, when set to a
+//                         host file, is d:\maps\mainmenu.map (the launcher's Main Menu choice);
 //   cache: / cache0:      utility partition 0 (cached maps, cached_fonts, preferences.dat), mounted by
 //                         XMountUtilityDrive under <HALO3_DATA or user_data>/cache0;
 //   cache1:               utility partition 1 (autosaves, saved film snippets), mounted under .../cache1 when
@@ -282,6 +283,21 @@ static port_drive_kind port_parse_drive(const char *xbox_path, const char **rest
     return PORT_DRIVE_MOUNTED;
 }
 
+// rest (a disc path after its drive) is maps\mainmenu.map
+static int port_is_main_menu_map(const char *rest)
+{
+    static const char k_name[] = "maps\\mainmenu.map";
+    while (*rest == '\\' || *rest == '/')
+        rest++;
+    port_size i = 0;
+    for (; k_name[i] != 0; i++) {
+        const char c = rest[i] == '/' ? '\\' : port_lower(rest[i]);
+        if (c != k_name[i])
+            return 0;
+    }
+    return rest[i] == 0;
+}
+
 int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STORAGE_PATH], unsigned long *error)
 {
     unsigned long dummy = 0;
@@ -299,6 +315,20 @@ int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STO
     if (drive == PORT_DRIVE_DISC && access == PORT_STORAGE_WRITE) {
         *error = PORT_ERROR_WRITE_PROTECT;
         return 0;
+    }
+
+    // The launcher's Main Menu choice: HALO3_MAINMENU, a host file that d:\maps\mainmenu.map reads as (ODST Disc 2's
+    // main menu, dumped by port/tools/extract-odst-dlc)
+    if (drive == PORT_DRIVE_DISC && port_is_main_menu_map(rest)) {
+        const char *main_menu = getenv("HALO3_MAINMENU");
+        const port_size length = main_menu != 0 ? port_str_len(main_menu) : 0;
+        void *file = 0;
+        unsigned long long file_size = 0;
+        if (length > 0 && length < PORT_STORAGE_PATH && port_host_open_read(main_menu, &file, &file_size) == 0) {
+            port_host_close(file, 0);
+            __builtin_memcpy(host_path, main_menu, length + 1);
+            return 1;
+        }
     }
 
     char root[PORT_STORAGE_PATH];

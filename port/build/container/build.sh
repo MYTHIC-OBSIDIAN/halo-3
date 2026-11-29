@@ -634,7 +634,9 @@ EOF
       stage_fonts "$WIN_STAGE/bin/fonts"
       # built-in map variants: every profile has them, read-only (port/sdk/kernel/content.c)
       install -d -m 0755 "$WIN_STAGE/bin/content"
-      install -m 0644 /src/port/packaging/content/* "$WIN_STAGE/bin/content/"
+      cp -R /src/port/packaging/content/. "$WIN_STAGE/bin/content/"
+      find "$WIN_STAGE/bin/content" -type d -exec chmod 0755 {} +
+      find "$WIN_STAGE/bin/content" -type f -exec chmod 0644 {} +
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"

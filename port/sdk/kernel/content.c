@@ -19,11 +19,13 @@
 //     package's size: a changed package is installed again). The drive is that directory;
 //   - directories in the drop-in directory: a package already extracted, named and displayed as the directory is
 //     (at most 40 printable ASCII characters a drive name can hold), its drive the directory itself.
-// Built-in content: the STFS package files in "content" beside the game's executable (bin/content in a release), of
-// this title and a saved-game type (map and game variants, films, screenshots: XCONTENTTYPE_SAVEDGAME), are listed
-// to every profile after its own packages, named by their file names and displayed by their headers' names, and
-// opened as downloadable content is (installed once into <data>/dlc_cache/<content id>/). A profile's own package of
-// the same file name comes first. Like downloadable content they are read-only and cannot be deleted.
+// Built-in content: the saved games (map and game variants, films, screenshots: XCONTENTTYPE_SAVEDGAME) in "content"
+// beside the game's executable (bin/content in a release) are listed to every profile after its own packages. Each
+// is a package folder named as the type directory's are, with its .header beside it (the form
+// port/tools/variant-to-pc writes: a console's file converted to this host's byte order), or an STFS package file of
+// this title and type, named by its file name and installed once into <data>/dlc_cache/<content id>/ (as
+// downloadable content is). A profile's own package of the same file name comes first. Like downloadable content they
+// are read-only and cannot be deleted.
 // Both are read-only, as downloaded content is on a console: they open with XCONTENTFLAG_OPENEXISTING or
 // OPENALWAYS; a CREATENEW finds them (ERROR_ALREADY_EXISTS); CREATEALWAYS, TRUNCATEEXISTING, XContentDelete and any
 // write through the drive are ERROR_ACCESS_DENIED. A name found in several places is the first: the type directory's
@@ -918,6 +920,16 @@ static const char *port_list_directory(const port_listing *listing, int place)
 static int port_list_visit(void *context, const char *name, int is_directory)
 {
     port_listing *listing = (port_listing *)context;
+    if (listing->dropped == k_place_builtin && is_directory) {
+        // built-in content: a package folder, named as the type directory's are
+        char file_name[PORT_CONTENT_FILE_NAME + 1], again[PORT_CONTENT_HOST_NAME];
+        if (port_length(name) < PORT_CONTENT_HOST_NAME && port_file_name_from_host(name, file_name)) {
+            file_name[PORT_CONTENT_FILE_NAME] = 0;
+            if (port_host_name(file_name, again) && port_same_text(again, name))
+                port_list_add(listing, file_name, k_source_folder, name);
+        }
+        return 1;
+    }
     if (listing->dropped == k_place_builtin) {
         // built-in content: STFS package files of the title and type, named by their file names
         char path[PORT_STORAGE_PATH], package_name[PORT_CONTENT_DLC_NAME + 1];
@@ -1030,7 +1042,9 @@ port_dword PORT_MS_ABI port_content_list(unsigned long long owner, port_dword ti
             char path[PORT_STORAGE_PATH], real_name[PORT_CONTENT_HOST_NAME], package_name[PORT_CONTENT_DLC_NAME + 1];
             port_content_package named = *package;
             port_stfs_summary summary;
-            if (item->kind == k_source_package && port_join(path, directory, item->entry) &&
+            const int has_header = item->kind == k_source_package ||
+                                   (item->kind == k_source_folder && item->dropped == k_place_builtin);
+            if (has_header && port_join(path, directory, item->entry) &&
                 port_length(path) + sizeof(".header") <= PORT_STORAGE_PATH) {
                 __builtin_memcpy(path + port_length(path), ".header", sizeof(".header"));
                 if (port_read_header(path, &named) && port_host_name(named.file_name, real_name) &&

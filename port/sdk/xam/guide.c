@@ -4,7 +4,7 @@
 // controller signs its own user in), any other request the pane of the controller that opened it. A pane is a stack of
 // pages (the first is the request's; the menu leads to others), each a list of items with one selected, built from the
 // state it shows (the profiles, the request) whenever it is drawn or acted on. Pages:
-//   menu           Resume Game, Profiles, Achievements, Settings, Sign Out, Close Game
+//   menu           Resume Game, Profiles, Achievements, Settings, Sign Out
 //   sign-in        each profile (one signed in on another controller cannot be chosen), Sign in to SlopBoxLive (when a Live
 //                  server is configured and this slot is offline), Create Profile, Sign in as Guest (when XShowSigninUI
 //                  or XEnableGuestSignin requests guest sign-in and a profile is signed in to sponsor one), Sign Out
@@ -1326,8 +1326,8 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             { ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
             { ITEM_BLADE, GUIDE_BLADE_SETTINGS, "Settings" },
         };
-        // the menu is these four, then Sign Out (when signed in) and Close Game: no Live, friends, players,
-        // messages or lobby codes (System Link and splitscreen only)
+        // the menu is these four, then Sign Out (when signed in): no Live, friends, players, messages, lobby codes
+        // (System Link and splitscreen only) or Close Game (QUIT on the main menu closes the game)
         for (unsigned i = 0; i < sizeof(k_menu) / sizeof(k_menu[0]); i++) {
             guide_item *item = &items[count++];
             item->id = k_menu[i].id;
@@ -1348,12 +1348,6 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             item->id = ITEM_SIGN_OUT;
             copy(item->text, GUIDE_LABEL, "Sign Out");
             user_name(user, item->detail);
-            item->enabled = 1;
-        }
-        {
-            guide_item *item = &items[count++];
-            item->id = ITEM_CLOSE_GAME;
-            copy(item->text, GUIDE_LABEL, "Close Game");
             item->enabled = 1;
         }
         break;
@@ -1517,10 +1511,13 @@ static int build_items(int pane_index, guide_item *items)
 static guide_item g_menu_items[GUIDE_ITEMS]; // the menu's items for tab_target (g_items holds the page's meanwhile)
 
 // The menu item index of the blade `step` (-1, 1) from pane `pane_index`'s page, -1 when LB / RB switch nothing there.
+// This build switches nothing: a blade (Achievements, Settings) is reached from the menu alone, and B goes back to it.
+static int switch_blades = 0;
+
 static int tab_target(int pane_index, int step)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
-    if (pane->depth < 2 || pane_level(pane)->page != PAGE_BLADE || pane->stack[pane->depth - 2].page != PAGE_MENU)
+    if (!switch_blades || pane->depth < 2 || pane_level(pane)->page != PAGE_BLADE || pane->stack[pane->depth - 2].page != PAGE_MENU)
         return -1;
     const int blade = pane_level(pane)->blade;
     const int count = build_level_items(pane_index, &pane->stack[pane->depth - 2], g_menu_items);

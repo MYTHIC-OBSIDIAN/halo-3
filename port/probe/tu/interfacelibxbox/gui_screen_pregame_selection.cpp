@@ -404,25 +404,35 @@ bool c_gui_screen_pregame_selection::is_current_category_recent_items_list()
 class c_content_catalogue;
 
 
-// PC: whether the focused saved-game item is read-only (built-in) content, which keeps its name and cannot be deleted.
-static bool gui_screen_pregame_selection_focused_item_read_only(c_gui_screen_widget *screen, e_controller_index controller)
+// PC: whether a saved-game item is read-only (built-in) content: listed like the stock variants (the Built In hint, no
+// Options), never renamed or deleted. It is found in the catalogue of whichever signed-in player lists it.
+static bool gui_screen_pregame_selection_item_read_only(const c_gui_selected_item *item)
 {
-    if ((unsigned long)controller >= 4)
-        return false;
-    c_gui_list_widget *list = (c_gui_list_widget *)screen->get_child_widget(_gui_list_widget, _string_id_subitem);
-    c_gui_data *data = list != 0 ? list->get_data() : 0;
-    const c_gui_selected_item *item = data != 0 ? data->get_gui_selected_item(list->get_focused_element_handle()) : 0;
     char path[256];
     if (item == 0 || item->get_location() != _gui_stored_item_location_saved_game_file || !item->get_file_path(path, 256))
         return false;
-    c_content_catalogue *catalogue = &content_catalogues().catalogues[controller];
-    if (!content_catalogue_has_storage_device(catalogue))
-        return false;
-    s_file_reference reference;
-    const long index = content_catalogue_find_item_by_file_reference(catalogue,
-        file_reference_create_from_path(&reference, path, false));
-    const s_content_item *content_item = index != -1 ? content_catalogue_try_and_get_item(catalogue, index) : 0;
-    return content_item != 0 && port_xcontent_read_only((unsigned long)controller, &content_item->content_data) != 0;
+    for (long controller = 0; controller < 4; controller++) {
+        c_content_catalogue *catalogue = &content_catalogues().catalogues[controller];
+        if (!content_catalogue_has_storage_device(catalogue))
+            continue;
+        s_file_reference reference;
+        const long index = content_catalogue_find_item_by_file_reference(catalogue,
+            file_reference_create_from_path(&reference, path, false));
+        const s_content_item *content_item = index != -1 ? content_catalogue_try_and_get_item(catalogue, index) : 0;
+        if (content_item != 0)
+            return port_xcontent_read_only((unsigned long)controller, &content_item->content_data) != 0;
+    }
+    return false;
+}
+
+// PC: whether the focused item of the subitem list is read-only (built-in) content.
+static bool gui_screen_pregame_selection_focused_item_read_only(c_gui_screen_widget *screen, e_controller_index controller)
+{
+    (void)controller;
+    c_gui_list_widget *list = (c_gui_list_widget *)screen->get_child_widget(_gui_list_widget, _string_id_subitem);
+    c_gui_data *data = list != 0 ? list->get_data() : 0;
+    return gui_screen_pregame_selection_item_read_only(
+        data != 0 ? data->get_gui_selected_item(list->get_focused_element_handle()) : 0);
 }
 
 // @address 0x4ca3c8 ?begin_deletion_of_selected_item@c_gui_screen_pregame_selection@@QAAXW4e_controller_index@@@Z
@@ -1192,7 +1202,9 @@ extern "C" void gui_screen_pregame_selection_update_list_ui(c_gui_screen_pregame
                 (screen->m_current_category_datasource)->get_gui_selected_item(subitem_list->get_focused_element_handle());
             if (selected_item != 0)
             {
-                if (selected_item->get_location() == _gui_stored_item_location_built_in)
+                // PC: built-in content (the variants shipped with the game) reads Built In, as the stock ones do
+                if (selected_item->get_location() == _gui_stored_item_location_built_in ||
+                    gui_screen_pregame_selection_item_read_only(selected_item))
                 {
                     long string_id = -1;
                     if ((screen->m_current_category_datasource)->get_string_id_value(-1, _string_id_item_built_in, &string_id))
@@ -1392,6 +1404,11 @@ bool c_gui_screen_pregame_selection::handle_controller_input_message(const c_con
                         s_gui_selected_items_block metadata;
                         s_saved_game_item_metadata dialog_compact;
                         s_saved_game_item_metadata file_compact;
+                        // PC: built-in content has no Options, as the stock variants have none
+                        if (gui_screen_pregame_selection_item_read_only(item)) {
+                            handled = true;
+                            break;
+                        }
                         switch (item->get_location()) {
                         case 1: {
                             long dialog_name = item->get_enabled()

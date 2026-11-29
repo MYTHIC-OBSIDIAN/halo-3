@@ -2,7 +2,7 @@
 // Mythic, Mythic II) and the expanded 79-achievement SPA (4D5307E6.spa, 1,750 G) from a
 // Halo 3: ODST Disc 2 ("Halo 3: Mythic") Xbox 360 ISO (Redump XGD2 or trimmed XISO) or
 // an already-extracted disc directory into the Halo 3 port's DLC folder
-// (<data>/dlc/odst_mythic/).
+// (<data>/dlc/odst_mythic/), plus Disc 2's mainmenu.map (the launcher's Main Menu choice) and default.xex.
 //
 // Zero external dependencies; builds with any C99 compiler on Linux or Windows:
 //   cc -O2 -Wall -Wextra extract_odst_dlc.c -o extract_odst_dlc
@@ -930,6 +930,30 @@ int main(int argc, char **argv)
             failed++;
         } else {
             printf("ok (%u achievements, %u G, %u PNG icons)\n", ach_count, gamerscore, png_count);
+        }
+    }
+
+    // 5. Disc 2's own main menu (maps/mainmenu.map: the launcher's "Main Menu: ODST Disc 2" choice loads it) and its
+    //    default.xex (kept for reference: how its newer build handles the DLC achievements)
+    {
+        char out[4096];
+        printf("[MENU ] Main menu    | mainmenu.map ... ");
+        fflush(stdout);
+        snprintf(out, sizeof(out), "%s%cmainmenu.map", dst_dir, PATH_SEP);
+        if (extract_one(&ex, "maps/mainmenu.map", out, 1, "mainmenu") != 0) {
+            printf("FAILED (maps/mainmenu.map)\n");
+            failed++;
+        } else {
+            printf("ok\n");
+        }
+        printf("[ XEX ] Executable   | default.xex ... ");
+        fflush(stdout);
+        snprintf(out, sizeof(out), "%s%cdefault.xex", dst_dir, PATH_SEP);
+        if (extract_one(&ex, "default.xex", out, 0, "default") != 0) {
+            printf("FAILED (default.xex)\n");
+            failed++;
+        } else {
+            printf("ok\n");
         }
     }
 

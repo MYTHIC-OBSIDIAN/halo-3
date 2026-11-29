@@ -1226,8 +1226,7 @@ static void *setup_worker_proc(void *arg) {
     }
     if (disc_changed) strcpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(0, 0, "Ready to Play",
-                  did_odst ? "ODST Disc 2 DLC and Vulkan shaders ready." : "Retail disc and Vulkan shaders ready.");
+    ui_set_status(0, 0, "Ready to Play", did_odst ? "ODST Disc 2 DLC ready." : "");
     ok = 1;
     goto finish;
 
@@ -2435,7 +2434,7 @@ static int run_setup_gui(int auto_start, int error_only, const char *err_title, 
         char reason[256];
         g_ui.ready_to_play = check_setup_ready(reason, sizeof(reason));
         if (g_ui.ready_to_play && !auto_start) {
-            ui_set_status(0, 0, "Ready to Play", "Retail disc and Vulkan shaders cached.");
+            ui_set_status(0, 0, "Ready to Play", "");
         } else {
             ui_set_status(0, 0, "Halo 3 Setup", reason[0] ? reason : "Preparing Halo 3 data...");
         }
