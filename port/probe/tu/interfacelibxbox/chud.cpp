@@ -3620,6 +3620,45 @@ static __forceinline void chud_screen_texture_bounds(real_rectangle2d *bounds, c
     bounds->y1 = wave->j * chud_screen_wave_amplitude + scale->j;
 }
 
+// PC: a log line about twice a second while a Cortana/Gravemind screen effect ('crte') plays: its tick, the field of
+// view scale and hue/saturation its postprocessing curves give, and the camera's field of view, to tell a missing tint
+// or zoom (these curves) apart from how the frame is drawn.
+extern "C" void port_write_error(const char *text);
+static void chud_report_cinematic_effect(long user_index)
+{
+    static long last_tick = -1000;
+    const long ticks = g_chud_cinematic_state->ticks;
+    if (ticks >= last_tick && ticks - last_tick < 15)
+        return;
+    last_tick = ticks;
+    s_cortana_effect_definition *definition = (s_cortana_effect_definition *)tag_get('crte', g_chud_cinematic_state->index);
+    real_point3d hue = *global_origin3d, saturation = *global_origin3d;
+    int has_hue = 0, has_saturation = 0, has_fov = 0;
+    if (definition->postprocessing.s_tag_block::count != 0 && definition->postprocessing.address != 0) {
+        s_cortana_effect_postprocessing *reference = (s_cortana_effect_postprocessing *)definition->postprocessing.address;
+        has_fov = reference->field_of_view.count != 0;
+        if (reference->hue.count) {
+            chud_compute_follower_value_3d((s_chud_curve_follower *)reference->hue.address, ticks, &hue, 0, 0);
+            has_hue = 1;
+        }
+        if (reference->saturation.count) {
+            chud_compute_follower_value_3d((s_chud_curve_follower *)reference->saturation.address, ticks, &saturation, 0, 0);
+            has_saturation = 1;
+        }
+    }
+    const s_observer_result *camera = (unsigned long)user_index < 4 ? observer_get_camera(user_index) : 0;
+    char line[400];
+    csnzprintf(line, sizeof(line),
+        "port: chud: cortana effect tag %d tick %d frames %d: fov scale %.3f%s hue %s(%.3f %.3f %.3f) saturation %s(%.3f "
+        "%.3f %.3f) gravemind %d cortana %d; camera fov h %.3f v %.3f\n",
+        (int)(g_chud_cinematic_state->index & 0xffff), (int)ticks, (int)definition->frame_count,
+        chud_get_cinematic_fov_scale(), has_fov ? "" : " (no curve)", has_hue ? "" : "none ", hue.x, hue.y, hue.z,
+        has_saturation ? "" : "none ", saturation.x, saturation.y, saturation.z, (int)definition->gravemind.count,
+        (int)definition->cortana.count, camera ? camera->horizontal_field_of_view : -1.0f,
+        camera ? camera->vertical_field_of_view : -1.0f);
+    port_write_error(line);
+}
+
 // @address 0x4886f0 chud_render_cinematic_effect
 extern "C" void chud_render_cinematic_effect(void)
 {
@@ -4502,6 +4541,7 @@ void chud_draw_screen(long user_index)
     if (g_chud_cinematic_state->index != -1 && chud_globals != 0 && (unsigned int)user_index <= 3
         && chud_initialize_draw_state(user_index, real_constant_pool_one(), 1, 0) != 0 && g_chud_cinematic_state->index != -1)
     {
+        chud_report_cinematic_effect(user_index); // PC: diagnostics
         chud_set_cinematic_shader_constants();
         c_rasterizer::set_render_target(0, (c_rasterizer::e_surface)67);
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)67, 0, 0, 0, 0);
