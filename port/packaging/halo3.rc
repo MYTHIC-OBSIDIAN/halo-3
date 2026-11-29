@@ -1,7 +1,17 @@
 #include <winresrc.h>
 
+// HALO3_RC_ICON_ONLY: icon and manifest (the game, bin\halo3.exe).
+// HALO3_RC_TOOL: icon alone (the console tools in bin\).
+#ifdef HALO3_RC_TOOL
+#ifndef HALO3_RC_ICON_ONLY
+#define HALO3_RC_ICON_ONLY
+#endif
+#endif
+
 101 ICON "halo3.ico"
+#ifndef HALO3_RC_TOOL
 1 RT_MANIFEST "halo3.manifest"
+#endif
 
 #ifndef HALO3_RC_ICON_ONLY
 

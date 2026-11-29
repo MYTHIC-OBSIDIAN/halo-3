@@ -60,20 +60,54 @@ int port_host_executable_directory(char *path, unsigned long size)
     return 1;
 }
 
+static int port_w_is_separator(char c)
+{
+    return c == '\\' || c == '/';
+}
+
+static char port_w_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+// The data folder is "data" beside the launcher (Halo3.exe). The launcher keeps the game in bin\, so for
+// <folder>\bin\halo3.exe with <folder>\Halo3.exe beside bin\ it is <folder>\data; for an executable anywhere else
+// (a development build, a tool run on its own) it is "data" beside that executable.
 int port_host_user_data_directory(char *path, unsigned long size)
 {
-    const char *base = getenv("LOCALAPPDATA");
-    if (base == 0 || base[0] == 0)
-        base = getenv("APPDATA");
-    if (base == 0 || base[0] == 0)
+    char dir[PORT_STORAGE_PATH];
+    if (!port_host_executable_directory(dir, sizeof(dir)))
         return 0;
-    unsigned long len = port_w_strlen(base);
-    const char *suffix = "\\halo3";
-    unsigned long slen = 6;
-    if (len + slen + 1 > size)
+    unsigned long len = port_w_strlen(dir);
+
+    unsigned long name = len;
+    while (name > 0 && !port_w_is_separator(dir[name - 1]))
+        name--;
+    if (name > 0 && len - name == 3 && port_w_lower(dir[name]) == 'b' && port_w_lower(dir[name + 1]) == 'i' &&
+        port_w_lower(dir[name + 2]) == 'n') {
+        // <folder>\bin -> <folder> (a drive root keeps its separator: "C:\bin" -> "C:\")
+        unsigned long parent = (name == 3 && dir[1] == ':') ? name : name - 1;
+        static const char launcher[] = "Halo3.exe";
+        char probe[PORT_STORAGE_PATH];
+        if (name + sizeof(launcher) <= sizeof(probe)) {
+            __builtin_memcpy(probe, dir, name);
+            __builtin_memcpy(probe + name, launcher, sizeof(launcher));
+            port_dword attr = host_GetFileAttributesA(probe);
+            if (attr != 0xfffffffful && (attr & PORT_FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                dir[parent] = 0;
+                len = parent;
+            }
+        }
+    }
+
+    const int separator = len > 0 && !port_w_is_separator(dir[len - 1]);
+    static const char suffix[] = "data";
+    if (len + (unsigned long)separator + sizeof(suffix) > size)
         return 0;
-    __builtin_memcpy(path, base, len);
-    __builtin_memcpy(path + len, suffix, slen + 1);
+    __builtin_memcpy(path, dir, len);
+    if (separator)
+        path[len] = '\\';
+    __builtin_memcpy(path + len + separator, suffix, sizeof(suffix));
     return 1;
 }
 

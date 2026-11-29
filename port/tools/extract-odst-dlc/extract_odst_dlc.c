@@ -25,6 +25,7 @@
 #define stat64_t struct __stat64
 #define stat64_fn _stat64
 #define mkdir_one(p) _mkdir(p)
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *module, char *filename, unsigned long size);
 static int str_ieq(const char *a, const char *b) { return _stricmp(a, b) == 0; }
 #else
 #include <sys/stat.h>
@@ -164,10 +165,30 @@ static int default_dlc_dir(char *out, size_t cap)
         return (n > 0 && (size_t)n < cap) ? 0 : -1;
     }
 #ifdef _WIN32
-    const char *base = getenv("LOCALAPPDATA");
-    if (!base || !base[0]) base = getenv("USERPROFILE");
-    if (!base || !base[0]) return -1;
-    int n = snprintf(out, cap, "%s\\halo3\\dlc\\odst_mythic", base);
+    // The game's data folder (port/sdk/kernel/storage_windows.c): HALO3_DATA, else "data" beside the launcher
+    // (<folder>\bin\extract-odst-dlc.exe with <folder>\Halo3.exe -> <folder>\data), else "data" beside this tool.
+    const char *data = getenv("HALO3_DATA");
+    if (data && data[0]) {
+        int n = snprintf(out, cap, "%s\\dlc\\odst_mythic", data);
+        return (n > 0 && (size_t)n < cap) ? 0 : -1;
+    }
+    char dir[1024];
+    unsigned long len = GetModuleFileNameA(NULL, dir, (unsigned long)sizeof(dir));
+    if (len == 0 || len >= sizeof(dir)) return -1;
+    while (len > 0 && dir[len - 1] != '\\' && dir[len - 1] != '/') len--;
+    if (len == 0) return -1;
+    dir[len - 1] = 0; // the tool's folder
+    char *name = strrchr(dir, '\\');
+    if (!name) name = strrchr(dir, '/');
+    if (name && _stricmp(name + 1, "bin") == 0) {
+        char launcher[1024];
+        stat64_t st;
+        int m = snprintf(launcher, sizeof(launcher), "%.*s\\Halo3.exe", (int)(name - dir), dir);
+        if (m > 0 && (size_t)m < sizeof(launcher) && stat64_fn(launcher, &st) == 0 &&
+            (st.st_mode & S_IFMT) == S_IFREG)
+            *name = 0;
+    }
+    int n = snprintf(out, cap, "%s\\data\\dlc\\odst_mythic", dir);
     return (n > 0 && (size_t)n < cap) ? 0 : -1;
 #else
     const char *xdg = getenv("XDG_DATA_HOME");
@@ -792,7 +813,7 @@ int main(int argc, char **argv)
                 "If [output_dlc_dir] is omitted, extracts to:\n"
                 "  $HALO3_DLC/odst_mythic  (if HALO3_DLC is set)\n"
                 "  ~/.local/share/halo3/dlc/odst_mythic  (Linux)\n"
-                "  %%LOCALAPPDATA%%\\halo3\\dlc\\odst_mythic  (Windows)\n",
+                "  data\\dlc\\odst_mythic beside Halo3.exe, or $HALO3_DATA\\dlc\\odst_mythic  (Windows)\n",
                 argv[0]);
         return (argc >= 2) ? 0 : 1;
     }

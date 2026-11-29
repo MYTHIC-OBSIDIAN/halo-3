@@ -1,6 +1,7 @@
 // port/sdk/runtime (Windows host): the environment, folders and files port_config.c asks about (config_host.h).
 #include "config_host.h"
 #include "../kernel/win32_host.h"
+#include "../kernel/storage_host.h"
 
 __declspec(dllimport) char *__cdecl getenv(const char *name);
 __declspec(dllimport) int __cdecl _putenv(const char *assignment);
@@ -44,18 +45,23 @@ int port_config_host_setenv(const char *name, const char *value)
     return value_length == 0 || _putenv(assignment) == 0;
 }
 
+// halo3.ini lives in the data folder with everything else: the launch's (HALO3_DATA, which the launcher sets) or the
+// default one, "data" beside the launcher (port_host_user_data_directory, storage_windows.c).
 int port_config_host_config_directory(char *path, unsigned long size)
 {
-    const char *base = getenv("APPDATA");
-    if (base == 0 || base[0] == 0)
-        return 0;
-    static const char suffix[] = "\\Halo3";
-    const unsigned long length = length_of(base);
-    if (length + sizeof(suffix) > size)
-        return 0;
-    __builtin_memcpy(path, base, length);
-    __builtin_memcpy(path + length, suffix, sizeof(suffix));
-    return 1;
+    const char *data = getenv("HALO3_DATA");
+    if (data != 0 && data[0] != 0) {
+        unsigned long length = length_of(data);
+        while (length > 1 && (data[length - 1] == '\\' || data[length - 1] == '/') &&
+               !(length == 3 && data[1] == ':'))
+            length--;
+        if (length + 1 > size)
+            return 0;
+        __builtin_memcpy(path, data, length);
+        path[length] = 0;
+        return 1;
+    }
+    return port_host_user_data_directory(path, size);
 }
 
 int port_config_host_current_directory(char *path, unsigned long size)

@@ -4,8 +4,8 @@
 //   - Zero black console window when double-clicked or launched from Start Menu / Desktop
 //   - Dark Halo 3 branded setup window with drag-and-drop, native ISO/folder pickers,
 //     and live progress bar reading `PROGRESS <pct> <msg>` from xiso.exe and shaderpack.exe
-//   - Stores all user game data in %LOCALAPPDATA%\halo3 (OS-standard; matches storage_windows.c)
-//     and config in %APPDATA%\Halo3\halo3.ini (matches config_windows.c)
+//   - Stores all user game data and config (halo3.ini) in a "data" folder beside Halo3.exe
+//     (matches storage_windows.c and config_windows.c)
 //   - Hold Shift while launching (or pass --setup) to open Setup / Maintenance anytime
 //   - Full CLI compatibility (--iso, --disc, --res, --scale, --fps, --raw-mouse, --lan, --live, etc.)
 
@@ -654,7 +654,7 @@ static void print_help(void) {
         "  --iso PATH              Retail Halo 3 Xbox 360 .iso (XGD2/Redump/raw XISO)\r\n"
         "  --disc PATH             Extracted Halo 3 disc directory\r\n"
         "  --dlc PATH              DLC map packs directory (STFS LIVE/PIRS/CON)\r\n"
-        "  --data PATH             Save/cache directory (default: %LOCALAPPDATA%\\halo3)\r\n"
+        "  --data PATH             Save/cache/config directory (default: data beside Halo3.exe)\r\n"
         "  --config PATH           Path to halo3.ini config file\r\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --shader-pack PATH      Override Pack v3 shader pack path\r\n"
@@ -2345,13 +2345,8 @@ static int init_defaults(void) {
 
     len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
     if (len >= PATH_CAP) return 0;
-    if (!len) {
-        wchar_t local_app[PATH_CAP];
-        len = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app, PATH_CAP);
-        if (len >= PATH_CAP ||
-            !join_path(g_cfg.data_dir, PATH_CAP, len ? local_app : g_cfg.here_dir, len ? L"halo3" : L"data"))
-            return 0;
-    }
+    if (!len && !join_path(g_cfg.data_dir, PATH_CAP, g_cfg.here_dir, L"data"))
+        return 0;
 
     if (GetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path, PATH_CAP) >= PATH_CAP) return 0;
     len = GetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.shader_pack, PATH_CAP);

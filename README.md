@@ -20,7 +20,7 @@ Packages are published on the [Releases](https://github.com/summers-aaron/halo-3
 - **Installer:** `Halo3-Setup.exe` (per-user install, Start Menu and Desktop shortcuts).
 - **Portable:** Extract `Halo3-Windows-Portable.zip` and run `Halo3.exe`.
 
-On first launch, select your retail Halo 3 Xbox 360 `.iso` or extracted disc folder. The launcher extracts the disc, compiles the local Vulkan 1.3 shader pack into `%LOCALAPPDATA%\halo3`, and boots the game.
+On first launch, select your retail Halo 3 Xbox 360 `.iso` or extracted disc folder. The launcher extracts the disc, compiles the local Vulkan 1.3 shader pack into the `data` folder next to `Halo3.exe`, and boots the game.
 
 ### Linux (`x86_64`)
 Pure 64-bit (`GLIBC_2.31+`). No 32-bit or multilib packages required.
@@ -129,5 +129,5 @@ halo-3/
 ## Troubleshooting
 
 - **Vulkan initialization failure on Linux:** Verify 64-bit Vulkan loader and GPU ICD packages (`mesa-vulkan-drivers` or `nvidia-vulkan-icd`) are installed.
-- **User data location:** Saves, profiles, `halo3.ini`, `dlc/`, and caches are stored in `%LOCALAPPDATA%\halo3` (Windows) or `$XDG_DATA_HOME/halo3` / `~/.local/share/halo3` (Linux). Override with `--data` or `HALO3_DATA`.
+- **User data location:** Saves, profiles, `halo3.ini`, `dlc/`, and caches are stored in the `data` folder next to `Halo3.exe` (Windows) or `$XDG_DATA_HOME/halo3` / `~/.local/share/halo3` (Linux). Override with `--data` or `HALO3_DATA`.
 - **Incremental rebuilds:** Re-run `HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh release` (or `linux` / `windows`). Pass `CLEAN=1` for a full rebuild.

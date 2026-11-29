@@ -16,7 +16,8 @@
 //   - portable: when the executable's folder, or the current folder, has halo3.ini or maps/mainmenu.map, that folder
 //     is the game folder: <folder>/halo3.ini, maps under it, user data in <folder>/userdata;
 //   - otherwise the user's: $XDG_CONFIG_HOME/halo3/halo3.ini (~/.config/halo3) and data in $XDG_DATA_HOME/halo3
-//     (~/.local/share/halo3) on Linux; %APPDATA%\Halo3\halo3.ini and %LOCALAPPDATA%\Halo3 on Windows.
+//     (~/.local/share/halo3) on Linux; on Windows both in the "data" folder beside the launcher (Halo3.exe), or
+//     HALO3_DATA when the launch sets it.
 // halo3.ini is used (and written with every setting and what it does when it does not exist) by a player's launch:
 // one in a desktop session that leaves the window to the game (HALO3_WINDOW unset; HALO3_VULKAN unset or 1), as a
 // double-click does. Such a launch also opens the window and the renderer (HALO3_WINDOW=1, HALO3_VULKAN=1; [display]

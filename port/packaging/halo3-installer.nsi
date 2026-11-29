@@ -1,8 +1,8 @@
 ; Halo 3 Native PC Port — Per-User Windows Installer (NSIS 3, Unicode, zero UAC)
 ;
 ; Installs to %LOCALAPPDATA%\Programs\Halo 3 without requiring administrator privileges.
-; User game data (%LOCALAPPDATA%\halo3) and config (%APPDATA%\Halo3\halo3.ini) are
-; preserved across upgrades and uninstalls.
+; User game data and config (halo3.ini) live in the "data" folder beside Halo3.exe
+; ($INSTDIR\data) and are preserved across upgrades and uninstalls.
 ;
 ; Invoked by port/build/container/build.sh:
 ;   makensis -DAPP_VERSION=... -DSTAGE_DIR=... -DICON_FILE=... -DOUT_FILE=... halo3-installer.nsi
@@ -124,7 +124,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Halo 3\Uninstall Halo 3.lnk"
   RMDir  "$SMPROGRAMS\Halo 3"
 
-  ; Remove installed program binaries (user saves/data in %LOCALAPPDATA%\halo3 are preserved)
+  ; Remove installed program binaries (user saves/data in $INSTDIR\data are preserved,
+  ; so RMDir "$INSTDIR" below leaves the folder when data exists)
   Delete "$INSTDIR\Halo3.exe"
   Delete "$INSTDIR\Halo3.exe.old"
   Delete "$INSTDIR\VERSION"

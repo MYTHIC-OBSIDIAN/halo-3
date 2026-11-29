@@ -148,7 +148,8 @@ fi
     iso_ts=$(date -u -d "@$SOURCE_DATE_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")
 
     # -------------------------------------------------------------------------
-    # Icon rasterization (PNGs for Flatpak/Linux + multi-res .ico for Windows)
+    # Icons: PNGs rasterized from halo3.svg for Flatpak/Linux; the Windows .exe icon is
+    # port/packaging/halo3.ico as committed (16-256 px), used by every .exe and the installer.
     # -------------------------------------------------------------------------
     ICONS_READY=0
     ICON_DIR=/tmp/halo3-icons
@@ -158,12 +159,23 @@ fi
       for sz in 16 32 48 64 128 256 512; do
         rsvg-convert -w "$sz" -h "$sz" /src/port/packaging/halo3.svg -o "$ICON_DIR/halo3_${sz}.png"
       done
-      odin build /src/port/tools/png2ico -out:"$ICON_DIR/png2ico" -o:speed
-      "$ICON_DIR/png2ico" "$ICON_DIR/halo3.ico" \
-        "$ICON_DIR/halo3_16.png" "$ICON_DIR/halo3_32.png" \
-        "$ICON_DIR/halo3_48.png" "$ICON_DIR/halo3_64.png" \
-        "$ICON_DIR/halo3_128.png" "$ICON_DIR/halo3_256.png"
+      cp /src/port/packaging/halo3.ico "$ICON_DIR/halo3.ico"
       ICONS_READY=1
+    }
+
+    # Windows resources: halo3_launcher.res (icon, manifest, version: Halo3.exe), halo3_game.res
+    # (icon, manifest: bin/halo3.exe) and halo3_tool.res (icon: the bin/ console tools).
+    WIN_RC_DIR=/tmp/halo3-win-rc
+    ensure_windows_resources() {
+      ensure_icons
+      mkdir -p "$WIN_RC_DIR"
+      cp "$ICON_DIR/halo3.ico" /src/port/packaging/halo3.rc /src/port/packaging/halo3.manifest "$WIN_RC_DIR/"
+      llvm-rc -I /opt/mingw64/include -I "$WIN_RC_DIR" -DHALO3_RC_VER_STR="\"$version\"" \
+        /FO "$WIN_RC_DIR/halo3_launcher.res" "$WIN_RC_DIR/halo3.rc"
+      llvm-rc -I /opt/mingw64/include -I "$WIN_RC_DIR" -DHALO3_RC_ICON_ONLY \
+        /FO "$WIN_RC_DIR/halo3_game.res" "$WIN_RC_DIR/halo3.rc"
+      llvm-rc -I /opt/mingw64/include -I "$WIN_RC_DIR" -DHALO3_RC_TOOL \
+        /FO "$WIN_RC_DIR/halo3_tool.res" "$WIN_RC_DIR/halo3.rc"
     }
 
     # -------------------------------------------------------------------------
@@ -246,7 +258,7 @@ fi
     }
 
     build_windows_tools_and_launcher() {
-      local wdir=$1 res_launcher=$2
+      local wdir=$1 res_launcher=$2 res_tool=$3
       mkdir -p "$wdir"
       local launcher_defs=()
       if [[ $build_type == Release ]]; then
@@ -266,7 +278,7 @@ fi
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -c /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$wdir/extract_odst_dlc.obj"
       lld-link /nologo /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /Brepro \
-        /out:"$wdir/extract-odst-dlc.exe" "$wdir/extract_odst_dlc.obj" "$wdir/win64_crt_glue.obj" \
+        /out:"$wdir/extract-odst-dlc.exe" "$wdir/extract_odst_dlc.obj" "$wdir/win64_crt_glue.obj" "$res_tool" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a"
 
@@ -276,7 +288,7 @@ fi
       link_win64_tool() {
         local name=$1; shift
         lld-link /nologo /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /force:multiple /Brepro \
-          /out:"$wdir/$name.exe" "$wdir/$name.obj" "$wdir/win64_crt_glue.obj" "$@" \
+          /out:"$wdir/$name.exe" "$wdir/$name.obj" "$wdir/win64_crt_glue.obj" "$res_tool" "$@" \
           "$MINGW64_LIB/crt2u.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
           "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libntdll.a" "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libadvapi32.a" \
           "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libbcrypt.a" "$MINGW64_LIB/libsynchronization.a"
@@ -568,17 +580,11 @@ EOF
       local bdir="$base_root/win64"
       local odir="$base_root/win64-probe"
       local wdir="/tmp/halo3-win-tools"
-      local rcdir="/tmp/halo3-win-rc"
-      mkdir -p "$rcdir" "$WIN_STAGE/bin"
+      mkdir -p "$WIN_STAGE/bin"
 
-      cp "$ICON_DIR/halo3.ico" /src/port/packaging/halo3.rc /src/port/packaging/halo3.manifest "$rcdir/"
-      llvm-rc -I /opt/mingw64/include -I "$rcdir" -DHALO3_RC_VER_STR="\"$version\"" \
-        /FO "$rcdir/halo3_launcher.res" "$rcdir/halo3.rc"
-      llvm-rc -I /opt/mingw64/include -I "$rcdir" -DHALO3_RC_ICON_ONLY \
-        /FO "$rcdir/halo3_game.res" "$rcdir/halo3.rc"
-
-      configure_and_build_windows "$bdir" "$odir" 1 0 "$rcdir/halo3_game.res" "$@"
-      build_windows_tools_and_launcher "$wdir" "$rcdir/halo3_launcher.res"
+      ensure_windows_resources
+      configure_and_build_windows "$bdir" "$odir" 1 0 "$WIN_RC_DIR/halo3_game.res" "$@"
+      build_windows_tools_and_launcher "$wdir" "$WIN_RC_DIR/halo3_launcher.res" "$WIN_RC_DIR/halo3_tool.res"
 
       cp "$wdir/Halo3.exe"                        "$WIN_STAGE/Halo3.exe"
       cp "$odir/halo3_probe.exe"                  "$WIN_STAGE/bin/halo3.exe"
@@ -660,7 +666,8 @@ EOF
       windows)
         bdir=/src/build-pc/win64; odir=/src/build-pc/win64/probe
         if [[ $clean == 1 ]]; then bdir=/tmp/halo3-clean-win64; odir=/src/build-pc/win64/probe; fi
-        configure_and_build_windows "$bdir" "$odir" 0 1 "" "$@"
+        ensure_windows_resources
+        configure_and_build_windows "$bdir" "$odir" 0 1 "$WIN_RC_DIR/halo3_game.res" "$@"
         echo "==> Built $odir/halo3_probe.exe"
         ;;
       appimage)

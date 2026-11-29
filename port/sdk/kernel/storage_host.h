@@ -8,7 +8,8 @@
 #define PORT_HOST_SEPARATOR '/'
 #endif
 
-// The directory holding the executable, and the host's per-user application data directory with "halo3" appended.
+// The directory holding the executable, and the user data directory: on Linux the host's per-user application data
+// directory with "halo3" appended; on Windows "data" beside the launcher (Halo3.exe; storage_windows.c).
 // Each returns 1, or 0 when the host does not say.
 int port_host_executable_directory(char *path, unsigned long size);
 int port_host_user_data_directory(char *path, unsigned long size);

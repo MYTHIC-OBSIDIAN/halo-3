@@ -12,8 +12,8 @@ extern "C" {
 // run; returns 1 when it was set.
 const char *port_config_host_getenv(const char *name);
 int port_config_host_setenv(const char *name, const char *value);
-// The host's per-user settings folder with the game's appended: $XDG_CONFIG_HOME/halo3 (else ~/.config/halo3) on
-// Linux, %APPDATA%\Halo3 on Windows. Returns 1, or 0 when the host does not say.
+// The folder halo3.ini goes in: $XDG_CONFIG_HOME/halo3 (else ~/.config/halo3) on Linux; on Windows the data folder
+// (HALO3_DATA, else "data" beside the launcher). Returns 1, or 0 when the host does not say.
 int port_config_host_config_directory(char *path, unsigned long size);
 // The current folder. Returns 1, or 0 when it does not fit.
 int port_config_host_current_directory(char *path, unsigned long size);
