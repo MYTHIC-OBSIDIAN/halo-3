@@ -19,8 +19,9 @@
 //     package's size: a changed package is installed again). The drive is that directory;
 //   - directories in the drop-in directory: a package already extracted, named and displayed as the directory is
 //     (at most 40 printable ASCII characters a drive name can hold), its drive the directory itself.
-// Built-in content: the saved games (map and game variants, films, screenshots: XCONTENTTYPE_SAVEDGAME) in "content"
-// beside the game's executable (bin/content in a release) are listed to every profile after its own packages. Each
+// Built-in content: the saved games (map and game variants, films, screenshots: XCONTENTTYPE_SAVEDGAME) in "builtin"
+// beside the game's executable (bin/builtin in a release; earlier releases used bin/content for STFS packages of the
+// same names, which a release unpacked over them would leave in place) are listed to every profile after its own packages. Each
 // is a package folder named as the type directory's are, with its .header beside it (the form
 // port/tools/variant-to-pc writes: a console's file converted to this host's byte order), or an STFS package file of
 // this title and type, named by its file name and installed once into <data>/dlc_cache/<content id>/ (as
@@ -343,13 +344,13 @@ static int port_is_builtin(unsigned long long owner, port_dword content_type)
     return owner != 0 && content_type == PORT_XCONTENTTYPE_SAVEDGAME;
 }
 
-// The built-in content directory: "content" beside the executable.
+// The built-in content directory: "builtin" beside the executable.
 static int port_builtin_directory(char path[PORT_STORAGE_PATH])
 {
     char executable[PORT_STORAGE_PATH];
     if (!port_host_executable_directory(executable, sizeof(executable)))
         return 0;
-    const char tail[] = { PORT_HOST_SEPARATOR, 'c', 'o', 'n', 't', 'e', 'n', 't', 0 };
+    const char tail[] = { PORT_HOST_SEPARATOR, 'b', 'u', 'i', 'l', 't', 'i', 'n', 0 };
     port_size length = 0;
     path[0] = 0;
     return port_append(path, &length, executable) && port_append(path, &length, tail);

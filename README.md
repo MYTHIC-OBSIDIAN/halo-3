@@ -21,7 +21,7 @@ Releases are the Windows portable build only.
 
 On first launch, select your retail Halo 3 Xbox 360 `.iso` or extracted disc folder. The launcher extracts the disc, compiles the local Vulkan 1.3 shader pack into the `data` folder next to `Halo3.exe`, and boots the game. After that the launcher is just **Select Profile**: the gamertag dropdown, **Play Halo 3** and **Close**.
 
-The release includes four Forge map variants (Pit Stop, Boundless, Sand Tarp and Epilogue) in `bin\content\`. Every profile has them, and they cannot be renamed or deleted in game.
+The release includes four Forge map variants (Pit Stop, Boundless, Sand Tarp and Epilogue) in `bin\builtin\`. Every profile has them, and they cannot be renamed or deleted in game.
 
 ### Linux (`x86_64`)
 Pure 64-bit (`GLIBC_2.31+`). No 32-bit or multilib packages required.
