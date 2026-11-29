@@ -89,6 +89,12 @@ set(halo3_flags
     -fmax-type-align=4)
 if(HALO3_PORT_ARCH STREQUAL "x86_64")
   list(APPEND halo3_defines HALO3_64BIT=1)
+  if(NOT HALO3_PORT_TARGET STREQUAL "linux")
+    # Stack cookies (runtime: port/probe/extra/stack_cookie.cpp): a function that writes past its stack frame is named
+    # in the log as it returns, before its caller runs on with damaged saved registers. The 360's structs that hold
+    # pointers are larger on x64, and a local filled at the wrong size shows up here instead of as a crash elsewhere.
+    list(APPEND halo3_flags -fstack-protector-strong)
+  endif()
 endif()
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # The game code needs the MS C++ ABI; on Linux it is compiled for <arch>-pc-windows-msvc-elf (MS ABI, ELF objects),
