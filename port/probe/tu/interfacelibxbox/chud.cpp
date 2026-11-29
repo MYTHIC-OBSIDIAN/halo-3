@@ -3626,11 +3626,11 @@ static __forceinline void chud_screen_texture_bounds(real_rectangle2d *bounds, c
 extern "C" void port_write_error(const char *text);
 static void chud_report_cinematic_effect(long user_index)
 {
-    static long last_tick = -1000;
-    const long ticks = g_chud_cinematic_state->ticks;
-    if (ticks >= last_tick && ticks - last_tick < 15)
+    // every 30th frame drawn with the effect (not by its tick: a tick that does not advance is what to find)
+    static unsigned long draws = 0;
+    if (draws++ % 30 != 0)
         return;
-    last_tick = ticks;
+    const long ticks = g_chud_cinematic_state->ticks;
     s_cortana_effect_definition *definition = (s_cortana_effect_definition *)tag_get('crte', g_chud_cinematic_state->index);
     real_point3d hue = *global_origin3d, saturation = *global_origin3d;
     int has_hue = 0, has_saturation = 0, has_fov = 0;
@@ -3649,9 +3649,10 @@ static void chud_report_cinematic_effect(long user_index)
     const s_observer_result *camera = (unsigned long)user_index < 4 ? observer_get_camera(user_index) : 0;
     char line[400];
     csnzprintf(line, sizeof(line),
-        "port: chud: cortana effect tag %d tick %d frames %d: fov scale %.3f%s hue %s(%.3f %.3f %.3f) saturation %s(%.3f "
+        "port: chud: cortana effect draw %lu tag %d tick %d (start %d, game time %d) frames %d: fov scale %.3f%s hue %s(%.3f %.3f %.3f) saturation %s(%.3f "
         "%.3f %.3f) gravemind %d cortana %d; camera fov h %.3f v %.3f\n",
-        (int)(g_chud_cinematic_state->index & 0xffff), (int)ticks, (int)definition->frame_count,
+        draws - 1, (int)(g_chud_cinematic_state->index & 0xffff), (int)ticks, (int)g_chud_cinematic_state->start_time,
+        (int)game_time_get(), (int)definition->frame_count,
         chud_get_cinematic_fov_scale(), has_fov ? "" : " (no curve)", has_hue ? "" : "none ", hue.x, hue.y, hue.z,
         has_saturation ? "" : "none ", saturation.x, saturation.y, saturation.z, (int)definition->gravemind.count,
         (int)definition->cortana.count, camera ? camera->horizontal_field_of_view : -1.0f,

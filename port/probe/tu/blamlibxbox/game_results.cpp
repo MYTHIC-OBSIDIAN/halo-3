@@ -64,6 +64,8 @@
 #include "memory/data_absolute_index.h"
 #include "game/game_results_finalized.h"
 #include "memory/gameplay_tls_globals.h"
+#include "interface/chud/chud_dispose_state_types.h"
+#include "game/game_time_access.h"
 #include "units/unit_types.h"
 #include "units/vehicle_utilities.h"
 #include "units/vehicle_types.h"
@@ -2100,8 +2102,24 @@ bool game_results_calculate_incremental_update(const s_game_results_incremental 
     return update_needed;
 }
 // @address 0xd3f88 ?game_results_update@@YAXXZ
+// PC: diagnostics: the Cortana/Gravemind screen effect's tick as the game tick sees it, every 30 ticks while one plays
+// (chud.cpp logs what the HUD draws with)
+extern "C" void port_write_error(const char *text);
+static void game_results_report_cinematic_tick(void)
+{
+    const chud_dispose_state *state = g_chud_cinematic_state;
+    if (state == 0 || state->index == -1 || (game_time_get() % 30) != 0)
+        return;
+    char line[160];
+    csnzprintf(line, sizeof(line), "port: game: cortana effect tag %d tick %d (start %d, game time %d, end %d)\n",
+        (int)(state->index & 0xffff), (int)state->ticks, (int)state->start_time, (int)game_time_get(),
+        (int)state->end_ticks);
+    port_write_error(line);
+}
+
 void game_results_update()
 {
+    game_results_report_cinematic_tick(); // PC
     if (game_results_get_game_recording() && !g_current_game_results.finalized)
     {
         game_results_update_rank_achievements(); // PC
