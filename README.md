@@ -110,13 +110,12 @@ Settings are persisted in `halo3.ini` and editable in-game via **Xbox Guide -> S
 
 ## Importing an Xbox 360 Profile
 
-The launcher's **Import 360 Profile** button asks for the profile's folder, imports it into `data\`, and the profile appears in the launcher's gamertag list. `import-profile` (in `bin\`, or beside `halo3-launcher` on Linux) is the same importer on the command line. Either copies a console profile's Halo 3 progress into the port as a local profile with the same gamertag: campaign progress and unlocks, skulls, controller settings, emblem, service tag, training and difficulty, and earned achievements (with their unlock times).
+The launcher's **Import 360 Profile** button asks for the profile's folder, imports it into `data\`, and the profile appears in the launcher's gamertag list. On Linux, `import-profile` beside `halo3-launcher` is the same importer on the command line. Either copies a console profile's Halo 3 progress into the port as a local profile with the same gamertag: campaign progress and unlocks, skulls, controller settings, emblem, service tag, training and difficulty, and earned achievements (with their unlock times).
 
 1. Copy the profile off the console to a 360-formatted USB drive (System Settings → Storage → Copy), then copy its folder off the drive with a tool such as Horizon or Velocity: `Content\<XUID>` (holding `FFFE07D1\00010000\<XUID>`).
 2. Press **Import 360 Profile** in the launcher and choose that folder, or on the command line:
 
 ```bash
-bin\import-profile.exe C:\path\to\<XUID>            # Windows: into data\ beside Halo3.exe
 ./import-profile ~/path/to/<XUID>                    # Linux: into ~/.local/share/halo3
 ```
 

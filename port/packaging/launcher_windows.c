@@ -2003,7 +2003,7 @@ static void show_profile_menu(HWND hwnd) {
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ACTIVATE:
-        // a profile imported while the launcher was open (by import-profile.exe): list it
+        // a profile imported while the launcher was open (by another launcher): list it
         if (LOWORD(wp) != WA_INACTIVE && !g_ui.busy) {
             add_catalog_profiles();
             update_button_states();

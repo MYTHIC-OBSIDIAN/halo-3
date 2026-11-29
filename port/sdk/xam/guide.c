@@ -107,6 +107,7 @@ enum guide_item_id {
     ITEM_BLADE,      // arg: guide_blade
     ITEM_SIGN_OUT,
     ITEM_CLOSE_GAME,
+    ITEM_ACCOUNT,
     ITEM_PROFILE,    // arg: catalog index
     ITEM_CONNECT_LIVE,
     ITEM_CONNECT_LIVE_CONFIRM,
@@ -1306,6 +1307,15 @@ static void kbm_items(int pane_index, int selected, guide_item *items, int *coun
     }
 }
 
+// Whether the game is on its main menu (no game under way): the menu's Account item shows then only. Set every frame
+// by the game's UI update (port/probe/tu/interfacelibxbox/user_interface.cpp).
+static volatile int g_guide_main_menu;
+
+void port_guide_set_main_menu(int main_menu)
+{
+    g_guide_main_menu = main_menu != 0;
+}
+
 static int build_level_items(int pane_index, const guide_level *level, guide_item *items)
 {
     __builtin_memset(items, 0, sizeof(guide_item) * GUIDE_ITEMS);
@@ -1321,13 +1331,13 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             int id, blade;
             const char *text;
         } k_menu[] = {
-            { ITEM_RESUME, 0, "Resume Game" },
             { ITEM_PROFILES, 0, "Profiles" },
             { ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
             { ITEM_BLADE, GUIDE_BLADE_SETTINGS, "Settings" },
         };
-        // the menu is these four, then Sign Out (when signed in): no Live, friends, players, messages, lobby codes
-        // (System Link and splitscreen only) or Close Game (QUIT on the main menu closes the game)
+        // the menu is these three, then Sign Out (when signed in) and, on the main menu, Account (back to the
+        // launcher): no Resume Game (the guide button closes it), Live, friends, players, messages, lobby codes (System
+        // Link and splitscreen only) or Close Game (QUIT on the main menu closes the game)
         for (unsigned i = 0; i < sizeof(k_menu) / sizeof(k_menu[0]); i++) {
             guide_item *item = &items[count++];
             item->id = k_menu[i].id;
@@ -1348,6 +1358,13 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             item->id = ITEM_SIGN_OUT;
             copy(item->text, GUIDE_LABEL, "Sign Out");
             user_name(user, item->detail);
+            item->enabled = 1;
+        }
+        if (g_guide_main_menu) {
+            guide_item *item = &items[count++];
+            item->id = ITEM_ACCOUNT;
+            copy(item->text, GUIDE_LABEL, "Account");
+            copy(item->about, sizeof(item->about), "Closes Halo 3 and opens the launcher.");
             item->enabled = 1;
         }
         break;
@@ -2129,6 +2146,11 @@ static void choose(int pane_index, guide_effects *fx)
         break;
     }
     case ITEM_CLOSE_GAME:
+        port_exit_flush();
+        port_exit(0);
+        break;
+    case ITEM_ACCOUNT: // the launcher, then the game closes
+        guide_host_open_launcher();
         port_exit_flush();
         port_exit(0);
         break;

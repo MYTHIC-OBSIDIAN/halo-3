@@ -22,6 +22,9 @@ void guide_host_wake(void);
 // the game's and the window's threads). Returns 1 when it started, 0 when it did not (the caller then runs the work
 // itself).
 int guide_host_thread_start(void (*entry)(void *argument), void *argument);
+// Starts the launcher (Halo3.exe --setup beside bin\ on Windows; halo3-launcher on Linux), its window shown; the
+// guide's Account item, before the game closes.
+void guide_host_open_launcher(void);
 
 // The guide's keys on this host's keyboard, for the guide's window and for the game window while the in-game guide
 // shows (guide_ingame.h): guide_key's key, or -1 for a key the guide does not use.
