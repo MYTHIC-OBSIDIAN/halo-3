@@ -993,9 +993,33 @@ static port_dword port_list_sources(unsigned long long owner, port_dword title_i
     }
     if (result == PORT_ERROR_SUCCESS && listing->builtin && port_builtin_directory(listing->builtin_directory)) {
         listing->dropped = k_place_builtin;
+        const port_dword before = listing->count;
         const port_dword builtin = port_host_list_directory(listing->builtin_directory, port_list_visit, listing);
         if (builtin != PORT_ERROR_PATH_NOT_FOUND)
             result = builtin;
+        // once: where the built-in content was looked for and what was found (the log tells a missing folder apart)
+        static int reported;
+        if (!reported) {
+            reported = 1;
+            char line[PORT_STORAGE_PATH + 96];
+            port_size length = 0;
+            line[0] = 0;
+            char number[16];
+            port_dword value = listing->count - before, digits = 0;
+            char reversed[16];
+            do {
+                reversed[digits++] = (char)('0' + value % 10);
+                value /= 10;
+            } while (value != 0 && digits < sizeof(reversed));
+            for (port_dword k = 0; k < digits; k++)
+                number[k] = reversed[digits - 1 - k];
+            number[digits] = 0;
+            if (port_append(line, &length, "port: content: built-in ") &&
+                port_append(line, &length, listing->builtin_directory) && port_append(line, &length, ": ") &&
+                port_append(line, &length, builtin == PORT_ERROR_PATH_NOT_FOUND ? "missing" : number) &&
+                port_append(line, &length, builtin == PORT_ERROR_PATH_NOT_FOUND ? "\n" : " packages\n"))
+                port_write_error(line);
+        }
     }
     return result;
 }

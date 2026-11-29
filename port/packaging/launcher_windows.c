@@ -823,6 +823,15 @@ static const wchar_t *external_disc_path(const wchar_t *disc) {
     return _wcsicmp(disc, cached) == 0 ? L"" : disc;
 }
 
+static int odst_main_menu_path(wchar_t *path);
+
+// The shader pack's DLC stamp: "0" none, "1" the ODST Disc 2 maps, "2" those and Disc 2's main menu (its shaders too)
+static const wchar_t *dlc_pack_stamp(void) {
+    wchar_t menu[PATH_CAP];
+    if (!check_odst_dlc_installed()) return L"0";
+    return odst_main_menu_path(menu) ? L"2" : L"1";
+}
+
 static int managed_pack_current(void) {
     if (shader_pack_abi(g_cfg.shader_pack) != XE_ABI_VERSION) return 0;
     wchar_t pack_dir[PATH_CAP], sidecar[PATH_CAP], text[64];
@@ -835,7 +844,7 @@ static int managed_pack_current(void) {
     if (check_odst_dlc_installed()) {
         join_path(sidecar, PATH_CAP, pack_dir, L"dlc.txt");
         read_small_text_file(sidecar, text, 64);
-        if (wcscmp(text, L"1") != 0) return 0;
+        if (wcscmp(text, dlc_pack_stamp()) != 0) return 0;
     }
     return 1;
 }
@@ -1341,7 +1350,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         }
         SetupFile *dlc = &files[count++];
         if (!prepare_setup_file(dlc, pack_dir, L"dlc.txt") ||
-            !write_small_text_file(dlc->tmp, check_odst_dlc_installed() ? L"1" : L"0"))
+            !write_small_text_file(dlc->tmp, dlc_pack_stamp()))
             goto staging_failed;
     }
 
