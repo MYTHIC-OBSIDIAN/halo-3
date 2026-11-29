@@ -1,5 +1,5 @@
-// PC override (port/probe/tu): reserves sizeof(s_render_object_globals) for the render object globals,
-// which outgrow the 360 reservation of 0x3c040 bytes on x64.
+// PC override (port/probe/tu): reserves sizeof(s_render_object_globals) for the render object globals, which
+// outgrow the 360 reservation of 0x3c040 bytes on x64, and gives region 4 a section that holds its x64 members.
 // graphicslibxbox/render.obj: from the records 0x152328 0x152520 0x16fd28 0x449a48 0x449be8 0x449c10 0x449d28 0x449d80 0x44a030 0x44a218 0x44a2c0 0x44a3b8 0x4508d0 0x450ac8 0x450bc0 0x70a100 0x70c8f8
 #include "rasterizer/rasterizer_state_globals.h"
 #include "math/real_math_constants.h"
@@ -161,10 +161,24 @@ void *g_restricted_render_memory;
 c_restricted_section g_restricted_render_memory_section;
 // @address 0x1ec580 ?data_delete_all@@YAXPAUs_data_array@@@Z
 // @address 0x449a48 ?render_initialize@@YAXXZ
+#if !defined(_XBOX) || defined(__clang__)
+// PC: region 4 (render object globals, the decal messaging queue, the decal and decal system arrays) is 0x958d8 bytes
+// on x64, past the 360's 0x80000 section (the log showed "restricted region 4 overflow: member 'decal'"). The section
+// is the game's for its whole run (render_dispose never frees it), so it is a static block outside the physical
+// memory stages, sized with room to spare; the stages keep the 360 layout.
+enum { k_render_restricted_memory_size = 0xc0000 };
+alignas(4096) static char g_render_restricted_memory_storage[k_render_restricted_memory_size];
+#endif
+
 void render_initialize()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    g_restricted_render_memory = g_render_restricted_memory_storage;
+    g_restricted_render_memory_section.initialize(g_restricted_render_memory, k_render_restricted_memory_size, 32);
+#else
     g_restricted_render_memory=::_physical_memory_malloc((memory_stage)1, (char const *)(0), 0x80000, 0, (char const *)(0), -1);
     g_restricted_render_memory_section.initialize(g_restricted_render_memory,0x80000,32);
+#endif
     g_restricted_regions[4].initialize(4,&g_restricted_render_memory_section,31,0);
     ::restricted_region_lock_primary(4);
     c_render_globals::set_frame_index(0);
