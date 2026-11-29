@@ -66,6 +66,9 @@
 #include "game/game_results_finalized.h"
 #include "memory/gameplay_tls_globals.h"
 #include "units/unit_types.h"
+#include "units/vehicle_utilities.h"
+#include "units/vehicle_types.h"
+#include "game/game_engine_sandbox.h"
 #include "items/weapon_definitions.h"
 #include "objects/object_datum.h"
 #include "tag_files/tag_groups.h"
@@ -682,8 +685,26 @@ static __forceinline long game_results_tracked_damage_type(unsigned char damage_
 }
 
 // @address 0x245168 ?game_results_insert_kill_event@@YAXJJE@Z
+// PC: Tank Dropper (SPA 83): a local player who, as the monitor in Forge (sandbox edit mode), kills another player. The
+// title update awards it on the Mythic maps alone (0x822ad978); here on any map.
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
+static void game_results_award_tank_dropper(long killing_player_index, long dead_player_index)
+{
+    if (killing_player_index < 0 || killing_player_index >= 16 || killing_player_index == dead_player_index ||
+        dead_player_index < 0 || !game_engine_sandbox_is_active() ||
+        !game_engine_sandbox_is_player_in_edit_mode((unsigned long)killing_player_index))
+        return;
+    const player_datum *killer = (const player_datum *)datum_try_and_get_absolute(player_data, killing_player_index);
+    if (killer == 0 || killer->user_index == NONE || killer->controller_index < 0 || killer->controller_index >= 4)
+        return;
+    if (!port_achievement_has((unsigned long)killer->controller_index, 83))
+        port_achievement_award((unsigned long)killer->controller_index, 83);
+}
+
 void game_results_insert_kill_event(long killing_player_index, long dead_player_index, unsigned char damage_reporting_info)
 {
+    game_results_award_tank_dropper(killing_player_index, dead_player_index); // PC
     if (game_results_get_game_recording() && !g_game_results_globals.finished) {
         bool positions_valid = true;
         s_game_results_event event;
@@ -1304,6 +1325,9 @@ static bool game_results_player_holds_hidden_skull(const player_datum *player)
     return false;
 }
 
+extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // xlive_offline.cpp
+extern "C" unsigned long port_profile_count_seventh_win(unsigned long user_index);
+
 static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
 {
     if (earned && !port_achievement_has(user, id))
@@ -1315,6 +1339,18 @@ static void game_results_update_dlc_achievements(void)
     const c_game_results *results = &g_current_game_results;
     if (tls_game_globals()->options.game_mode != 2)
         return;
+    // Vidmaster Challenge: Lightswitch (91): the profile's rank (the launcher's) is Lieutenant (7) or above; once a game
+    static unsigned __int64 lightswitch_game = 0;
+    static bool lightswitch_any = false;
+    if (!lightswitch_any || results->unique_id != lightswitch_game) {
+        lightswitch_any = true;
+        lightswitch_game = results->unique_id;
+        for (unsigned long user = 0; user < 4; user++) {
+            long rank = 0, grade = 0;
+            if (port_profile_rank(user, &rank, &grade) && rank >= 7)
+                game_results_award_dlc(user, 91, true);
+        }
+    }
     const long kind = game_results_dlc_map_kind(results);
     if (kind == k_dlc_map_none)
         return;
@@ -1360,6 +1396,34 @@ static void game_results_update_dlc_achievements(void)
     }
 }
 
+// PC: Vidmaster Challenge: Annual (SPA 63), as the title update checks it on completing Halo (map 3120, 0x82228398):
+// Legendary, four players in the game, the Iron skull on, and every player in a Ghost (a vehicle of the alien scout
+// type, the outermost one the player is in). There it also took Xbox LIVE co-op; here any co-op counts.
+extern "C" void game_results_check_annual(long controller_index)
+{
+    const game_options *options = &tls_game_globals()->options;
+    if (controller_index < 0 || controller_index >= 4 || options->campaign_difficulty != 3 || (options->primary_skulls & 1) == 0)
+        return;
+    long players = 0, in_ghosts = 0;
+    for (long player_index = 0; player_index < 16; player_index++) {
+        const player_datum *player = (const player_datum *)datum_try_and_get_absolute(player_data, player_index);
+        if (player == 0)
+            continue;
+        players++;
+        long object_index = player->unit_index;
+        const object_datum *object = object_index == NONE ? 0 :
+            (const object_datum *)object_try_and_get_and_verify_type(object_index, 0xffffffff);
+        while (object != 0 && object->parent_object_index != NONE) {
+            object_index = object->parent_object_index;
+            object = (const object_datum *)object_try_and_get_and_verify_type(object_index, 0xffffffff);
+        }
+        if (object != 0 && object->object_type == 1 /* vehicle */ && vehicle_get_type(object_index) == _vehicle_type_alien_scout)
+            in_ghosts++;
+    }
+    if (players == 4 && in_ghosts == 4)
+        game_results_award_dlc((unsigned long)controller_index, 63, true);
+}
+
 static void game_results_count_custom_wins(void)
 {
     static unsigned __int64 counted_game = 0;
@@ -1397,6 +1461,9 @@ static void game_results_count_custom_wins(void)
                 sizeof(options_player->machine_identifier.data)) != 0)
             continue;
         const unsigned long wins = port_profile_count_custom_win((unsigned long)options_player->controller_index);
+        // Vidmaster Challenge: 7 on 7 (92): 7 wins on the 7th of a month
+        if (port_profile_count_seventh_win((unsigned long)options_player->controller_index) >= 7)
+            game_results_award_dlc((unsigned long)options_player->controller_index, 92, true);
         for (unsigned long rank = 0; rank < 3 && rank < wins; rank++)
             game_grant_achievement_to_local_player((e_controller_index)options_player->controller_index,
                 k_rank_achievements[rank], true);

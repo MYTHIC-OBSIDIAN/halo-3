@@ -35,6 +35,7 @@
 #include <xonline.h>
 #include <winsockx.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "../kernel/content.h"
 #include "../kernel/storage.h"
@@ -1199,6 +1200,53 @@ DWORD port_profile_count_custom_win(DWORD dwUserIndex)
     wins++;
     char digits[12];
     unsigned int n = 0, length = 0;
+    for (DWORD value = wins; value != 0 || n == 0; value /= 10)
+        digits[n++] = (char)('0' + value % 10);
+    while (n != 0)
+        text[length++] = digits[--n];
+    text[length++] = '\n';
+    const DWORD result = port_storage_data_write(name, text, length);
+    if (result != ERROR_SUCCESS)
+        store_warning("cannot save", name, result);
+    return wins;
+}
+
+// Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile when today (local time) is the 7th of a
+// month; returns that day's wins (0 on any other day). profiles/<XUID>/seventh_wins.txt: "<yyyymmdd> <wins>". For
+// Vidmaster Challenge: 7 on 7 (port/probe/tu/blamlibxbox/game_results.cpp).
+DWORD port_profile_count_seventh_win(DWORD dwUserIndex)
+{
+    if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
+        return 0;
+    const time_t clock = time(0);
+    const struct tm *now = localtime(&clock);
+    if (now == 0 || now->tm_mday != 7)
+        return 0;
+    const DWORD today = (DWORD)(now->tm_year + 1900) * 10000 + (DWORD)(now->tm_mon + 1) * 100 + (DWORD)now->tm_mday;
+    char name[64];
+    store_file_name(dwUserIndex, "seventh_wins.txt", name);
+    char text[32];
+    unsigned int size = 0;
+    DWORD day = 0, wins = 0, i = 0;
+    if (port_storage_data_read(name, text, sizeof(text), &size) == ERROR_SUCCESS) {
+        for (; i < size && text[i] >= '0' && text[i] <= '9' && day < 100000000; i++)
+            day = day * 10 + (DWORD)(text[i] - '0');
+        while (i < size && text[i] == ' ')
+            i++;
+        for (; i < size && text[i] >= '0' && text[i] <= '9' && wins < 100000000; i++)
+            wins = wins * 10 + (DWORD)(text[i] - '0');
+    }
+    if (day != today)
+        wins = 0;
+    wins++;
+    unsigned int length = 0;
+    char digits[12];
+    unsigned int n = 0;
+    for (DWORD value = today; value != 0 || n == 0; value /= 10)
+        digits[n++] = (char)('0' + value % 10);
+    while (n != 0)
+        text[length++] = digits[--n];
+    text[length++] = ' ';
     for (DWORD value = wins; value != 0 || n == 0; value /= 10)
         digits[n++] = (char)('0' + value % 10);
     while (n != 0)
