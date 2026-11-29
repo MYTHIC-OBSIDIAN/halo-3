@@ -1047,6 +1047,25 @@ void guide_host_open_launcher(void)
         const pid_t child = fork();
         if (child == 0) {
             setsid();
+            // not the game's HALO3_* / PORT_* settings (guide_windows.c: guide_clear_launch_environment)
+            extern char **environ;
+            for (int again = 1; again;) {
+                again = 0;
+                for (char **entry = environ; entry && *entry; entry++) {
+                    if (strncmp(*entry, "HALO3_", 6) == 0 || strncmp(*entry, "PORT_", 5) == 0) {
+                        char name[256];
+                        const char *equals = strchr(*entry, '=');
+                        const size_t length = equals ? (size_t)(equals - *entry) : strlen(*entry);
+                        if (length > 0 && length < sizeof(name)) {
+                            memcpy(name, *entry, length);
+                            name[length] = 0;
+                            unsetenv(name);
+                            again = 1;
+                            break;
+                        }
+                    }
+                }
+            }
             execl(candidates[i], candidates[i], "--setup", (char *)0);
             _exit(127);
         }

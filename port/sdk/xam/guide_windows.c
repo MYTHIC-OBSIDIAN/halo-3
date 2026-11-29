@@ -854,6 +854,56 @@ int guide_host_thread_start(void (*entry)(void *argument), void *argument)
 
 PORT_HOST_IMPORT(unsigned long, GetModuleFileNameA, 12, (void *module, char *filename, unsigned long size));
 PORT_HOST_IMPORT(unsigned int, WinExec, 8, (const char *command_line, unsigned int show));
+PORT_HOST_IMPORT(char *, GetEnvironmentStringsA, 0, (void));
+PORT_HOST_IMPORT(int, FreeEnvironmentStringsA, 4, (char *strings));
+PORT_HOST_IMPORT(int, SetEnvironmentVariableA, 8, (const char *name, const char *value));
+
+// The launcher would inherit the game's environment: the HALO3_* and PORT_* settings its own launch gave the game (and
+// the ones the game sets itself, as HALO3_WINDOW) would make it, and the game it starts, take this launch's choices
+// (HALO3_PROFILE_NAME over the gamertag picked) or a scripted launch's (HALO3_WINDOW: no halo3.ini). They go first.
+static unsigned long guide_env_length(const char *text)
+{
+    unsigned long n = 0;
+    while (text[n] != 0)
+        n++;
+    return n;
+}
+
+static int guide_env_starts(const char *text, const char *prefix)
+{
+    for (; *prefix != 0; prefix++, text++)
+        if (*text != *prefix)
+            return 0;
+    return 1;
+}
+
+static void guide_clear_launch_environment(void)
+{
+    for (int pass = 0; pass < 64; pass++) {
+        char *strings = host_GetEnvironmentStringsA();
+        if (strings == 0)
+            return;
+        char name[256];
+        int found = 0;
+        for (const char *entry = strings; *entry != 0 && !found; entry += guide_env_length(entry) + 1) {
+            if (!guide_env_starts(entry, "HALO3_") && !guide_env_starts(entry, "PORT_"))
+                continue;
+            unsigned long length = 0;
+            while (entry[length] != 0 && entry[length] != '=')
+                length++;
+            if (length == 0 || length >= sizeof(name))
+                continue;
+            for (unsigned long i = 0; i < length; i++)
+                name[i] = entry[i];
+            name[length] = 0;
+            found = 1;
+        }
+        host_FreeEnvironmentStringsA(strings);
+        if (!found)
+            return;
+        host_SetEnvironmentVariableA(name, 0);
+    }
+}
 
 void guide_host_open_launcher(void)
 {
@@ -868,6 +918,7 @@ void guide_host_open_launcher(void)
     unsigned long parent = n > 0 ? n - 1 : 0;
     while (parent > 0 && path[parent - 1] != '\\' && path[parent - 1] != '/')
         parent--;
+    guide_clear_launch_environment();
     static const char k_launcher[] = "Halo3.exe";
     char command[1100];
     const char *folders[2] = { 0, 0 };
