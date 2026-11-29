@@ -1407,11 +1407,14 @@ static void update_button_states(void) {
     BOOL idle = !g_ui.busy;
     BOOL ready_idle = g_ui.ready_to_play && idle;
 
-    // Set up: Play Halo 3 and Close. Not yet (first run, or Setup reopened): the media pickers and Close.
+    // Set up: Play Halo 3, Halo 3 Disc, Halo 3 Mythic Disc and Close. Not yet (first run, or Setup reopened): Halo 3
+    // Disc, Halo 3 Mythic Disc, Disc Folder... and Close.
     int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(364);
     int c0 = pad;
     int c1 = pad + (bw + gap);
+    int c2 = pad + (bw + gap) * 2;
     int c3 = pad + (bw + gap) * 3;
+    int disc_x = g_ui.ready_to_play ? c1 : c0;
 
     if (g_ui.btn_play) {
         MoveWindow(g_ui.btn_play, c0, y1, bw, bh, TRUE);
@@ -1419,14 +1422,14 @@ static void update_button_states(void) {
         EnableWindow(g_ui.btn_play, ready_idle);
     }
     if (g_ui.btn_iso) {
-        SetWindowTextW(g_ui.btn_iso, L"Select .ISO...");
-        MoveWindow(g_ui.btn_iso, c0, y1, bw, bh, TRUE);
-        ShowWindow(g_ui.btn_iso, g_ui.ready_to_play ? SW_HIDE : SW_SHOW);
-        EnableWindow(g_ui.btn_iso, idle && !g_ui.ready_to_play);
+        SetWindowTextW(g_ui.btn_iso, L"Halo 3 Disc");
+        MoveWindow(g_ui.btn_iso, disc_x, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_iso, SW_SHOW);
+        EnableWindow(g_ui.btn_iso, idle);
         InvalidateRect(g_ui.btn_iso, NULL, FALSE);
     }
     if (g_ui.btn_folder) {
-        MoveWindow(g_ui.btn_folder, c1, y1, bw, bh, TRUE);
+        MoveWindow(g_ui.btn_folder, c2, y1, bw, bh, TRUE);
         ShowWindow(g_ui.btn_folder, g_ui.ready_to_play ? SW_HIDE : SW_SHOW);
         EnableWindow(g_ui.btn_folder, idle && !g_ui.ready_to_play);
         InvalidateRect(g_ui.btn_folder, NULL, FALSE);
@@ -1436,7 +1439,8 @@ static void update_button_states(void) {
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.btn_odst) {
-        MoveWindow(g_ui.btn_odst, pad + (bw + gap) * 2, y1, bw, bh, TRUE);
+        SetWindowTextW(g_ui.btn_odst, L"Halo 3 Mythic Disc");
+        MoveWindow(g_ui.btn_odst, disc_x + (bw + gap), y1, bw, bh, TRUE);
         ShowWindow(g_ui.btn_odst, SW_SHOW);
         EnableWindow(g_ui.btn_odst, idle);
         InvalidateRect(g_ui.btn_odst, NULL, FALSE);
@@ -2323,9 +2327,9 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     // Only these: Play Halo 3 and Close, with the media pickers while Halo 3 is not set up yet
     // (update_button_states places and shows them)
     g_ui.btn_play    = make_button(hwnd, hInst, IDC_BTN_PLAY,    L"Play Halo 3",     c0, y1, bw, bh);
-    g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Select .ISO...",  c0, y1, bw, bh);
+    g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Halo 3 Disc",     c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
-    g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Add ODST Disc 2 DLC", c1 + (bw + gap), y1, bw, bh);
+    g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Halo 3 Mythic Disc", c1, y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();
