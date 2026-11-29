@@ -239,7 +239,7 @@ fi
       if [[ $build_type == Release ]]; then
         launcher_defs+=(-DHALO3_RELEASE_BUILD=1)
       fi
-      echo "==> Building 64-bit Linux tools & GUI launcher (halo3-launcher, xiso, xex2pe, shaderpack, extract-odst-dlc)..."
+      echo "==> Building 64-bit Linux tools & GUI launcher (halo3-launcher, xiso, xex2pe, shaderpack, extract-odst-dlc, import-profile)..."
       clang --target=x86_64-linux-gnu -O2 -Wall -Wextra "${launcher_defs[@]}" \
         -I/usr/include/freetype2 -I/usr/include/dbus-1.0 -I/usr/lib/x86_64-linux-gnu/dbus-1.0/include \
         -fuse-ld=lld -Wl,--build-id=sha1 \
@@ -247,6 +247,9 @@ fi
       clang --target=x86_64-linux-gnu -O2 -Wall -Wextra \
         -fuse-ld=lld -Wl,--build-id=sha1 \
         /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$tdir/extract-odst-dlc"
+      clang --target=x86_64-linux-gnu -O2 -Wall -Wextra \
+        -fuse-ld=lld -Wl,--build-id=sha1 \
+        /src/port/tools/import-profile/import_profile.c /src/port/sdk/kernel/stfs.c -o "$tdir/import-profile"
       for t in xiso xex2pe; do
         odin build "/src/port/tools/$t" -out:"$tdir/$t" -o:speed \
           -extra-linker-flags:"-fuse-ld=lld -Wl,--build-id=sha1"
@@ -264,7 +267,7 @@ fi
       if [[ $build_type == Release ]]; then
         launcher_defs+=(-DHALO3_RELEASE_BUILD=1)
       fi
-      echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe)..."
+      echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe, import-profile.exe)..."
       clang --target=x86_64-pc-windows-msvc -c /src/port/packaging/win64_crt_glue.s -o "$wdir/win64_crt_glue.obj"
 
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
@@ -279,6 +282,16 @@ fi
         -O2 -Wall -Wextra -c /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$wdir/extract_odst_dlc.obj"
       lld-link /nologo /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /Brepro \
         /out:"$wdir/extract-odst-dlc.exe" "$wdir/extract_odst_dlc.obj" "$wdir/win64_crt_glue.obj" "$res_tool" \
+        "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
+        "$MINGW64_LIB/libkernel32.a"
+
+      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -O2 -Wall -Wextra -c /src/port/tools/import-profile/import_profile.c -o "$wdir/import_profile.obj"
+      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -O2 -Wall -Wextra -c /src/port/sdk/kernel/stfs.c -o "$wdir/import_profile_stfs.obj"
+      lld-link /nologo /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /Brepro \
+        /out:"$wdir/import-profile.exe" "$wdir/import_profile.obj" "$wdir/import_profile_stfs.obj" \
+        "$wdir/win64_crt_glue.obj" "$res_tool" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a"
 
@@ -310,7 +323,7 @@ fi
         echo "VERIFY FAIL: $fn_stubs function stubs in $stubs_tsv" >&2
         exit 1
       fi
-      for b in halo3 halo3-launcher xiso xex2pe shaderpack extract-odst-dlc; do
+      for b in halo3 halo3-launcher xiso xex2pe shaderpack extract-odst-dlc import-profile; do
         local p="$bindir/$b"
         local ftype
         ftype=$(file "$p")
@@ -358,7 +371,7 @@ fi
         exit 1
       fi
       local allowed_dlls="KERNEL32.dll msvcrt.dll ADVAPI32.dll bcrypt.dll ntdll.dll USER32.dll SHELL32.dll GDI32.dll comdlg32.dll ole32.dll"
-      for rel in Halo3.exe bin/halo3.exe bin/xiso.exe bin/xex2pe.exe bin/shaderpack.exe bin/extract-odst-dlc.exe; do
+      for rel in Halo3.exe bin/halo3.exe bin/xiso.exe bin/xex2pe.exe bin/shaderpack.exe bin/extract-odst-dlc.exe bin/import-profile.exe; do
         local p="$stage/$rel"
         local ptype
         ptype=$(file -b "$p")
@@ -407,13 +420,16 @@ fi
       cp "$tdir/xex2pe"            "$LIN_BIN_STAGE/xex2pe"
       cp "$tdir/shaderpack"        "$LIN_BIN_STAGE/shaderpack"
       cp "$tdir/extract-odst-dlc"  "$LIN_BIN_STAGE/extract-odst-dlc"
+      cp "$tdir/import-profile"    "$LIN_BIN_STAGE/import-profile"
       llvm-strip --strip-unneeded \
         "$LIN_BIN_STAGE/halo3" "$LIN_BIN_STAGE/halo3-launcher" \
         "$LIN_BIN_STAGE/xiso" "$LIN_BIN_STAGE/xex2pe" \
-        "$LIN_BIN_STAGE/shaderpack" "$LIN_BIN_STAGE/extract-odst-dlc"
+        "$LIN_BIN_STAGE/shaderpack" "$LIN_BIN_STAGE/extract-odst-dlc" \
+                 "$LIN_BIN_STAGE/import-profile"
       chmod 0755 "$LIN_BIN_STAGE/halo3" "$LIN_BIN_STAGE/halo3-launcher" \
                  "$LIN_BIN_STAGE/xiso" "$LIN_BIN_STAGE/xex2pe" \
-                 "$LIN_BIN_STAGE/shaderpack" "$LIN_BIN_STAGE/extract-odst-dlc"
+                 "$LIN_BIN_STAGE/shaderpack" "$LIN_BIN_STAGE/extract-odst-dlc" \
+                 "$LIN_BIN_STAGE/import-profile"
 
       LIN_STUBS_TSV="$odir/stage1/stubs.tsv"
       verify_linux_binaries "$LIN_BIN_STAGE" "$LIN_STUBS_TSV"
@@ -432,6 +448,7 @@ fi
       cp "$LIN_BIN_STAGE/xex2pe"           "$appdir/usr/bin/xex2pe"
       cp "$LIN_BIN_STAGE/shaderpack"       "$appdir/usr/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$appdir/usr/bin/extract-odst-dlc"
+      cp "$LIN_BIN_STAGE/import-profile"   "$appdir/usr/bin/import-profile"
       if [[ -f /src/port/data/pipeline_keys.bin ]]; then
         cp /src/port/data/pipeline_keys.bin "$appdir/usr/bin/pipeline_keys.bin"
         chmod 0644 "$appdir/usr/bin/pipeline_keys.bin"
@@ -450,7 +467,8 @@ fi
       chmod 0755 "$appdir" "$appdir/usr" "$appdir/usr/bin" "$appdir/usr/share" "$appdir/usr/share/halo3" \
                  "$appdir/AppRun" "$appdir/usr/bin/halo3" "$appdir/usr/bin/halo3-launcher" \
                  "$appdir/usr/bin/xiso" "$appdir/usr/bin/xex2pe" \
-                 "$appdir/usr/bin/shaderpack" "$appdir/usr/bin/extract-odst-dlc"
+                 "$appdir/usr/bin/shaderpack" "$appdir/usr/bin/extract-odst-dlc" \
+                 "$appdir/usr/bin/import-profile"
       chmod 0644 "$appdir/halo3.desktop" "$appdir/halo3.svg" \
                  "$appdir/usr/share/halo3/VERSION" "$appdir/usr/share/halo3/SHADER_ABI" \
                  "$appdir/usr/share/halo3/BUILD_MANIFEST"
@@ -500,6 +518,7 @@ EOF
       cp "$LIN_BIN_STAGE/xex2pe"           "$fpdir/files/bin/xex2pe"
       cp "$LIN_BIN_STAGE/shaderpack"       "$fpdir/files/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$fpdir/files/bin/extract-odst-dlc"
+      cp "$LIN_BIN_STAGE/import-profile"   "$fpdir/files/bin/import-profile"
       if [[ -f /src/port/data/pipeline_keys.bin ]]; then
         cp /src/port/data/pipeline_keys.bin "$fpdir/files/bin/pipeline_keys.bin"
         chmod 0644 "$fpdir/files/bin/pipeline_keys.bin"
@@ -529,7 +548,8 @@ EOF
                  "$fpdir/var" \
                  "$fpdir/files/bin/halo3" "$fpdir/files/bin/halo3-launcher" \
                  "$fpdir/files/bin/xiso" "$fpdir/files/bin/xex2pe" \
-                 "$fpdir/files/bin/shaderpack" "$fpdir/files/bin/extract-odst-dlc"
+                 "$fpdir/files/bin/shaderpack" "$fpdir/files/bin/extract-odst-dlc" \
+                 "$fpdir/files/bin/import-profile"
       chmod 0644 "$fpdir/metadata" "$fpdir/files/share/halo3/VERSION" "$fpdir/files/share/halo3/SHADER_ABI" \
                  "$fpdir/files/share/halo3/BUILD_MANIFEST" \
                  "$fpdir/files/share/applications/${app_id}.desktop" \
@@ -592,6 +612,7 @@ EOF
       cp "$wdir/xex2pe.exe"                       "$WIN_STAGE/bin/xex2pe.exe"
       cp "$wdir/shaderpack.exe"                   "$WIN_STAGE/bin/shaderpack.exe"
       cp "$wdir/extract-odst-dlc.exe"             "$WIN_STAGE/bin/extract-odst-dlc.exe"
+      cp "$wdir/import-profile.exe"               "$WIN_STAGE/bin/import-profile.exe"
       cp /src/port/packaging/update-windows.ps1   "$WIN_STAGE/bin/update.ps1"
       if [[ -f /src/port/data/pipeline_keys.bin ]]; then
         cp /src/port/data/pipeline_keys.bin       "$WIN_STAGE/bin/pipeline_keys.bin"
@@ -605,7 +626,7 @@ EOF
       chmod 0755 "$WIN_STAGE" "$WIN_STAGE/bin" "$WIN_STAGE/Halo3.exe" \
                  "$WIN_STAGE/bin/halo3.exe" "$WIN_STAGE/bin/xiso.exe" \
                  "$WIN_STAGE/bin/xex2pe.exe" "$WIN_STAGE/bin/shaderpack.exe" \
-                 "$WIN_STAGE/bin/extract-odst-dlc.exe"
+                 "$WIN_STAGE/bin/extract-odst-dlc.exe" "$WIN_STAGE/bin/import-profile.exe"
       chmod 0644 "$WIN_STAGE/bin/update.ps1" "$WIN_STAGE/VERSION" \
                  "$WIN_STAGE/SHADER_ABI" "$WIN_STAGE/BUILD_MANIFEST.txt"
       find "$WIN_STAGE" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +

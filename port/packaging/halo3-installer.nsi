@@ -110,7 +110,7 @@ Section "Desktop Shortcut" SecDesktop
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Installs Halo 3, the native setup launcher, ISO extractor, and Vulkan shader translator."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "Installs Halo 3, the native setup launcher, ISO extractor, Vulkan shader translator, and Xbox 360 profile importer."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "Places a Halo 3 shortcut on your Desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 

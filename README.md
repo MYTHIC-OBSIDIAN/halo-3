@@ -109,6 +109,22 @@ Settings are persisted in `halo3.ini` and editable in-game via **Xbox Guide -> S
 | `--frame-stats N` | `HALO3_FRAME_STATS` | Log frame timing every `N` frames |
 | `--version` | | Print release version and shader ABI |
 
+## Importing an Xbox 360 Profile
+
+`import-profile` (in `bin\` beside `Halo3.exe`, or beside `halo3-launcher` on Linux) copies a console profile's Halo 3 progress into the port as a local profile with the same gamertag: campaign progress and unlocks, skulls, controller settings, emblem, service tag, training and difficulty, and earned achievements (with their unlock times).
+
+1. Copy the profile off the console to a 360-formatted USB drive (System Settings → Storage → Copy), then copy its folder off the drive with a tool such as Horizon or Velocity: `Content\<XUID>\FFFE07D1\00010000\<XUID>`.
+2. Run:
+
+```bash
+bin\import-profile.exe C:\path\to\<XUID>            # Windows: into data\ beside Halo3.exe
+./import-profile ~/path/to/<XUID>                    # Linux: into ~/.local/share/halo3
+```
+
+3. Sign in as that gamertag in the game.
+
+Options: a second argument names another data folder; `--gamertag NAME` imports under a different name; `--force` replaces a profile's existing progress (the old files are kept as `.bak`). Profiles never used with Halo 3 have nothing to import.
+
 ## Directory Layout
 
 ```text
@@ -123,7 +139,7 @@ halo-3/
     ├── data/                 # Load-time .map byte-swapper and Xenos texture converter
     ├── shaders/              # Shader pack loader and clean-room HLSL sources
     ├── packaging/            # Linux/Windows GUI launchers, AppImage, Flatpak, NSIS installer
-    └── tools/                # Build/asset tools (xiso, xex2pe, shaderpack, xenos_spirv, stubgen, datagen)
+    └── tools/                # Build/asset tools (xiso, xex2pe, shaderpack, xenos_spirv, stubgen, datagen, import-profile)
 ```
 
 ## Troubleshooting

@@ -27,6 +27,7 @@ modules:
       - install -Dm755 xex2pe         /app/bin/xex2pe
       - install -Dm755 shaderpack       /app/bin/shaderpack
       - install -Dm755 extract-odst-dlc /app/bin/extract-odst-dlc
+      - install -Dm755 import-profile   /app/bin/import-profile
       - install -Dm644 pipeline_keys.bin /app/bin/pipeline_keys.bin
       - install -Dm644 fonts/halo3.otf /app/bin/fonts/halo3.otf
       - if [ -f fonts/D-DIN.ttf ]; then install -m644 fonts/D-DIN.ttf fonts/COPYING.txt /app/bin/fonts/; fi
