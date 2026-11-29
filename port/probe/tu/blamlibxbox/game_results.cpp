@@ -690,7 +690,11 @@ extern "C" int port_achievement_award(unsigned long user_index, unsigned long ac
 extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
 static void game_results_award_tank_dropper(long killing_player_index, long dead_player_index)
 {
-    switch (g_current_game_results.map_id) {
+    // the game options' map (Forge records no game results, so g_current_game_results has no map id there)
+    const game_globals_storage *game = tls_game_globals();
+    if (game == 0)
+        return;
+    switch ((long)game->options.map_id) {
     case 490: case 740: case 720: case 440: case 500: case 730:
         break;
     default:
