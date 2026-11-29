@@ -1963,6 +1963,28 @@ extern "C" long port_achievements_earned_gamerscore(long user_index)
     return total;
 }
 
+// Not an XDK call: TRUE when user_index has earned achievement `achievement_id` (an SPA id)
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id)
+{
+    if (user_index >= XUSER_MAX_COUNT || !port_profile_signed_in(user_index))
+        return 0;
+    lock_enter(&g_lock);
+    const int has = achievement_record_find(achievements_load(user_index), achievement_id) != 0;
+    lock_leave(&g_lock);
+    return has;
+}
+
+// Not an XDK call: awards achievement `achievement_id` (an SPA id) to user_index, as XUserWriteAchievements does (with
+// its toast): the DLC achievements, which the Disc 1 game has no achievement of its own for
+// (port/probe/tu/blamlibxbox/game_results.cpp). Nonzero when it is written.
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id)
+{
+    XUSER_ACHIEVEMENT achievement;
+    achievement.dwUserIndex = user_index;
+    achievement.dwAchievementId = achievement_id;
+    return XUserWriteAchievements(1, &achievement, 0) == ERROR_SUCCESS;
+}
+
 // Not an XDK call: TRUE when user_index has earned every achievement of the active SPA (49 on the disc, 79 with the
 // ODST Disc 2 DLC), which unlocks the Bungie chest (port/probe/tu/interfacelibxbox/c_player_profile.cpp).
 extern "C" long port_achievements_has_all(long user_index)

@@ -65,6 +65,10 @@
 #include "memory/data_absolute_index.h"
 #include "game/game_results_finalized.h"
 #include "memory/gameplay_tls_globals.h"
+#include "units/unit_types.h"
+#include "items/weapon_definitions.h"
+#include "objects/object_datum.h"
+#include "tag_files/tag_groups.h"
 #include "game/game_results_network_statistics.h"
 #include "game/game_engine_infection_globals.h"
 #include "game/game_results_incremental_storage.h"
@@ -1234,6 +1238,128 @@ void game_results_set_incremental(struct s_game_results_incremental const * incr
 extern "C" unsigned long port_profile_count_custom_win(unsigned long user_index);
 
 // PC: the local players who won the game just finalized, each a win (and its rank achievement); once per game.
+// PC: the DLC achievements (ODST Disc 2's SPA: ids 64..90), which the Disc 1 game has no code for. As Halo 3's last
+// title update (ODST Disc 2's default.xex, build 12070: 0x82259188 and the two passes it calls each tick, 0x82258a90
+// and 0x82258d58) awards them, for each local player of a multiplayer game, from the game's statistics and the weapons
+// the player holds; there the statistic ones count in matchmaking alone and the hidden skulls in custom games alone, as
+// this build has no matchmaking, both count in its (system link and splitscreen) games.
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
+
+enum { k_dlc_map_none, k_dlc_map_legendary, k_dlc_map_mythic };
+
+static long game_results_dlc_map_kind(const c_game_results *results)
+{
+    switch (results->map_id) {
+    case 490: case 740: case 720: case 440: case 500: case 730: // Assembly, Citadel, Heretic, Longshore, Orbital, Sandbox
+        return k_dlc_map_mythic;
+    }
+    // the Legendary Map Pack (Ghost Town, Blackout, Avalanche), by scenario name
+    static const char *const k_legendary[] = { "ghosttown", "lockout", "sidewinder" };
+    const char *name = results->scenario_path;
+    for (const char *slash = results->scenario_path; *slash != 0; slash++)
+        if (*slash == '\\' || *slash == '/')
+            name = slash + 1;
+    for (unsigned long i = 0; i < NUMBEROF(k_legendary); i++) {
+        const char *a = name, *b = k_legendary[i];
+        while (*b != 0 && (*a | 0x20) == *b) {
+            a++;
+            b++;
+        }
+        if (*b == 0 && *a == 0)
+            return k_dlc_map_legendary;
+    }
+    return k_dlc_map_none;
+}
+
+// A statistic of the player's: the count (statistics keep count << 1, bit 0 a flag); byte offsets as the title update
+// reads them (51 game statistics, 58 medals, 49 achievements, then 12-byte damage statistics)
+static __forceinline long game_results_dlc_statistic(const s_game_results_player_statistics *statistics, long byte_offset)
+{
+    return (long)(statistics->values[byte_offset / 2] >> 1);
+}
+
+// The title update's 0x82258c68: the player holds a ball (multiplayer weapon type 2) placed by the map rather than by a
+// game type (its multiplayer properties' flag bit 0): a Mythic map's hidden skull
+static bool game_results_player_holds_hidden_skull(const player_datum *player)
+{
+    if (player->unit_index == NONE)
+        return false;
+    const unit_datum *unit = (const unit_datum *)object_try_and_get_and_verify_type(player->unit_index, 0xffffffff);
+    if (unit == 0)
+        return false;
+    for (long slot = 0; slot < 4; slot++) {
+        const long weapon_index = unit->unit.weapon_object_indices[slot];
+        if (weapon_index == NONE)
+            continue;
+        const object_datum *weapon = (const object_datum *)object_try_and_get_and_verify_type(weapon_index, 0xffffffff);
+        if (weapon == 0 || weapon->object_type != 2 /* weapon */)
+            continue;
+        const weapon_definition *definition = TAG_GET('weap', weapon_definition, weapon->definition_index);
+        if (definition == 0 || definition->multiplayer_weapon_type != 2 || weapon->multiplayer_data_offset == -1)
+            continue;
+        if ((*(const unsigned short *)((const char *)weapon + weapon->multiplayer_data_offset) & 1) != 0)
+            return true;
+    }
+    return false;
+}
+
+static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
+{
+    if (earned && !port_achievement_has(user, id))
+        port_achievement_award(user, id);
+}
+
+static void game_results_update_dlc_achievements(void)
+{
+    const c_game_results *results = &g_current_game_results;
+    if (tls_game_globals()->options.game_mode != 2)
+        return;
+    const long kind = game_results_dlc_map_kind(results);
+    if (kind == k_dlc_map_none)
+        return;
+    for (long player_index = 0; player_index < 16; player_index++) {
+        const player_datum *player = (const player_datum *)datum_try_and_get_absolute(player_data, player_index);
+        if (player == 0 || player->user_index == NONE || player->controller_index < 0 || player->controller_index >= 4)
+            continue;
+        const unsigned long user = (unsigned long)player->controller_index;
+        const s_game_results_player_statistics *s = &results->statistics.player[player_index];
+        if (kind == k_dlc_map_legendary) {
+            game_results_award_dlc(user, 64, game_results_dlc_statistic(s, 0x6a) >= 2); // Double Double
+            game_results_award_dlc(user, 65, game_results_dlc_statistic(s, 0xca) >= 3); // Alas, Poor Yorick
+            game_results_award_dlc(user, 66, game_results_dlc_statistic(s, 0xba) >= 3); // Came... From... Behind
+            game_results_award_dlc(user, 67, game_results_dlc_statistic(s, 0xd0) >= 1); // Defend This
+            game_results_award_dlc(user, 68, game_results_dlc_statistic(s, 0xce) >= 2); // Flag Dropped
+            game_results_award_dlc(user, 69, game_results_dlc_statistic(s, 0x37e) + game_results_dlc_statistic(s, 0x372) >= 5); // Road Rage
+            game_results_award_dlc(user, 70, game_results_dlc_statistic(s, 0x90) >= 1); // Look Both Ways
+            continue;
+        }
+        const long map_id = results->map_id;
+        game_results_award_dlc(user, 71, map_id == 490 && game_results_dlc_statistic(s, 0x276) >= 5); // Hammer Time (Assembly)
+        game_results_award_dlc(user, 72, map_id == 740 && game_results_dlc_statistic(s, 0x8c) >= 1);  // Pull (Citadel)
+        game_results_award_dlc(user, 73, map_id == 720 && game_results_dlc_statistic(s, 0x94) >= 1);  // Blades of Fury (Heretic)
+        game_results_award_dlc(user, 74, map_id == 440 && game_results_dlc_statistic(s, 0x31e) >= 3); // Ghost Patrol (Longshore)
+        game_results_award_dlc(user, 75, map_id == 500 && game_results_dlc_statistic(s, 0xb0) >= 2);  // Post Mortem (Orbital)
+        game_results_award_dlc(user, 76, game_results_dlc_statistic(s, 0xa8) >= 1); // ... Get the Horns
+        game_results_award_dlc(user, 77, game_results_dlc_statistic(s, 0xb2) >= 1); // Awww, Too Bad
+        game_results_award_dlc(user, 78, game_results_dlc_statistic(s, 0x70) >= 1); // Killtacular
+        game_results_award_dlc(user, 79, game_results_dlc_statistic(s, 0x66) >= 1); // Have Fun Respawning
+        game_results_award_dlc(user, 80, game_results_dlc_statistic(s, 0x68) >= 1); // Save This Film
+        game_results_award_dlc(user, 81, game_results_dlc_statistic(s, 0x62) >= 2); // Delicious Brains
+        game_results_award_dlc(user, 82, game_results_dlc_statistic(s, 0x60) >= 2); // Zombie Repeller
+        // the hidden skulls (84..89, by map), then Brainpan (90) for all six
+        if (game_results_player_holds_hidden_skull(player)) {
+            static const long k_skull_maps[6] = { 490, 740, 720, 440, 500, 730 };
+            for (unsigned long i = 0; i < 6; i++)
+                game_results_award_dlc(user, 84 + i, map_id == k_skull_maps[i]);
+        }
+        bool all_skulls = true;
+        for (unsigned long id = 84; id <= 89; id++)
+            all_skulls = all_skulls && port_achievement_has(user, id);
+        game_results_award_dlc(user, 90, all_skulls);
+    }
+}
+
 static void game_results_count_custom_wins(void)
 {
     static unsigned __int64 counted_game = 0;
@@ -1899,6 +2025,7 @@ void game_results_update()
 {
     if (game_results_get_game_recording() && !g_current_game_results.finalized)
     {
+        game_results_update_dlc_achievements(); // PC
         c_game_results *results = &g_current_game_results;
         for (long player_index = 0; player_index < 16; ++player_index)
         {

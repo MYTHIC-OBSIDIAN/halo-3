@@ -1426,12 +1426,6 @@ static void update_button_states(void) {
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.btn_odst) {
-        MoveWindow(g_ui.btn_odst, pad + (bw + gap) * 2, y1, bw, bh, TRUE);
-        ShowWindow(g_ui.btn_odst, SW_SHOW);
-        EnableWindow(g_ui.btn_odst, idle);
-        InvalidateRect(g_ui.btn_odst, NULL, FALSE);
-    }
     if (g_ui.combo_menu) {
         ShowWindow(g_ui.combo_menu, idle ? SW_SHOW : SW_HIDE);
         refresh_menu_combo();
@@ -2316,7 +2310,6 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_play    = make_button(hwnd, hInst, IDC_BTN_PLAY,    L"Play Halo 3",     c0, y1, bw, bh);
     g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Select .ISO...",  c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
-    g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Add ODST Disc 2 DLC", c1 + (bw + gap), y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();
