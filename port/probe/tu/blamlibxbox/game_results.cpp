@@ -1,10 +1,9 @@
 // blamlibxbox/game_results.obj: from the records 0xd3f88 0x244308 0x244720 0x244b10 0x244bb8 0x244d00 0x244e28 0x244ea0 0x244f60 0x245008 0x2450e0 0x245168 0x245250 0x245320 0x2453f8 0x2459e8 0x245fb8 0x2467b8 0x246e60 0x246f70 0x247028 0x2470a0 0x247160 0x247260 0x2472f8 0x2473e8 0x247518 0x247650 0x247720 0x247838 0x247d80 0x24a710 0x2a64c8 0x2f45f0
 //
 // PC override (port/probe/tu): the rank achievements (Graduate, UNSC Spartan, Spartan Officer) follow Xbox Live's EXP
-// ranks on the console, which this build (System Link and splitscreen only) never has. Here they follow multiplayer
-// wins instead: a local profile's first, second and third win of a game with at least two players (its team's
-// standing first in a team game, its own in free for all) grant them, counted once per game (its results' unique id)
-// in the profile's folder (port/sdk/online/xlive_offline.cpp: port_profile_count_custom_win).
+// ranks on the console, which this build (System Link and splitscreen only) never has: here they follow the rank
+// chosen for the profile in the launcher (game_results_update_rank_achievements). The DLC achievements are awarded as
+// the title update does (game_results_update_dlc_achievements), and 7 on 7 counts wins on the 7th of a month.
 // @flags /TP /O2 /Oc
 #include "game/game_results_externs.h"
 #include "game/game_results_player_data.h"
@@ -1261,10 +1260,7 @@ void game_results_set_incremental(struct s_game_results_incremental const * incr
     }
 }
 
-// PC: port/sdk/online/xlive_offline.cpp
-extern "C" unsigned long port_profile_count_custom_win(unsigned long user_index);
-
-// PC: the local players who won the game just finalized, each a win (and its rank achievement); once per game.
+// PC: the local players who won the game just finalized, each a win toward 7 on 7; once per game.
 // PC: the DLC achievements (ODST Disc 2's SPA: ids 64..90), which the Disc 1 game has no code for. As Halo 3's last
 // title update (ODST Disc 2's default.xex, build 12070: 0x82259188 and the two passes it calls each tick, 0x82258a90
 // and 0x82258d58) awards them, for each local player of a multiplayer game, from the game's statistics and the weapons
@@ -1340,23 +1336,39 @@ static void game_results_award_dlc(unsigned long user, unsigned long id, bool ea
         port_achievement_award(user, id);
 }
 
+// PC: the achievements of rank, from the rank chosen for each local profile in the launcher (Xbox LIVE's ranks being
+// out of reach), once a game: Graduate at Apprentice (basic training done), UNSC Spartan at Sergeant and Spartan
+// Officer at Lieutenant (the disc's player classes, network_configuration_get_player_class: Sergeant is rank 5,
+// Lieutenant 7), and Vidmaster Challenge: Lightswitch (SPA 91) at Lieutenant or above.
+static void game_results_update_rank_achievements(void)
+{
+    static unsigned __int64 checked_game = 0;
+    static bool checked_any = false;
+    const c_game_results *results = &g_current_game_results;
+    if (checked_any && results->unique_id == checked_game)
+        return;
+    checked_any = true;
+    checked_game = results->unique_id;
+    for (unsigned long user = 0; user < 4; user++) {
+        long rank = 0, grade = 0;
+        if (!port_profile_rank(user, &rank, &grade))
+            continue;
+        if (rank >= 2)
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_graduate, true);
+        if (rank >= 5)
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_unsc_spartan, true);
+        if (rank >= 7) {
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_spartan_officer, true);
+            game_results_award_dlc(user, 91, true);
+        }
+    }
+}
+
 static void game_results_update_dlc_achievements(void)
 {
     const c_game_results *results = &g_current_game_results;
     if (tls_game_globals()->options.game_mode != 2)
         return;
-    // Vidmaster Challenge: Lightswitch (91): the profile's rank (the launcher's) is Lieutenant (7) or above; once a game
-    static unsigned __int64 lightswitch_game = 0;
-    static bool lightswitch_any = false;
-    if (!lightswitch_any || results->unique_id != lightswitch_game) {
-        lightswitch_any = true;
-        lightswitch_game = results->unique_id;
-        for (unsigned long user = 0; user < 4; user++) {
-            long rank = 0, grade = 0;
-            if (port_profile_rank(user, &rank, &grade) && rank >= 7)
-                game_results_award_dlc(user, 91, true);
-        }
-    }
     const long kind = game_results_dlc_map_kind(results);
     if (kind == k_dlc_map_none)
         return;
@@ -1446,8 +1458,6 @@ static void game_results_count_custom_wins(void)
         return;
     counted_game = results->unique_id;
     counted_any = true;
-    static const e_achievement k_rank_achievements[3] = {
-        _achievement_graduate, _achievement_unsc_spartan, _achievement_spartan_officer };
     for (long player_index = 0; player_index < 16; player_index++) {
         const s_game_results_player_data *player = &results->players[player_index];
         if (!player->player_exists || (signed char)player->machine_index < 0 || (unsigned char)player->machine_index >= 16)
@@ -1466,13 +1476,9 @@ static void game_results_count_custom_wins(void)
             memcmp(options_player->machine_identifier.data, &g_transport_security_globals.local_machine_identifier,
                 sizeof(options_player->machine_identifier.data)) != 0)
             continue;
-        const unsigned long wins = port_profile_count_custom_win((unsigned long)options_player->controller_index);
         // Vidmaster Challenge: 7 on 7 (92): 7 wins on the 7th of a month
         if (port_profile_count_seventh_win((unsigned long)options_player->controller_index) >= 7)
             game_results_award_dlc((unsigned long)options_player->controller_index, 92, true);
-        for (unsigned long rank = 0; rank < 3 && rank < wins; rank++)
-            game_grant_achievement_to_local_player((e_controller_index)options_player->controller_index,
-                k_rank_achievements[rank], true);
     }
 }
 
@@ -2098,6 +2104,7 @@ void game_results_update()
 {
     if (game_results_get_game_recording() && !g_current_game_results.finalized)
     {
+        game_results_update_rank_achievements(); // PC
         game_results_update_dlc_achievements(); // PC
         c_game_results *results = &g_current_game_results;
         for (long player_index = 0; player_index < 16; ++player_index)

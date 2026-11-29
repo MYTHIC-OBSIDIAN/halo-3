@@ -1167,6 +1167,17 @@ BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
     return TRUE;
 }
 
+// Not an XDK call: the launcher's rank for user `dwUserIndex`'s profile packed for the player's configuration
+// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade), so every lobby shows it
+// (port/probe/tu/interfacelibxbox/gui_roster_data.cpp). 0 for none.
+DWORD port_profile_rank_flags(DWORD dwUserIndex)
+{
+    long rank = 0, grade = 0;
+    if (!port_profile_rank(dwUserIndex, &rank, &grade))
+        return 0;
+    return (DWORD)((rank + 1) << 8 | grade << 13);
+}
+
 // Not an XDK call: the Bungie.net flags of the nameplate chosen for user `dwUserIndex`'s profile in the launcher
 // (profiles/nameplates.txt, a line per profile: "<nameplate> <gamertag>"; 0 none, 1 Bungie.net, 2 Bungie Pro, 3 Bungie
 // staff), which the player's configuration carries as on Xbox LIVE (bungienet_user,

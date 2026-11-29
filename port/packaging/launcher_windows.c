@@ -853,11 +853,11 @@ static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
     if (reason_out && reason_cap) reason_out[0] = 0;
     if (g_cfg.iso_path[0]) {
         if (reason_out) format_wide(reason_out, reason_cap, g_cfg.reextract ?
-                                   L"Re-extracting the selected Halo 3 ISO..." : L"Preparing the selected Halo 3 ISO...");
+                                   L"Re-extracting the selected Halo 3 disc image..." : L"Preparing the selected Halo 3 disc image...");
         return 0;
     }
     if (!select_setup_disc()) {
-        if (reason_out) format_wide(reason_out, reason_cap, L"Select your retail Halo 3 ISO or extracted disc folder.");
+        if (reason_out) format_wide(reason_out, reason_cap, L"Select your Halo 3 disc image (.iso) or extracted disc folder.");
         return 0;
     }
     if (!game_path_supported(g_cfg.disc_path, sizeof("\\maps\\mainmenu.map") - 1)) {
@@ -874,7 +874,7 @@ static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
     join_path(xex, PATH_CAP, g_cfg.disc_path, L"default.xex");
     if (!valid_pe(pe) || file_is_newer(xex, pe) ||
         _wcsicmp(external_disc_path(g_cfg.disc_path), g_cfg.saved_disc_path) != 0) {
-        if (reason_out) format_wide(reason_out, reason_cap, L"Updating retail executable data...");
+        if (reason_out) format_wide(reason_out, reason_cap, L"Updating Halo 3 executable data...");
         return 0;
     }
     if (!g_cfg.custom_shader_pack && (g_cfg.rebuild_shaders || !managed_pack_current())) {
@@ -1020,7 +1020,7 @@ static int run_tool_with_progress(const wchar_t *const argv[], HANDLE log_file,
                         ui_set_status(mapped, 0, stage_label, wline);
                     } else if (strncmp(line, "[ SPA ]", 7) == 0) {
                         int mapped = pct_start + (96 * (pct_end - pct_start)) / 100;
-                        ui_set_status(mapped, 0, stage_label, L"Extracting 79 Halo 3 achievements & icons (1,750 G)...");
+                        ui_set_status(mapped, 0, stage_label, L"Extracting the Halo 3 Mythic achievements & icons...");
                     }
                 } else if (line_len > 0) {
                     wchar_t wline[512] = {0};
@@ -1229,20 +1229,20 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
             goto staging_failed;
         ensure_dir_recursive(dlc_out);
         int odst_hi = (has_base || need_extract) ? 38 : 99;
-        const wchar_t *label = L"Extracting Halo 3: ODST Disc 2 DLC";
-        ui_set_status(2, 0, label, L"Reading Mythic disc maps and achievements...");
+        const wchar_t *label = L"Extracting Halo 3 Mythic";
+        ui_set_status(2, 0, label, L"Reading the Halo 3 Mythic maps, main menu and achievements...");
         const wchar_t *argv[] = { odst_tool, g_cfg.odst_dlc_src, dlc_out, NULL };
         rc = run_tool_with_progress(argv, log_file, 2, odst_hi, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
         if (rc != 0) {
-            ui_set_status(0, 1, L"ODST DLC Extraction Failed",
-                          last_err[0] ? last_err : L"Select a retail Halo 3: ODST Disc 2 (Halo 3: Mythic) ISO.");
+            ui_set_status(0, 1, L"Halo 3 Mythic Extraction Failed",
+                          last_err[0] ? last_err : L"Select your Halo 3 Mythic disc image (.iso).");
             goto finish;
         }
         g_cfg.odst_dlc_src[0] = 0;
         did_odst = 1;
         if (!need_extract && !has_base && g_ui.odst_only_job) {
-            ui_set_status(0, 0, L"First-Time Setup", L"ODST Disc 2 DLC loaded. Select your Halo 3 ISO next.");
+            ui_set_status(0, 0, L"First-Time Setup", L"Halo 3 Mythic added. Select your Halo 3 disc image next.");
             ok = 1;
             goto finish;
         }
@@ -1251,7 +1251,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     const wchar_t *disc = g_cfg.disc_path;
     if (need_extract) {
         if (!file_exists(g_cfg.iso_path)) {
-            ui_set_status(0, 1, L"Halo 3 ISO Unavailable", L"Choose an ISO file the launcher can read.");
+            ui_set_status(0, 1, L"Halo 3 Disc Image Unavailable", L"Choose a disc image the launcher can read.");
             goto finish;
         }
         wchar_t xiso[PATH_CAP], disc_tmp[PATH_CAP];
@@ -1263,15 +1263,15 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         if (!CreateDirectoryW(disc_tmp, NULL)) goto staging_failed;
         wcscpy(staged_disc, disc_tmp);
         disc = staged_disc;
-        const wchar_t *label = L"Step 1 of 2 - Extracting Halo 3 ISO";
+        const wchar_t *label = L"Step 1 of 2 - Extracting Halo 3";
         ui_set_status(did_odst ? 38 : 1, 0, label, L"Scanning Xbox 360 disc image...");
         const wchar_t *argv[] = { xiso, L"extract", L"--progress", g_cfg.iso_path, disc, NULL };
         last_err[0] = 0;
         rc = run_tool_with_progress(argv, log_file, did_odst ? 38 : 0, 55, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || !is_valid_disc_dir(disc)) {
-            ui_set_status(0, 1, L"ISO Extraction Failed",
-                          rc != 0 && last_err[0] ? last_err : L"Select a retail Halo 3 Xbox 360 ISO with default.xex and maps/mainmenu.map.");
+            ui_set_status(0, 1, L"Halo 3 Extraction Failed",
+                          rc != 0 && last_err[0] ? last_err : L"Select your Halo 3 disc image (.iso), with default.xex and maps/mainmenu.map.");
             goto finish;
         }
     } else if (!has_base) {
@@ -1297,14 +1297,14 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         pe = output->tmp;
         const wchar_t *label = L"Unpacking default.xex";
         int unpack_start = need_extract ? 56 : (did_odst ? 38 : 2);
-        ui_set_status(unpack_start, 0, label, L"Preparing the retail executable...");
+        ui_set_status(unpack_start, 0, label, L"Preparing the Halo 3 executable...");
         const wchar_t *argv[] = { xex2pe, xex, pe, NULL };
         last_err[0] = 0;
         rc = run_tool_with_progress(argv, log_file, unpack_start, unpack_start + 2, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
         if (rc != 0 || !valid_pe(pe)) {
             ui_set_status(0, 1, L"XEX Unpack Failed",
-                          rc != 0 && last_err[0] ? last_err : L"Failed to unpack a valid retail executable. See setup.log for details.");
+                          rc != 0 && last_err[0] ? last_err : L"Failed to unpack a valid Halo 3 executable. See setup.log for details.");
             goto finish;
         }
     }
@@ -1333,7 +1333,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
         }
         const wchar_t *label = L"Compiling Vulkan Shaders";
         int shader_start = need_extract ? 58 : (did_odst ? 40 : 5);
-        ui_set_status(shader_start, 0, label, L"Reading Halo 3 and DLC map files...");
+        ui_set_status(shader_start, 0, label, L"Reading the Halo 3 and Halo 3 Mythic maps...");
         last_err[0] = 0;
         rc = run_tool_with_progress(argv, log_file, shader_start, 99, label, last_err, 512);
         if (setup_cancelled()) goto cancelled;
@@ -1373,7 +1373,7 @@ static DWORD WINAPI setup_worker_proc(LPVOID param) {
     }
     if (disc_changed) wcscpy(g_cfg.saved_disc_path, external);
     g_cfg.rebuild_shaders = 0;
-    ui_set_status(0, 0, L"Ready to Play", did_odst ? L"ODST Disc 2 DLC ready." : L"");
+    ui_set_status(0, 0, L"Ready to Play", did_odst ? L"Halo 3 Mythic added." : L"");
     ok = 1;
     goto finish;
 
@@ -1384,7 +1384,7 @@ staging_failed:
         goto finish;
     }
 cancelled:
-    ui_set_status(0, 0, L"Setup cancelled.", L"Select your Halo 3 ISO or disc folder to try again.");
+    ui_set_status(0, 0, L"Setup cancelled.", L"Select your Halo 3 disc image or disc folder to try again.");
 
 finish:
     g_ui.odst_only_job = 0;
@@ -1412,9 +1412,19 @@ static void update_button_states(void) {
     int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(364);
     int c0 = pad;
     int c1 = pad + (bw + gap);
-    int c2 = pad + (bw + gap) * 2;
     int c3 = pad + (bw + gap) * 3;
-    int disc_x = g_ui.ready_to_play ? c1 : c0;
+    (void)c1;
+    // each disc button only until its files are copied: Halo 3 until set up, Halo 3 Mythic until its maps and main
+    // menu are in the data folder; the buttons shown fill the row from the left, Close at the right
+    wchar_t mythic_menu[PATH_CAP];
+    const BOOL show_h3 = !g_ui.ready_to_play;
+    const BOOL show_mythic = !(check_odst_dlc_installed() && odst_main_menu_path(mythic_menu));
+    int next_x = g_ui.ready_to_play ? c0 + (bw + gap) : c0;
+    const int h3_x = next_x;
+    if (show_h3) next_x += bw + gap;
+    const int mythic_x = next_x;
+    if (show_mythic) next_x += bw + gap;
+    const int folder_x = next_x;
 
     if (g_ui.btn_play) {
         MoveWindow(g_ui.btn_play, c0, y1, bw, bh, TRUE);
@@ -1423,13 +1433,13 @@ static void update_button_states(void) {
     }
     if (g_ui.btn_iso) {
         SetWindowTextW(g_ui.btn_iso, L"Halo 3 Disc");
-        MoveWindow(g_ui.btn_iso, disc_x, y1, bw, bh, TRUE);
-        ShowWindow(g_ui.btn_iso, SW_SHOW);
-        EnableWindow(g_ui.btn_iso, idle);
+        MoveWindow(g_ui.btn_iso, h3_x, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_iso, show_h3 ? SW_SHOW : SW_HIDE);
+        EnableWindow(g_ui.btn_iso, idle && show_h3);
         InvalidateRect(g_ui.btn_iso, NULL, FALSE);
     }
     if (g_ui.btn_folder) {
-        MoveWindow(g_ui.btn_folder, c2, y1, bw, bh, TRUE);
+        MoveWindow(g_ui.btn_folder, folder_x < c3 ? folder_x : c3, y1, bw, bh, TRUE);
         ShowWindow(g_ui.btn_folder, g_ui.ready_to_play ? SW_HIDE : SW_SHOW);
         EnableWindow(g_ui.btn_folder, idle && !g_ui.ready_to_play);
         InvalidateRect(g_ui.btn_folder, NULL, FALSE);
@@ -1440,9 +1450,9 @@ static void update_button_states(void) {
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.btn_odst) {
         SetWindowTextW(g_ui.btn_odst, L"Halo 3 Mythic Disc");
-        MoveWindow(g_ui.btn_odst, disc_x + (bw + gap), y1, bw, bh, TRUE);
-        ShowWindow(g_ui.btn_odst, SW_SHOW);
-        EnableWindow(g_ui.btn_odst, idle);
+        MoveWindow(g_ui.btn_odst, mythic_x, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_odst, show_mythic ? SW_SHOW : SW_HIDE);
+        EnableWindow(g_ui.btn_odst, idle && show_mythic);
         InvalidateRect(g_ui.btn_odst, NULL, FALSE);
     }
     if (g_ui.combo_menu) {
@@ -1483,7 +1493,7 @@ static void pick_iso_file(HWND hwnd) {
     ofn.lpstrFilter = L"Xbox 360 ISO Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = PATH_CAP;
-    ofn.lpstrTitle = L"Select your retail Halo 3 Xbox 360 .ISO";
+    ofn.lpstrTitle = L"Select your Halo 3 disc image (.iso)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) {
         if (is_odst_dlc_iso(path)) {
@@ -1508,7 +1518,7 @@ static void pick_odst_dlc_file(HWND hwnd) {
     ofn.lpstrFilter = L"Xbox 360 ISO Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = PATH_CAP;
-    ofn.lpstrTitle = L"Select Halo 3: ODST Disc 2 (Halo 3: Mythic) .ISO";
+    ofn.lpstrTitle = L"Select your Halo 3 Mythic disc image (.iso)";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) {
         wcsncpy(g_cfg.odst_dlc_src, path, PATH_CAP - 1);
@@ -1521,7 +1531,7 @@ static void pick_disc_folder(HWND hwnd) {
     BROWSEINFOW bi;
     ZeroMemory(&bi, sizeof(bi));
     bi.hwndOwner = hwnd;
-    bi.lpszTitle = L"Select your extracted retail Halo 3 disc folder (containing default.xex and maps\\)";
+    bi.lpszTitle = L"Select your extracted Halo 3 disc folder (containing default.xex and maps\\)";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
     if (pidl) {
@@ -1561,7 +1571,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     int id = (int)dis->CtlID;
-    int primary = (id == IDC_BTN_ISO && !g_ui.ready_to_play) || (id == IDC_BTN_PLAY);
+    int primary = id == IDC_BTN_PLAY; // the two disc buttons look alike
     int disabled = (dis->itemState & ODS_DISABLED) != 0;
     int pressed = (dis->itemState & ODS_SELECTED) != 0;
     int hovered = (dis->hwndItem == g_ui.hover_btn);
@@ -1575,10 +1585,6 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
         bg = pressed ? COL_ACCENT_DN : (hovered ? COL_ACCENT_HI : COL_ACCENT);
         border = COL_ACCENT_HI;
         fg = RGB(255, 255, 255);
-    } else if (id == IDC_BTN_ODST) {
-        bg = pressed ? COL_AMBER_DN : (hovered ? COL_AMBER_HI : COL_AMBER_BTN);
-        border = hovered ? COL_AMBER_BD_HI : COL_AMBER_BD;
-        fg = COL_AMBER_TEXT;
     } else {
         bg = pressed ? COL_BTN_DN : (hovered ? COL_BTN_HI : COL_BTN);
         border = hovered ? COL_ACCENT : COL_CARD_BORDER;

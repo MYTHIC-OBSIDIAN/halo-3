@@ -1,6 +1,7 @@
 #include "interface/user_interface_controller_globals.h"
 // PC override (port/probe/tu): a player's Bungie.net flags (bungienet_user) carry the nameplate chosen for the profile
-// in the launcher (Bungie.net, Bungie Pro, Bungie staff), Xbox LIVE's Bungie.net link being out of reach.
+// in the launcher (Bungie.net, Bungie Pro, Bungie staff) and its rank (shown in every lobby), Xbox LIVE's Bungie.net
+// link and ranks being out of reach.
 // interfacelibxbox/user_interface_controller.obj: from the records 0x89300 0x89490 0x894e8 0x8b0e8 0x8d880 0x211678 0x46f9b8 0x46fc30 0x46fd00 0x46fde8 0x46fe78 0x46ff20 0x470030 0x470108 0x4701e0 0x4702c0 0x470398 0x470a18 0x470d70 0x470e68 0x470f68 0x4a8b70 0x707f28
 // @flags /TP /O2 /Oc
 #include "networking/logic/network_banhammer.h"
@@ -725,6 +726,7 @@ static __forceinline void user_interface_controller_name_copy(wchar_t *destinati
 }
 
 extern "C" unsigned long port_profile_nameplate_flags(unsigned long user_index); // port/sdk/online/xlive_offline.cpp
+extern "C" unsigned long port_profile_rank_flags(unsigned long user_index);       // port/sdk/online/xlive_offline.cpp
 
 // @address 0x46f9b8 ?user_interface_controller_get_player_configuration@@YAXW4e_controller_index@@PAUs_player_identifier@@PAUs_player_configuration@@@Z
 void user_interface_controller_get_player_configuration(
@@ -752,7 +754,8 @@ void user_interface_controller_get_player_configuration(
     memcpy(&result->client.is_griefer, &ui_controller->griefer, sizeof(result->client.is_griefer));
     result->client.bungienet_user_role = (unsigned char)user_interface_controller_get_campaign_progress(profile);
     result->client.hopper_access_flags = ui_controller->hopper_access_flags;
-    result->client.bungienet_user = ui_controller->flags | port_profile_nameplate_flags((unsigned long)controller_index); // PC
+    result->client.bungienet_user = ui_controller->flags | port_profile_nameplate_flags((unsigned long)controller_index) |
+        port_profile_rank_flags((unsigned long)controller_index); // PC: the launcher's nameplate and rank
     result->client.is_content_creator = ((c_controller_interface *)controller)->flags & 1;
     result->client.desired_team_index = -1;
     memcpy(&result->client.ready, &ui_controller->desires_veto, sizeof(result->client.ready));
