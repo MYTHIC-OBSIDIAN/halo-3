@@ -1098,19 +1098,17 @@ bool profile_setting_holds(const s_profile_setting *stored, const XUSER_DATA &da
 
 extern "C" {
 
-// Not an XDK call: the rank (0..13) and grade (0..3) chosen for user `dwUserIndex`'s profile in the launcher, which its
-// service record shows (port/probe/tu/interfacelibxbox/gui_start_menu_hq_service_record.cpp): Xbox Live's ranks are out
-// of reach. profiles/ranks.txt in the data directory, a line per profile: "<rank> <grade> <gamertag>". FALSE when the
-// profile has none (or no profile is signed in on the user, or it is a guest).
-BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
+// The numbers on the line of `file` (in the data directory) for user `user_index`'s profile, a line per profile:
+// "<value> ... <gamertag>" (the launcher's per-profile choices). FALSE when the profile has no line (or no profile is
+// signed in on the user, or it is a guest).
+static BOOL profile_line_values(const char *file, DWORD user_index, long *values, int count)
 {
     port_profile_user_info info;
-    if (rank == 0 || grade == 0 || dwUserIndex >= XUSER_MAX_COUNT || !port_profile_user(dwUserIndex, &info) ||
-        port_profile_user_is_guest(dwUserIndex))
+    if (user_index >= XUSER_MAX_COUNT || !port_profile_user(user_index, &info) || port_profile_user_is_guest(user_index))
         return FALSE;
     static char text[8192];
     unsigned int size = 0;
-    if (port_storage_data_read("profiles/ranks.txt", text, sizeof(text) - 1, &size) != ERROR_SUCCESS)
+    if (port_storage_data_read(file, text, sizeof(text) - 1, &size) != ERROR_SUCCESS)
         return FALSE;
     text[size] = 0;
     for (char *line = text; *line != 0;) {
@@ -1121,29 +1119,30 @@ BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
         *end = 0;
         if (end > line && end[-1] == '\r')
             end[-1] = 0;
-        long values[2] = { -1, -1 };
+        long found[4] = { -1, -1, -1, -1 };
         char *p = line;
-        for (int k = 0; k < 2; k++) {
+        int k = 0;
+        for (; k < count && k < 4; k++) {
             while (*p == ' ')
                 p++;
             if (*p < '0' || *p > '9')
                 break;
-            values[k] = 0;
+            found[k] = 0;
             while (*p >= '0' && *p <= '9')
-                values[k] = values[k] * 10 + (*p++ - '0');
+                found[k] = found[k] * 10 + (*p++ - '0');
         }
         while (*p == ' ')
             p++;
-        int same = values[0] >= 0 && values[1] >= 0 && *p != 0;
+        int same = k == count && *p != 0;
         for (int i = 0; same && (p[i] != 0 || info.name[i] != 0); i++) {
-            char a = p[i], b = info.name[i];
-            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
-            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
-            same = a == b;
+            char x = p[i], y = info.name[i];
+            if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+            if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+            same = x == y;
         }
-        if (same && values[0] <= 13 && values[1] <= 3) {
-            *rank = values[0];
-            *grade = values[1];
+        if (same) {
+            for (int i = 0; i < count; i++)
+                values[i] = found[i];
             return TRUE;
         }
         if (next == 0)
@@ -1151,6 +1150,34 @@ BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
         line = end + 1;
     }
     return FALSE;
+}
+
+// Not an XDK call: the rank (0..13) and grade (0..3) chosen for user `dwUserIndex`'s profile in the launcher, which its
+// service record shows (port/probe/tu/interfacelibxbox/gui_start_menu_hq_service_record.cpp): Xbox Live's ranks are out
+// of reach. profiles/ranks.txt in the data directory, a line per profile: "<rank> <grade> <gamertag>".
+BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
+{
+    long values[2];
+    if (rank == 0 || grade == 0 || !profile_line_values("profiles/ranks.txt", dwUserIndex, values, 2) ||
+        values[0] > 13 || values[1] > 3)
+        return FALSE;
+    *rank = values[0];
+    *grade = values[1];
+    return TRUE;
+}
+
+// Not an XDK call: the Bungie.net flags of the nameplate chosen for user `dwUserIndex`'s profile in the launcher
+// (profiles/nameplates.txt, a line per profile: "<nameplate> <gamertag>"; 0 none, 1 Bungie.net, 2 Bungie Pro, 3 Bungie
+// staff), which the player's configuration carries as on Xbox LIVE (bungienet_user,
+// port/probe/tu/interfacelibxbox/user_interface_controller.cpp): bit 0 a Bungie.net user, bit 1 Bungie Pro, bit 2
+// Bungie staff. 0 for none.
+DWORD port_profile_nameplate_flags(DWORD dwUserIndex)
+{
+    static const DWORD k_flags[] = { 0, 0x1, 0x1 | 0x2, 0x1 | 0x4 };
+    long value;
+    if (!profile_line_values("profiles/nameplates.txt", dwUserIndex, &value, 1) || value < 0 || value > 3)
+        return 0;
+    return k_flags[value];
 }
 
 // Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile, counted in its folder of the data
@@ -1934,6 +1961,23 @@ extern "C" long port_achievements_earned_gamerscore(long user_index)
     }
     lock_leave(&g_lock);
     return total;
+}
+
+// Not an XDK call: TRUE when user_index has earned every achievement of the active SPA (49 on the disc, 79 with the
+// ODST Disc 2 DLC), which unlocks the Bungie chest (port/probe/tu/interfacelibxbox/c_player_profile.cpp).
+extern "C" long port_achievements_has_all(long user_index)
+{
+    if (user_index < 0 || (unsigned long)user_index >= XUSER_MAX_COUNT || !port_profile_signed_in((unsigned long)user_index))
+        return 0;
+    lock_enter(&g_lock);
+    const s_achievements *table = achievements_load((unsigned long)user_index);
+    const s_spa &spa = spa_get();
+    long all = spa.achievement_count > 0;
+    for (DWORD n = 0; n < spa.achievement_count; n++)
+        if (achievement_record_find(table, get16_be(spa.achievements + 0x24 * n)) == 0)
+            all = 0;
+    lock_leave(&g_lock);
+    return all;
 }
 
 // Not an XDK call: TRUE when user_index has earned all four Vidmaster achievements (Annual 63, Brainpan 90, Lightswitch

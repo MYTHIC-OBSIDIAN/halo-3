@@ -44,6 +44,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_BTN_PROF_MENU 1009
 #define IDC_COMBO_RANK    1010
 #define IDC_COMBO_MENU    1011
+#define IDC_COMBO_PLATE   1012
 #define IDM_PROF_BASE     2000
 
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -129,6 +130,7 @@ typedef struct {
     HWND     btn_prof_menu;
     HWND     combo_rank;
     HWND     combo_menu;
+    HWND     combo_plate;
     HWND     hover_btn;
 
     int      busy;
@@ -1397,7 +1399,7 @@ static void update_button_states(void) {
     BOOL ready_idle = g_ui.ready_to_play && idle;
 
     // Set up: Play Halo 3 and Close. Not yet (first run, or Setup reopened): the media pickers and Close.
-    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(324);
+    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(364);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;
@@ -1423,6 +1425,13 @@ static void update_button_states(void) {
     if (g_ui.btn_cancel) MoveWindow(g_ui.btn_cancel, c3, y1, bw, bh, TRUE);
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.btn_odst) {
+        MoveWindow(g_ui.btn_odst, pad + (bw + gap) * 2, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_odst, SW_SHOW);
+        EnableWindow(g_ui.btn_odst, idle);
+        InvalidateRect(g_ui.btn_odst, NULL, FALSE);
+    }
     if (g_ui.combo_menu) {
         ShowWindow(g_ui.combo_menu, idle ? SW_SHOW : SW_HIDE);
         refresh_menu_combo();
@@ -1637,7 +1646,7 @@ static void paint_window(HWND hwnd) {
     DrawTextW(hdc, L"Select Profile", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Info / Progress card (expanded to house Profile input + Skip launcher checkbox)
-    RECT card = { pad, s_px(90), cr.right - pad, s_px(308) };
+    RECT card = { pad, s_px(90), cr.right - pad, s_px(348) };
     draw_round_rect(hdc, card, s_px(10), COL_CARD, COL_CARD_BORDER);
 
     int cx = card.left + s_px(20);
@@ -1708,11 +1717,13 @@ static void paint_window(HWND hwnd) {
         SetTextColor(hdc, COL_TEXT_DIM);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Rank", -1, &rlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT mlbl = { cx, card.top + s_px(160), cx + s_px(78), card.top + s_px(186) };
+        RECT nlbl = { cx, card.top + s_px(160), cx + s_px(78), card.top + s_px(186) };
+        DrawTextW(hdc, L"Nameplate", -1, &nlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT mlbl = { cx, card.top + s_px(196), cx + s_px(78), card.top + s_px(222) };
         DrawTextW(hdc, L"Main Menu", -1, &mlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         // Skip launcher checkbox
-        int cbx = cx, cby = card.top + s_px(196), cbsz = s_px(18);
+        int cbx = cx, cby = card.top + s_px(236), cbsz = s_px(18);
         RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
         draw_round_rect(hdc, cb_rc, s_px(4),
                         g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
@@ -1741,7 +1752,7 @@ static void paint_window(HWND hwnd) {
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(282), s_px(390), s_px(310) };
+    RECT r = { s_px(48), s_px(322), s_px(390), s_px(350) };
     return r;
 }
 
@@ -1766,17 +1777,22 @@ static const struct { unsigned char rank, grade; const wchar_t *name; } k_ranks[
 #define RANK_COUNT ((int)(sizeof(k_ranks) / sizeof(k_ranks[0])))
 #define RANKS_CAP 16384
 
-static int ranks_path(wchar_t *path) {
+static const wchar_t *const k_plates[] = { L"None", L"Bungie.net", L"Bungie Pro", L"Bungie Staff" };
+#define PLATE_COUNT ((int)(sizeof(k_plates) / sizeof(k_plates[0])))
+
+// data\profiles\<file>: a line per profile "<value> [<value>] <gamertag>" (ranks.txt: rank and grade; nameplates.txt:
+// the k_plates index), read by the game (port/sdk/online/xlive_offline.cpp)
+static int profile_file_path(const wchar_t *file, wchar_t *path) {
     wchar_t dir[PATH_CAP];
     if (!join_path(dir, PATH_CAP, g_cfg.data_dir, L"profiles")) return 0;
     ensure_dir_recursive(dir);
-    return join_path(path, PATH_CAP, dir, L"ranks.txt");
+    return join_path(path, PATH_CAP, dir, file);
 }
 
-static int ranks_read(char *text) {
+static int profile_file_read(const wchar_t *file, char *text) {
     wchar_t path[PATH_CAP];
     text[0] = 0;
-    if (!ranks_path(path)) return 0;
+    if (!profile_file_path(file, path)) return 0;
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return 1;
     DWORD got = 0;
@@ -1786,56 +1802,50 @@ static int ranks_read(char *text) {
     return 1;
 }
 
-// Splits "<rank> <grade> <gamertag>"; 0 for a malformed line
-static int parse_rank_line(char *line, int *rank, int *grade, const char **tag) {
+// Splits "<value> [<value>] <gamertag>" into `count` values and the gamertag; 0 for a malformed line
+static int parse_profile_line(char *line, int count, int *values, const char **tag) {
     char *p = line;
-    int v[2];
-    for (int k = 0; k < 2; ++k) {
+    for (int k = 0; k < count; ++k) {
         while (*p == ' ') ++p;
         if (*p < '0' || *p > '9') return 0;
-        v[k] = 0;
-        while (*p >= '0' && *p <= '9') v[k] = v[k] * 10 + (*p++ - '0');
+        values[k] = 0;
+        while (*p >= '0' && *p <= '9') values[k] = values[k] * 10 + (*p++ - '0');
     }
     while (*p == ' ') ++p;
     if (!*p) return 0;
-    *rank = v[0];
-    *grade = v[1];
     *tag = p;
     return 1;
 }
 
-// The k_ranks index for gamertag, or 0 (None)
-static int rank_for_profile(const char *gamertag) {
+static int profile_line_lookup(const wchar_t *file, const char *gamertag, int count, int *values) {
     static char text[RANKS_CAP];
     char *next = NULL;
-    if (!gamertag[0] || !ranks_read(text)) return 0;
+    if (!gamertag[0] || !profile_file_read(file, text)) return 0;
     for (char *line = strtok_s(text, "\r\n", &next); line; line = strtok_s(NULL, "\r\n", &next)) {
-        int rank, grade;
         const char *tag;
-        if (parse_rank_line(line, &rank, &grade, &tag) && gamertag_ieq(tag, gamertag)) {
-            for (int i = 0; i < RANK_COUNT; ++i)
-                if (k_ranks[i].rank == rank && k_ranks[i].grade == grade) return i;
-            return 0;
-        }
+        if (parse_profile_line(line, count, values, &tag) && gamertag_ieq(tag, gamertag)) return 1;
     }
     return 0;
 }
 
-static void save_rank_for_profile(const char *gamertag, int index) {
+// Replaces gamertag's line with "<v0> [<v1>] <gamertag>" (v1 < 0: a single value)
+static void save_profile_line(const wchar_t *file, const char *gamertag, int v0, int v1) {
     static char text[RANKS_CAP], out[RANKS_CAP + 64];
     wchar_t path[PATH_CAP];
     char *next = NULL;
-    if (!gamertag[0] || index < 0 || index >= RANK_COUNT || !ranks_read(text) || !ranks_path(path)) return;
+    const int count = v1 < 0 ? 1 : 2;
+    if (!gamertag[0] || v0 < 0 || !profile_file_read(file, text) || !profile_file_path(file, path)) return;
     size_t n = 0;
     for (char *line = strtok_s(text, "\r\n", &next); line; line = strtok_s(NULL, "\r\n", &next)) {
-        int rank, grade;
+        int values[2];
         const char *tag;
-        if (parse_rank_line(line, &rank, &grade, &tag) && gamertag_ieq(tag, gamertag)) continue;
+        if (parse_profile_line(line, count, values, &tag) && gamertag_ieq(tag, gamertag)) continue;
         int w = snprintf(out + n, sizeof(out) - n, "%s\r\n", line);
         if (w < 0 || (size_t)w >= sizeof(out) - n) return;
         n += (size_t)w;
     }
-    int w = snprintf(out + n, sizeof(out) - n, "%d %d %s\r\n", k_ranks[index].rank, k_ranks[index].grade, gamertag);
+    int w = count == 2 ? snprintf(out + n, sizeof(out) - n, "%d %d %s\r\n", v0, v1, gamertag)
+                       : snprintf(out + n, sizeof(out) - n, "%d %s\r\n", v0, gamertag);
     if (w < 0 || (size_t)w >= sizeof(out) - n) return;
     n += (size_t)w;
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1843,6 +1853,26 @@ static void save_rank_for_profile(const char *gamertag, int index) {
     DWORD wrote = 0;
     WriteFile(f, out, (DWORD)n, &wrote, NULL);
     CloseHandle(f);
+}
+
+// The k_ranks index for gamertag, or 0 (None)
+static int rank_for_profile(const char *gamertag) {
+    int values[2];
+    if (profile_line_lookup(L"ranks.txt", gamertag, 2, values))
+        for (int i = 0; i < RANK_COUNT; ++i)
+            if (k_ranks[i].rank == values[0] && k_ranks[i].grade == values[1]) return i;
+    return 0;
+}
+
+static void save_rank_for_profile(const char *gamertag, int index) {
+    if (index >= 0 && index < RANK_COUNT)
+        save_profile_line(L"ranks.txt", gamertag, k_ranks[index].rank, k_ranks[index].grade);
+}
+
+// The k_plates index for gamertag, or 0 (None)
+static int plate_for_profile(const char *gamertag) {
+    int value;
+    return profile_line_lookup(L"nameplates.txt", gamertag, 1, &value) && value < PLATE_COUNT ? value : 0;
 }
 
 // The gamertag in the box, UTF-8
@@ -1858,6 +1888,7 @@ static void refresh_rank_combo(void) {
     if (!g_ui.combo_rank) return;
     current_gamertag(tag, (int)sizeof(tag));
     SendMessageW(g_ui.combo_rank, CB_SETCURSEL, (WPARAM)rank_for_profile(tag), 0);
+    if (g_ui.combo_plate) SendMessageW(g_ui.combo_plate, CB_SETCURSEL, (WPARAM)plate_for_profile(tag), 0);
 }
 
 // ODST Disc 2's main menu, dumped by extract_odst_dlc during setup from Disc 2
@@ -2018,6 +2049,12 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (id == IDC_COMBO_MENU && HIWORD(wp) == CBN_SELCHANGE) {
             g_cfg.main_menu = SendMessageW(g_ui.combo_menu, CB_GETCURSEL, 0, 0) == 1;
             save_launcher_prefs();
+            return 0;
+        }
+        if (id == IDC_COMBO_PLATE && HIWORD(wp) == CBN_SELCHANGE) {
+            char tag[GAMERTAG_MAX * 4 + 4];
+            current_gamertag(tag, (int)sizeof(tag));
+            save_profile_line(L"nameplates.txt", tag, (int)SendMessageW(g_ui.combo_plate, CB_GETCURSEL, 0, 0), -1);
             return 0;
         }
         if (id == IDC_COMBO_RANK && HIWORD(wp) == CBN_SELCHANGE) {
@@ -2185,7 +2222,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
-    int cw = s_px(660), ch = s_px(388);
+    int cw = s_px(660), ch = s_px(428);
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT wr = { 0, 0, cw, ch };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
@@ -2239,9 +2276,19 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             SendMessageW(g_ui.combo_rank, CB_ADDSTRING, 0, (LPARAM)k_ranks[i].name);
         refresh_rank_combo();
     }
+    // Nameplate: the profile's Bungie.net nameplate
+    g_ui.combo_plate = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                       cx + s_px(80), s_px(252), s_px(244), s_px(160),
+                                       hwnd, (HMENU)IDC_COMBO_PLATE, hInst, NULL);
+    if (g_ui.combo_plate) {
+        SendMessageW(g_ui.combo_plate, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
+        for (int i = 0; i < PLATE_COUNT; ++i)
+            SendMessageW(g_ui.combo_plate, CB_ADDSTRING, 0, (LPARAM)k_plates[i]);
+        refresh_rank_combo();
+    }
     // Main Menu: which mainmenu.map the game loads
     g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                      cx + s_px(80), s_px(252), s_px(244), s_px(120),
+                                      cx + s_px(80), s_px(288), s_px(244), s_px(120),
                                       hwnd, (HMENU)IDC_COMBO_MENU, hInst, NULL);
     if (g_ui.combo_menu) {
         SendMessageW(g_ui.combo_menu, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -2251,7 +2298,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
 
     int bw = s_px(142), bh = s_px(36), gap = s_px(12);
-    int y1 = s_px(324);
+    int y1 = s_px(364);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;
@@ -2269,6 +2316,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_play    = make_button(hwnd, hInst, IDC_BTN_PLAY,    L"Play Halo 3",     c0, y1, bw, bh);
     g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Select .ISO...",  c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
+    g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Add ODST Disc 2 DLC", c1 + (bw + gap), y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();
