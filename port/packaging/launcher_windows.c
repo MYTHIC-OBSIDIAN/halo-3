@@ -45,6 +45,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_COMBO_RANK    1010
 #define IDC_COMBO_MENU    1011
 #define IDC_COMBO_PLATE   1012
+#define IDC_BTN_IMPORT    1013
 #define IDM_PROF_BASE     2000
 
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -131,6 +132,7 @@ typedef struct {
     HWND     combo_rank;
     HWND     combo_menu;
     HWND     combo_plate;
+    HWND     btn_import;
     HWND     hover_btn;
 
     int      busy;
@@ -1425,6 +1427,9 @@ static void update_button_states(void) {
     const int mythic_x = next_x;
     if (show_mythic) next_x += bw + gap;
     const int folder_x = next_x;
+    // Import 360 Profile once Halo 3 is set up, after the disc buttons
+    const int import_x = next_x;
+    const BOOL show_import = g_ui.ready_to_play && import_x < c3;
 
     if (g_ui.btn_play) {
         MoveWindow(g_ui.btn_play, c0, y1, bw, bh, TRUE);
@@ -1448,6 +1453,12 @@ static void update_button_states(void) {
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.btn_import) {
+        MoveWindow(g_ui.btn_import, import_x, y1, bw, bh, TRUE);
+        ShowWindow(g_ui.btn_import, show_import ? SW_SHOW : SW_HIDE);
+        EnableWindow(g_ui.btn_import, idle && show_import);
+        InvalidateRect(g_ui.btn_import, NULL, FALSE);
+    }
     if (g_ui.btn_odst) {
         SetWindowTextW(g_ui.btn_odst, L"Halo 3 Mythic Disc");
         MoveWindow(g_ui.btn_odst, mythic_x, y1, bw, bh, TRUE);
@@ -1525,6 +1536,54 @@ static void pick_odst_dlc_file(HWND hwnd) {
         g_ui.odst_only_job = 1;
         start_setup_worker();
     }
+}
+
+// The Xbox 360 profile importer (port/tools/import-profile/import_profile.c, built into the launcher)
+int import_profile_embedded(const char *folder, const char *data_folder, int force, const char **report_text);
+
+static void show_import_report(HWND hwnd, const char *text, UINT icon) {
+    static wchar_t wide[8192];
+    if (!MultiByteToWideChar(CP_ACP, 0, text, -1, wide, (int)(sizeof(wide) / sizeof(wide[0])))) wide[0] = 0;
+    MessageBoxW(hwnd, wide, L"Import 360 Profile", icon | MB_OK);
+}
+
+// Import 360 Profile: asks for the profile's folder (a copied Content\<XUID> folder, or any folder holding the
+// profile package), imports it into the data folder, and lists it in the gamertag menu.
+static void import_360_profile(HWND hwnd) {
+    BROWSEINFOW bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.hwndOwner = hwnd;
+    bi.lpszTitle = L"Select the Xbox 360 profile folder to import (the folder named with the profile's ID, "
+                   L"holding FFFE07D1\\00010000\\<profile>)";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return;
+    wchar_t folder[MAX_PATH] = {0};
+    const BOOL have = SHGetPathFromIDListW(pidl, folder);
+    CoTaskMemFree(pidl);
+    char path[PATH_CAP], data[PATH_CAP];
+    BOOL lossy = FALSE, data_lossy = FALSE;
+    ensure_dir_recursive(g_cfg.data_dir);
+    if (!have || !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder, -1, path, sizeof(path), NULL, &lossy) || lossy ||
+        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.data_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
+        data_lossy) {
+        MessageBoxW(hwnd, L"That folder's path cannot be read. Move the profile folder somewhere with a plain name "
+                          L"(for example C:\\360 Profile) and try again.",
+                    L"Import 360 Profile", MB_ICONERROR | MB_OK);
+        return;
+    }
+    const char *report_text = "";
+    int result = import_profile_embedded(path, data, 0, &report_text);
+    if (result == 2) { // already imported, with progress here
+        if (MessageBoxW(hwnd, L"This profile has already been imported, and it has progress here.\n\n"
+                              L"Replace that progress with the Xbox 360 profile's? (The old files are kept as .bak.)",
+                        L"Import 360 Profile", MB_ICONQUESTION | MB_YESNO) != IDYES)
+            return;
+        result = import_profile_embedded(path, data, 1, &report_text);
+    }
+    show_import_report(hwnd, report_text, result == 0 ? MB_ICONINFORMATION : MB_ICONERROR);
+    add_catalog_profiles();
+    update_button_states();
 }
 
 static void pick_disc_folder(HWND hwnd) {
@@ -1944,7 +2003,7 @@ static void show_profile_menu(HWND hwnd) {
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_ACTIVATE:
-        // a profile imported while the launcher was open (Import 360 Profile.exe): list it
+        // a profile imported while the launcher was open (by import-profile.exe): list it
         if (LOWORD(wp) != WA_INACTIVE && !g_ui.busy) {
             add_catalog_profiles();
             update_button_states();
@@ -2110,6 +2169,9 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case IDC_BTN_DATA:
             ensure_dir_recursive(g_cfg.data_dir);
             ShellExecuteW(hwnd, L"open", g_cfg.data_dir, NULL, NULL, SW_SHOWNORMAL);
+            return 0;
+        case IDC_BTN_IMPORT:
+            import_360_profile(hwnd);
             return 0;
         case IDC_BTN_ODST:
             pick_odst_dlc_file(hwnd);
@@ -2336,6 +2398,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Halo 3 Disc",     c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
     g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Halo 3 Mythic Disc", c1, y1, bw, bh);
+    g_ui.btn_import  = make_button(hwnd, hInst, IDC_BTN_IMPORT,  L"Import 360 Profile", c1, y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();

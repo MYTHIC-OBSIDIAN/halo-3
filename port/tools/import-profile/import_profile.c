@@ -13,9 +13,9 @@
 //
 // Usage: import-profile <profile package | folder holding one> [data folder] [--gamertag NAME] [--force]
 //
-// Built with IMPORT_PROFILE_GUI it is "Import 360 Profile.exe", beside Halo3.exe: it asks for the profile's folder (a
-// copied Content\<XUID> folder, or any folder holding the profile package), imports it into data\ beside it, and says
-// what it did; the launcher's gamertag list shows the profile the next time its window is activated.
+// Built with IMPORT_PROFILE_EMBED it is the launcher's (Halo3.exe's) Import 360 Profile button, which asks for the
+// profile's folder (a copied Content\<XUID> folder, or any folder holding the profile package), imports it into the
+// data folder and says what it did (import_profile_embedded). IMPORT_PROFILE_GUI builds it as an app of its own.
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
 #include <stdarg.h>
@@ -759,7 +759,26 @@ static int import_run(int argc, char **argv)
     return 0;
 }
 
-#ifndef IMPORT_PROFILE_GUI
+#if defined(IMPORT_PROFILE_EMBED)
+// ---- in the launcher (Halo3.exe's Import 360 Profile button: port/packaging/launcher_windows.c) ----
+
+// Imports the profile in `folder` (a package or the folder holding one) into `data_folder`; with `force`, replacing
+// progress it already has there. Returns IMPORT_OK (0), IMPORT_FAILED (1) or IMPORT_EXISTS (2), with what the import
+// said in *report_text (valid until the next call).
+int import_profile_embedded(const char *folder, const char *data_folder, int force, const char **report_text)
+{
+    char self[] = "Import 360 Profile", force_flag[] = "--force";
+    char source[PATH_CAP], data[PATH_CAP];
+    snprintf(source, sizeof(source), "%s", folder);
+    snprintf(data, sizeof(data), "%s", data_folder);
+    char *args[4] = { self, source, data, force ? force_flag : 0 };
+    g_report_length = 0;
+    g_report[0] = 0;
+    const int result = import_run(force ? 4 : 3, args);
+    *report_text = g_report;
+    return result;
+}
+#elif !defined(IMPORT_PROFILE_GUI)
 int main(int argc, char **argv)
 {
     const int result = import_run(argc, argv);

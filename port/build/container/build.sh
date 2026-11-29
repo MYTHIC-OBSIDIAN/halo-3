@@ -267,13 +267,20 @@ fi
       if [[ $build_type == Release ]]; then
         launcher_defs+=(-DHALO3_RELEASE_BUILD=1)
       fi
-      echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, Import 360 Profile.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe, import-profile.exe)..."
+      echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe, import-profile.exe)..."
       clang --target=x86_64-pc-windows-msvc -c /src/port/packaging/win64_crt_glue.s -o "$wdir/win64_crt_glue.obj"
 
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra "${launcher_defs[@]}" -c /src/port/packaging/launcher_windows.c -o "$wdir/launcher_windows.obj"
+      # Import 360 Profile, a launcher button: the importer built in (port/tools/import-profile)
+      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -O2 -Wall -Wextra -DIMPORT_PROFILE_EMBED -c /src/port/tools/import-profile/import_profile.c \
+        -o "$wdir/import_profile_embed.obj"
+      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -O2 -Wall -Wextra -c /src/port/sdk/kernel/stfs.c -o "$wdir/import_profile_stfs.obj"
       lld-link /nologo /machine:x64 /subsystem:windows /entry:WinMainCRTStartup /nodefaultlib /Brepro \
-        /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/win64_crt_glue.obj" "$res_launcher" \
+        /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/import_profile_embed.obj" \
+        "$wdir/import_profile_stfs.obj" "$wdir/win64_crt_glue.obj" "$res_launcher" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libgdi32.a" \
         "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libcomdlg32.a" "$MINGW64_LIB/libole32.a" "$MINGW64_LIB/libadvapi32.a"
@@ -287,23 +294,11 @@ fi
 
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -c /src/port/tools/import-profile/import_profile.c -o "$wdir/import_profile.obj"
-      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
-        -O2 -Wall -Wextra -c /src/port/sdk/kernel/stfs.c -o "$wdir/import_profile_stfs.obj"
       lld-link /nologo /machine:x64 /subsystem:console /entry:mainCRTStartup /nodefaultlib /Brepro \
         /out:"$wdir/import-profile.exe" "$wdir/import_profile.obj" "$wdir/import_profile_stfs.obj" \
         "$wdir/win64_crt_glue.obj" "$res_tool" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a"
-
-      # Import 360 Profile.exe: the same importer with a folder picker (GUI, beside Halo3.exe)
-      clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
-        -O2 -Wall -Wextra -DIMPORT_PROFILE_GUI -c /src/port/tools/import-profile/import_profile.c \
-        -o "$wdir/import_profile_gui.obj"
-      lld-link /nologo /machine:x64 /subsystem:windows /entry:WinMainCRTStartup /nodefaultlib /Brepro \
-        /out:"$wdir/Import 360 Profile.exe" "$wdir/import_profile_gui.obj" "$wdir/import_profile_stfs.obj" \
-        "$wdir/win64_crt_glue.obj" "$res_app" \
-        "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
-        "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libole32.a"
 
       for t in xiso xex2pe shaderpack; do
         odin build "/src/port/tools/$t" -target:windows_amd64 -build-mode:obj -out:"$wdir/$t.obj" -o:speed
@@ -381,7 +376,7 @@ fi
         exit 1
       fi
       local allowed_dlls="KERNEL32.dll msvcrt.dll ADVAPI32.dll bcrypt.dll ntdll.dll USER32.dll SHELL32.dll GDI32.dll comdlg32.dll ole32.dll"
-      local rels=(Halo3.exe "Import 360 Profile.exe" bin/halo3.exe bin/xiso.exe bin/xex2pe.exe bin/shaderpack.exe
+      local rels=(Halo3.exe bin/halo3.exe bin/xiso.exe bin/xex2pe.exe bin/shaderpack.exe
                   bin/extract-odst-dlc.exe bin/import-profile.exe)
       for rel in "${rels[@]}"; do
         local p="$stage/$rel"
@@ -620,7 +615,6 @@ EOF
         "$WIN_RC_DIR/halo3_game.res"
 
       cp "$wdir/Halo3.exe"                        "$WIN_STAGE/Halo3.exe"
-      cp "$wdir/Import 360 Profile.exe"           "$WIN_STAGE/Import 360 Profile.exe"
       cp "$odir/halo3_probe.exe"                  "$WIN_STAGE/bin/halo3.exe"
       cp "$wdir/xiso.exe"                         "$WIN_STAGE/bin/xiso.exe"
       cp "$wdir/xex2pe.exe"                       "$WIN_STAGE/bin/xex2pe.exe"
@@ -641,7 +635,7 @@ EOF
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"
 
-      chmod 0755 "$WIN_STAGE" "$WIN_STAGE/bin" "$WIN_STAGE/Halo3.exe" "$WIN_STAGE/Import 360 Profile.exe" \
+      chmod 0755 "$WIN_STAGE" "$WIN_STAGE/bin" "$WIN_STAGE/Halo3.exe" \
                  "$WIN_STAGE/bin/halo3.exe" "$WIN_STAGE/bin/xiso.exe" \
                  "$WIN_STAGE/bin/xex2pe.exe" "$WIN_STAGE/bin/shaderpack.exe" \
                  "$WIN_STAGE/bin/extract-odst-dlc.exe" "$WIN_STAGE/bin/import-profile.exe"
