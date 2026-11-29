@@ -1266,9 +1266,28 @@ void __tls_set_g_chud_state_allocator(void *value)
 
 // 0x4878c8
 
+// PC: diagnostics: each start and stop of a Cortana/Gravemind screen effect, with the game time and the caller
+extern "C" void port_write_error(const char *text);
+#if defined(_WIN32)
+extern "C" char __ImageBase;
+#define CHUD_REPORT_IMAGE_BASE ((char *)&__ImageBase)
+#else
+#define CHUD_REPORT_IMAGE_BASE ((char *)0)
+#endif
+static void chud_report_screen_effect(const char *what, long index, void *caller)
+{
+    char line[200];
+    csnzprintf(line, sizeof(line), "port: chud: %s screen effect %d at game time %d (ticks %d, end %d), from image+0x%llx\n", what,
+        (int)(index & 0xffff), (int)game_time_globals->time, (int)g_chud_cinematic_state->ticks,
+        (int)g_chud_cinematic_state->end_ticks, (unsigned long long)((char *)caller - CHUD_REPORT_IMAGE_BASE));
+    port_write_error(line);
+}
+
 // @address 0x4878c8 chud_stop_screen_effect
 extern "C" void chud_stop_screen_effect(void)
 {
+    if (g_chud_cinematic_state->index != -1)
+        chud_report_screen_effect("stop", g_chud_cinematic_state->index, __builtin_return_address(0)); // PC
     if (g_chud_cinematic_state->index != -1) {
         s_cortana_effect_definition *definition =
             (s_cortana_effect_definition *)tag_get('crte', g_chud_cinematic_state->index);
@@ -1288,6 +1307,7 @@ extern "C" void chud_start_screen_effect(long index)
 {
     if (index == -1)
         return;
+    chud_report_screen_effect("start", index, __builtin_return_address(0)); // PC
     s_cortana_effect_definition *definition =
         (s_cortana_effect_definition *)((cache_file_tag_instance *)global_tag_instances)[(unsigned short)index].definition;
     chud_dispose_state *record = g_chud_cinematic_state;
