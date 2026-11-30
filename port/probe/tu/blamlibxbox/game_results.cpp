@@ -700,11 +700,15 @@ static void game_results_award_tank_dropper(long killing_player_index, long dead
     default:
         return;
     }
-    if (killing_player_index < 0 || killing_player_index >= 16 || killing_player_index == dead_player_index ||
-        dead_player_index < 0 || !game_engine_sandbox_is_active() ||
+    // the statborg passes player datum indices (a salt above the absolute index), as the event below keeps their
+    // low byte
+    if (killing_player_index == -1 || dead_player_index == -1 || killing_player_index == dead_player_index)
+        return;
+    const long killer_absolute = datum_index_to_absolute_index(killing_player_index);
+    if (killer_absolute < 0 || killer_absolute >= 16 || !game_engine_sandbox_is_active() ||
         !game_engine_sandbox_is_player_in_edit_mode((unsigned long)killing_player_index))
         return;
-    const player_datum *killer = (const player_datum *)datum_try_and_get_absolute(player_data, killing_player_index);
+    const player_datum *killer = (const player_datum *)datum_try_and_get_absolute(player_data, killer_absolute);
     if (killer == 0 || killer->user_index == NONE || killer->controller_index < 0 || killer->controller_index >= 4)
         return;
     if (!port_achievement_has((unsigned long)killer->controller_index, 83))
