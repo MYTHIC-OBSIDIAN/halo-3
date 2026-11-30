@@ -1689,6 +1689,160 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
     SelectObject(hdc, old_font);
 }
 
+// ---- the gamerpic picker: bin\media\gamerpics\000.png on (000 the default), one per profile ----
+// The picture sits at the right of the card with an arrow on each side (as OpenCE's achievements header): the arrows,
+// or the mouse wheel over the picture, cycle the pictures, and the choice is the profile's
+// (data\profiles\gamerpics.txt, "<n> <gamertag>"). GDI+ (gdiplus.dll, loaded at run time) decodes and scales them.
+typedef struct { UINT32 version; void *debug_callback; BOOL no_background_thread; BOOL no_external_codecs; } gp_input;
+typedef int(WINAPI *gp_startup_fn)(ULONG_PTR *, const gp_input *, void *);
+typedef int(WINAPI *gp_path_fn)(const WCHAR *, void **);
+typedef int(WINAPI *gp_one_fn)(void *);
+typedef int(WINAPI *gp_hdc_fn)(HDC, void **);
+typedef int(WINAPI *gp_mode_fn)(void *, int);
+typedef int(WINAPI *gp_image_rect_fn)(void *, void *, int, int, int, int);
+typedef int(WINAPI *gp_pen_fn)(DWORD, float, int, void **);
+typedef int(WINAPI *gp_lines_fn)(void *, void *, const POINT *, int);
+
+static struct {
+    int tried, ok;
+    gp_path_fn bitmap_from_file;
+    gp_one_fn dispose_image, delete_graphics, delete_pen;
+    gp_hdc_fn graphics_from_hdc;
+    gp_mode_fn interpolation, smoothing, pixel_offset, start_cap, end_cap, line_join;
+    gp_image_rect_fn draw_image;
+    gp_pen_fn create_pen;
+    gp_lines_fn draw_lines;
+    int count;           // pictures 000.png .. count-1
+    int index;           // the shown one
+    void *bitmap;        // its GDI+ bitmap
+    int loaded;          // the index bitmap holds, or -1
+    int arrow_hot;       // -1, 0 left, 1 right
+} g_gp = { .loaded = -1, .arrow_hot = -1 };
+
+static int gamerpic_path(int index, wchar_t *path) {
+    wchar_t name[48];
+    format_wide(name, 48, L"media\\gamerpics\\%03d.png", index);
+    return join_path(path, PATH_CAP, g_cfg.bin_dir, name);
+}
+
+static int gamerpic_init(void) {
+    if (g_gp.tried) return g_gp.ok;
+    g_gp.tried = 1;
+    wchar_t path[PATH_CAP];
+    while (g_gp.count < 1000 && gamerpic_path(g_gp.count, path) && file_exists(path)) g_gp.count++;
+    if (g_gp.count == 0) return 0;
+    HMODULE gdip = LoadLibraryW(L"gdiplus.dll");
+    if (!gdip) return 0;
+#define GP_PROC(field, type, name) g_gp.field = (type)(void *)GetProcAddress(gdip, name); if (!g_gp.field) return 0
+    gp_startup_fn startup = (gp_startup_fn)(void *)GetProcAddress(gdip, "GdiplusStartup");
+    if (!startup) return 0;
+    GP_PROC(bitmap_from_file, gp_path_fn, "GdipCreateBitmapFromFile");
+    GP_PROC(dispose_image, gp_one_fn, "GdipDisposeImage");
+    GP_PROC(delete_graphics, gp_one_fn, "GdipDeleteGraphics");
+    GP_PROC(delete_pen, gp_one_fn, "GdipDeletePen");
+    GP_PROC(graphics_from_hdc, gp_hdc_fn, "GdipCreateFromHDC");
+    GP_PROC(interpolation, gp_mode_fn, "GdipSetInterpolationMode");
+    GP_PROC(smoothing, gp_mode_fn, "GdipSetSmoothingMode");
+    GP_PROC(pixel_offset, gp_mode_fn, "GdipSetPixelOffsetMode");
+    GP_PROC(start_cap, gp_mode_fn, "GdipSetPenStartCap");
+    GP_PROC(end_cap, gp_mode_fn, "GdipSetPenEndCap");
+    GP_PROC(line_join, gp_mode_fn, "GdipSetPenLineJoin");
+    GP_PROC(draw_image, gp_image_rect_fn, "GdipDrawImageRectI");
+    GP_PROC(create_pen, gp_pen_fn, "GdipCreatePen1");
+    GP_PROC(draw_lines, gp_lines_fn, "GdipDrawLinesI");
+#undef GP_PROC
+    ULONG_PTR token;
+    gp_input input = { 1, NULL, FALSE, FALSE };
+    if (startup(&token, &input, NULL) != 0) return 0;
+    g_gp.ok = 1;
+    return 1;
+}
+
+// The picture's square, at the right of the card (paint_window's), and its arrows beside its sides
+static RECT gamerpic_rect(void) {
+    RECT cr;
+    GetClientRect(g_ui.hwnd, &cr);
+    int size = s_px(124), right = cr.right - s_px(28) - s_px(20) - s_px(22), top = s_px(90) + s_px(22);
+    RECT r = { right - size, top, right, top + size };
+    return r;
+}
+
+static RECT gamerpic_arrow_rect(int i) {
+    RECT pr = gamerpic_rect();
+    int w = s_px(14), h = s_px(30), y = pr.top + (pr.bottom - pr.top - h) / 2;
+    int x = i == 0 ? pr.left - s_px(3) - w : pr.right + s_px(3);
+    RECT r = { x, y, x + w, y + h };
+    return r;
+}
+
+static int gamerpic_arrow_at(POINT pt) {
+    if (g_ui.busy || !g_gp.ok || g_gp.count < 2) return -1;
+    for (int i = 0; i < 2; ++i) {
+        RECT r = gamerpic_arrow_rect(i);
+        if (PtInRect(&r, pt)) return i;
+    }
+    return -1;
+}
+
+static void gamerpic_paint(HDC hdc) {
+    if (!gamerpic_init()) return;
+    if (g_gp.loaded != g_gp.index) {
+        if (g_gp.bitmap) g_gp.dispose_image(g_gp.bitmap);
+        g_gp.bitmap = NULL;
+        wchar_t path[PATH_CAP];
+        if (gamerpic_path(g_gp.index, path)) g_gp.bitmap_from_file(path, &g_gp.bitmap);
+        g_gp.loaded = g_gp.index;
+    }
+    RECT pr = gamerpic_rect();
+    void *graphics = NULL;
+    // the picture, its corners rounded
+    int saved = SaveDC(hdc);
+    HRGN clip = CreateRoundRectRgn(pr.left, pr.top, pr.right + 1, pr.bottom + 1, s_px(16), s_px(16));
+    SelectClipRgn(hdc, clip);
+    DeleteObject(clip);
+    if (g_gp.bitmap && g_gp.graphics_from_hdc(hdc, &graphics) == 0) {
+        g_gp.interpolation(graphics, 7); // high-quality bicubic
+        g_gp.pixel_offset(graphics, 4);  // half
+        g_gp.draw_image(graphics, g_gp.bitmap, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top);
+        g_gp.delete_graphics(graphics);
+        graphics = NULL;
+    } else {
+        HBRUSH b = CreateSolidBrush(COL_BAR_BG);
+        FillRect(hdc, &pr, b);
+        DeleteObject(b);
+    }
+    RestoreDC(hdc, saved);
+    if (g_gp.count < 2 || g_gp.graphics_from_hdc(hdc, &graphics) != 0) return;
+    g_gp.smoothing(graphics, 4); // antialiased
+    for (int i = 0; i < 2; ++i) {
+        RECT r = gamerpic_arrow_rect(i);
+        int hot = g_gp.arrow_hot == i;
+        if (hot) // a dark backing (rgba 6,14,26,150 over the card)
+            draw_round_rect(hdc, r, s_px(4), RGB((6 * 150 + 20 * 105) / 255, (14 * 150 + 33 * 105) / 255,
+                (26 * 150 + 48 * 105) / 255), RGB((6 * 150 + 20 * 105) / 255, (14 * 150 + 33 * 105) / 255,
+                (26 * 150 + 48 * 105) / 255));
+        int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, aw = s_px(5), ah = s_px(8);
+        POINT pts[3];
+        if (i == 0) {
+            pts[0].x = cx + aw / 2; pts[0].y = cy - ah; pts[1].x = cx - aw / 2; pts[1].y = cy;
+            pts[2].x = cx + aw / 2; pts[2].y = cy + ah;
+        } else {
+            pts[0].x = cx - aw / 2; pts[0].y = cy - ah; pts[1].x = cx + aw / 2; pts[1].y = cy;
+            pts[2].x = cx - aw / 2; pts[2].y = cy + ah;
+        }
+        void *pen = NULL;
+        float width = (float)(s_px(2) > 2 ? s_px(2) : 2);
+        if (g_gp.create_pen(hot ? 0xffffffffu : 0xff96afd2u, width, 2 /* pixels */, &pen) == 0) {
+            g_gp.start_cap(pen, 2); // round
+            g_gp.end_cap(pen, 2);
+            g_gp.line_join(pen, 2);
+            g_gp.draw_lines(graphics, pen, pts, 3);
+            g_gp.delete_pen(pen);
+        }
+    }
+    g_gp.delete_graphics(graphics);
+}
+
 static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC real_dc = BeginPaint(hwnd, &ps);
@@ -1786,6 +1940,7 @@ static void paint_window(HWND hwnd) {
 
         if (g_ui.profile_err[0]) {
             RECT perr = { cx + s_px(372), card.top + s_px(82), cw, card.top + s_px(116) };
+            if (g_gp.ok && g_gp.count > 0) perr.right = gamerpic_arrow_rect(0).left - s_px(6);
             SetTextColor(hdc, COL_ERR);
             SelectObject(hdc, g_ui.font_small);
             DrawTextW(hdc, g_ui.profile_err, -1, &perr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1820,6 +1975,8 @@ static void paint_window(HWND hwnd) {
         SetTextColor(hdc, g_ui.chk_hover ? COL_TEXT : COL_TEXT_DIM);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Skip launcher (hold Shift on launch to re-open)", -1, &clbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        gamerpic_paint(hdc);
     }
 
     SelectObject(hdc, old_font);
@@ -1955,6 +2112,31 @@ static int plate_for_profile(const char *gamertag) {
 }
 
 // The gamertag in the box, UTF-8
+static void current_gamertag(char *out, int cap);
+
+// The profile's gamerpic (data\profiles\gamerpics.txt), or 000 (the default)
+static void gamerpic_load_for_profile(const char *gamertag) {
+    int value;
+    gamerpic_init();
+    g_gp.index = g_gp.count > 0 && profile_line_lookup(L"gamerpics.txt", gamertag, 1, &value) && value >= 0 &&
+            value < g_gp.count ? value : 0;
+    if (g_ui.hwnd) {
+        RECT r = gamerpic_rect();
+        InvalidateRect(g_ui.hwnd, &r, FALSE);
+    }
+}
+
+// The next or previous picture, kept for the profile in the box
+static void gamerpic_cycle(int step) {
+    if (!g_gp.ok || g_gp.count < 2) return;
+    g_gp.index = ((g_gp.index + step) % g_gp.count + g_gp.count) % g_gp.count;
+    char tag[GAMERTAG_MAX * 4 + 4];
+    current_gamertag(tag, (int)sizeof(tag));
+    if (tag[0]) save_profile_line(L"gamerpics.txt", tag, g_gp.index, -1);
+    RECT r = gamerpic_rect();
+    InvalidateRect(g_ui.hwnd, &r, FALSE);
+}
+
 static void current_gamertag(char *out, int cap) {
     wchar_t w[64] = {0};
     out[0] = 0;
@@ -1968,6 +2150,7 @@ static void refresh_rank_combo(void) {
     current_gamertag(tag, (int)sizeof(tag));
     SendMessageW(g_ui.combo_rank, CB_SETCURSEL, (WPARAM)rank_for_profile(tag), 0);
     if (g_ui.combo_plate) SendMessageW(g_ui.combo_plate, CB_SETCURSEL, (WPARAM)plate_for_profile(tag), 0);
+    gamerpic_load_for_profile(tag);
 }
 
 // ODST Disc 2's main menu, dumped by extract_odst_dlc during setup from Disc 2
@@ -2036,6 +2219,18 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             g_ui.chk_hover = ch;
             InvalidateRect(hwnd, &cbr, FALSE);
         }
+        int arrow = gamerpic_arrow_at(pt);
+        if (arrow != g_gp.arrow_hot) {
+            for (int i = 0; i < 2; ++i) {
+                RECT ar = gamerpic_arrow_rect(i);
+                InvalidateRect(hwnd, &ar, FALSE);
+            }
+            g_gp.arrow_hot = arrow;
+            if (arrow >= 0) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+            }
+        }
         HWND child = ChildWindowFromPoint(hwnd, pt);
         if (child == hwnd) child = NULL;
         if (child != g_ui.hover_btn) {
@@ -2057,9 +2252,35 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 InvalidateRect(hwnd, &cbr, FALSE);
                 return 0;
             }
+            int arrow = gamerpic_arrow_at(pt);
+            if (arrow >= 0) {
+                gamerpic_cycle(arrow == 0 ? -1 : 1);
+                return 0;
+            }
         }
         break;
     }
+
+    case WM_MOUSEWHEEL: {
+        POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        RECT pr = gamerpic_rect();
+        if (!g_ui.busy && g_gp.ok && PtInRect(&pr, pt)) {
+            gamerpic_cycle(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
+            return 0;
+        }
+        break;
+    }
+
+    case WM_MOUSELEAVE:
+        if (g_gp.arrow_hot >= 0) {
+            g_gp.arrow_hot = -1;
+            for (int i = 0; i < 2; ++i) {
+                RECT ar = gamerpic_arrow_rect(i);
+                InvalidateRect(hwnd, &ar, FALSE);
+            }
+        }
+        return 0;
 
     case WM_DROPFILES: {
         if (g_ui.busy) return 0;

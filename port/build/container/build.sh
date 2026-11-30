@@ -631,6 +631,11 @@ EOF
             install -m 0644 "/src/build-pc/media/$m" "$WIN_STAGE/bin/media/$m"
           fi
         done
+        # the launcher gamerpic picker: gamerpics/000.png (the default) on, in order
+        if [ -d /src/build-pc/media/gamerpics ]; then
+          install -d -m 0755 "$WIN_STAGE/bin/media/gamerpics"
+          find /src/build-pc/media/gamerpics -maxdepth 1 -name "[0-9][0-9][0-9].png" -exec install -m 0644 {} "$WIN_STAGE/bin/media/gamerpics/" \;
+        fi
       fi
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
