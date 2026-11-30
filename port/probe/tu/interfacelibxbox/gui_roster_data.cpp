@@ -31,6 +31,8 @@
 #include "networking/online/voice_xenon_inline.h"
 #include "text/text_group.h"
 #include "game/player_configuration.h"
+#include "networking/network_configuration.h"
+#include "networking/network_configuration_types.h"
 #include "interface/user_interface_shared_globals.h"
 #include "networking/session/network_session_membership_types.h"
 #include "game/player_identifier_types.h"
@@ -255,10 +257,21 @@ bool c_gui_roster_data::get_integer_value(long element_handle, long value_name, 
             result = true;
             break;
         }
-        case _roster_data_column_skill:
-            *value = row->team_index;
+        case _roster_data_column_skill: {
+            long skill = row->team_index;
+            if (skill == -1 && ((row->configuration.client.bungienet_user >> 8) & 0x1f) != 0) {
+                // PC: beside the launcher's rank, the 1-50 skill that rank takes (the network configuration's, as the
+                // service record shows), in every lobby
+                const long rank = (long)((row->configuration.client.bungienet_user >> 8) & 0x1f) - 1;
+                if (rank < 14) {
+                    skill = g_network_configuration.rank_experience_thresholds[rank];
+                    skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+                }
+            }
+            *value = skill;
             result = true;
             break;
+        }
         case _roster_data_column_state:
             *value = row->state;
             result = true;
