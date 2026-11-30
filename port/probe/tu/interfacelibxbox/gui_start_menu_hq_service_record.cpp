@@ -400,15 +400,15 @@ void c_gui_start_menu_hq_service_record_pane::initialize()
         {
             identity.rank = (e_experience_rank)rank;
             identity.grade = (e_experience_grade)grade;
+            // the least EXP the rank and grade take, and the highest skill the launcher's Playlist Rank gives (else the
+            // least the rank takes, 1 at the lowest), as the launcher selects them
             const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
-            const long skill = g_network_configuration.rank_experience_thresholds[rank];
-            if (experience > identity.experience)
-                identity.experience = experience;
-            if (skill > identity.highest_skill)
-                identity.highest_skill = skill;
-            const unsigned long chosen = port_profile_skill((unsigned long)controller); // the launcher's Playlist Rank
+            long skill = g_network_configuration.rank_experience_thresholds[rank];
+            const unsigned long chosen = port_profile_skill((unsigned long)controller);
             if (chosen >= 1 && chosen <= 50)
-                identity.highest_skill = (long)chosen;
+                skill = (long)chosen;
+            identity.experience = experience > 0 ? experience : 0;
+            identity.highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
             if (identity.games_played < 1000)
                 identity.games_played = 1000;
         }
