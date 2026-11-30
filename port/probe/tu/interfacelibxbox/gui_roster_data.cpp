@@ -259,7 +259,9 @@ bool c_gui_roster_data::get_integer_value(long element_handle, long value_name, 
         }
         case _roster_data_column_skill: {
             long skill = row->team_index;
-            if (skill == -1 && ((row->configuration.client.bungienet_user >> 8) & 0x1f) != 0) {
+            // Xbox LIVE's hopper skill is 1-50; a row without one holds -1 (matchmaking) or the 0 the row starts with
+            // (every other lobby, where add_player leaves it)
+            if ((skill < 1 || skill > 50) && ((row->configuration.client.bungienet_user >> 8) & 0x1f) != 0) {
                 // PC: beside the launcher's rank, the 1-50 skill that rank takes (the network configuration's, as the
                 // service record shows), in every lobby
                 const long rank = (long)((row->configuration.client.bungienet_user >> 8) & 0x1f) - 1;
