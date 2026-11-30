@@ -1407,6 +1407,30 @@ finish:
 
 static void refresh_menu_combo(void);
 
+// The profile fields' vertical offset: with nothing to report (Ready to Play, no detail), the status lines are left out
+// and the fields and the checkbox sit in the middle of the card (rows card.top+82 .. +290 of its 294); otherwise they
+// keep their place under the status lines. 0 or s_px(-39).
+static int profile_dy(void) {
+    int centred;
+    EnterCriticalSection(&g_ui.lock);
+    centred = !g_ui.busy && !g_ui.has_error && g_ui.progress_pct == 0 && g_ui.detail_text[0] == 0 &&
+              wcscmp(g_ui.stage_text, L"Ready to Play") == 0;
+    LeaveCriticalSection(&g_ui.lock);
+    return centred ? -s_px(39) : 0;
+}
+
+// The profile fields at profile_dy (the gamertag box, its button and the dropdowns, created at dy 0)
+static void layout_profile_controls(void) {
+    if (!g_ui.hwnd) return;
+    const int dy = profile_dy(), cx = s_px(28) + s_px(20);
+    if (g_ui.edit_profile) MoveWindow(g_ui.edit_profile, cx + s_px(88), s_px(180) + dy, s_px(228), s_px(22), TRUE);
+    if (g_ui.btn_prof_menu) MoveWindow(g_ui.btn_prof_menu, cx + s_px(328), s_px(172) + dy, s_px(34), s_px(34), TRUE);
+    if (g_ui.combo_rank) MoveWindow(g_ui.combo_rank, cx + s_px(80), s_px(216) + dy, s_px(244), s_px(320), TRUE);
+    if (g_ui.combo_skill) MoveWindow(g_ui.combo_skill, cx + s_px(80), s_px(252) + dy, s_px(244), s_px(320), TRUE);
+    if (g_ui.combo_plate) MoveWindow(g_ui.combo_plate, cx + s_px(80), s_px(288) + dy, s_px(244), s_px(160), TRUE);
+    if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(80), s_px(324) + dy, s_px(244), s_px(120), TRUE);
+}
+
 static void update_button_states(void) {
     if (!g_ui.hwnd) return;
     BOOL idle = !g_ui.busy;
@@ -1457,6 +1481,7 @@ static void update_button_states(void) {
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, idle ? SW_SHOW : SW_HIDE);
+    layout_profile_controls();
     if (g_ui.btn_import) {
         MoveWindow(g_ui.btn_import, import_x, y1, bw, bh, TRUE);
         ShowWindow(g_ui.btn_import, show_import ? SW_SHOW : SW_HIDE);
@@ -1765,7 +1790,7 @@ static int gamerpic_init(void) {
 static RECT gamerpic_rect(void) {
     RECT cr;
     GetClientRect(g_ui.hwnd, &cr);
-    int size = s_px(124), right = cr.right - s_px(28) - s_px(20) - s_px(22), top = s_px(90) + s_px(22);
+    int size = s_px(124), right = cr.right - s_px(28) - s_px(20) - s_px(22), top = s_px(90) + (s_px(294) - size) / 2;
     RECT r = { right - size, top, right, top + size };
     return r;
 }
@@ -1879,7 +1904,7 @@ static void paint_window(HWND hwnd) {
     RECT title_rc = { tx, s_px(23), cr.right - pad, s_px(71) };
     SetTextColor(hdc, COL_TEXT);
     HGDIOBJ old_font = SelectObject(hdc, g_ui.font_title);
-    DrawTextW(hdc, L"Select Profile", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"Account", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Info / Progress card (expanded to house Profile input + Skip launcher checkbox)
     RECT card = { pad, s_px(90), cr.right - pad, s_px(384) };
@@ -1898,15 +1923,18 @@ static void paint_window(HWND hwnd) {
     busy = g_ui.busy;
     LeaveCriticalSection(&g_ui.lock);
 
-    RECT stage_rc = { cx, card.top + s_px(18), cw, card.top + s_px(42) };
-    SetTextColor(hdc, err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_TEXT));
-    SelectObject(hdc, g_ui.font_bold);
-    DrawTextW(hdc, stage, -1, &stage_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    const int dy = profile_dy(); // nonzero: nothing to report, the fields centred in the card
+    if (dy == 0) {
+        RECT stage_rc = { cx, card.top + s_px(18), cw, card.top + s_px(42) };
+        SetTextColor(hdc, err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_TEXT));
+        SelectObject(hdc, g_ui.font_bold);
+        DrawTextW(hdc, stage, -1, &stage_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    RECT detail_rc = { cx, card.top + s_px(46), cw, card.top + s_px(76) };
-    SetTextColor(hdc, err ? COL_ERR : COL_TEXT_DIM);
-    SelectObject(hdc, g_ui.font_body);
-    DrawTextW(hdc, detail, -1, &detail_rc, DT_LEFT | DT_WORDBREAK);
+        RECT detail_rc = { cx, card.top + s_px(46), cw, card.top + s_px(76) };
+        SetTextColor(hdc, err ? COL_ERR : COL_TEXT_DIM);
+        SelectObject(hdc, g_ui.font_body);
+        DrawTextW(hdc, detail, -1, &detail_rc, DT_LEFT | DT_WORDBREAK);
+    }
 
     // Progress bar (shown while busy or finished at 100%)
     if (busy || pct > 0) {
@@ -1928,21 +1956,21 @@ static void paint_window(HWND hwnd) {
         DrawTextW(hdc, pct_buf, -1, &pct_rc, DT_RIGHT | DT_SINGLELINE);
     } else {
         // Gamertag label + input border + validation error
-        RECT plbl = { cx, card.top + s_px(82), cx + s_px(76), card.top + s_px(100) };
+        RECT plbl = { cx, card.top + s_px(82) + dy, cx + s_px(76), card.top + s_px(100) + dy };
         SetTextColor(hdc, COL_TEXT_DIM);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Gamertag", -1, &plbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT psub = { cx, card.top + s_px(100), cx + s_px(76), card.top + s_px(116) };
+        RECT psub = { cx, card.top + s_px(100) + dy, cx + s_px(76), card.top + s_px(116) + dy };
         SetTextColor(hdc, RGB(104, 134, 162));
         SelectObject(hdc, g_ui.font_small);
         DrawTextW(hdc, L"1-15 chars", -1, &psub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT ibox = { cx + s_px(80), card.top + s_px(82), cx + s_px(324), card.top + s_px(116) };
+        RECT ibox = { cx + s_px(80), card.top + s_px(82) + dy, cx + s_px(324), card.top + s_px(116) + dy };
         draw_round_rect(hdc, ibox, s_px(6), COL_BAR_BG, g_ui.profile_err[0] ? COL_ERR : COL_CARD_BORDER);
 
         if (g_ui.profile_err[0]) {
-            RECT perr = { cx + s_px(372), card.top + s_px(82), cw, card.top + s_px(116) };
+            RECT perr = { cx + s_px(372), card.top + s_px(82) + dy, cw, card.top + s_px(116) + dy };
             if (g_gp.ok && g_gp.count > 0) perr.right = gamerpic_arrow_rect(0).left - s_px(6);
             SetTextColor(hdc, COL_ERR);
             SelectObject(hdc, g_ui.font_small);
@@ -1950,19 +1978,19 @@ static void paint_window(HWND hwnd) {
         }
 
         // Rank (the combo box sits beside it)
-        RECT rlbl = { cx, card.top + s_px(124), cx + s_px(76), card.top + s_px(150) };
+        RECT rlbl = { cx, card.top + s_px(124) + dy, cx + s_px(76), card.top + s_px(150) + dy };
         SetTextColor(hdc, COL_TEXT_DIM);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Rank", -1, &rlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT slbl = { cx, card.top + s_px(160), cx + s_px(80), card.top + s_px(186) };
+        RECT slbl = { cx, card.top + s_px(160) + dy, cx + s_px(80), card.top + s_px(186) + dy };
         DrawTextW(hdc, L"Playlist Rank", -1, &slbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT nlbl = { cx, card.top + s_px(196), cx + s_px(78), card.top + s_px(222) };
+        RECT nlbl = { cx, card.top + s_px(196) + dy, cx + s_px(78), card.top + s_px(222) + dy };
         DrawTextW(hdc, L"Nameplate", -1, &nlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT mlbl = { cx, card.top + s_px(232), cx + s_px(78), card.top + s_px(258) };
+        RECT mlbl = { cx, card.top + s_px(232) + dy, cx + s_px(78), card.top + s_px(258) + dy };
         DrawTextW(hdc, L"Main Menu", -1, &mlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         // Skip launcher checkbox
-        int cbx = cx, cby = card.top + s_px(272), cbsz = s_px(18);
+        int cbx = cx, cby = card.top + s_px(272) + dy, cbsz = s_px(18);
         RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
         draw_round_rect(hdc, cb_rc, s_px(4),
                         g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
@@ -1993,7 +2021,7 @@ static void paint_window(HWND hwnd) {
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(358), s_px(390), s_px(386) };
+    RECT r = { s_px(48), s_px(358) + profile_dy(), s_px(390), s_px(386) + profile_dy() };
     return r;
 }
 
@@ -2433,6 +2461,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     }
 
     case WM_APP_PROGRESS:
+        layout_profile_controls();
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
 
