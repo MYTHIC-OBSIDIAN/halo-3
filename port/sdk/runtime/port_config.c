@@ -119,10 +119,10 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_input, "raw_mouse", "HALO3_RAW_MOUSE", k_kind_flag, 1, 0, 0, 0, "1",
       "1: the mouse turns the view by its own motion (no acceleration, no dead zone); 0: it moves a right stick" },
     { k_section_input, "mouse_sensitivity", "HALO3_MOUSE_SENS", k_kind_decimal, 1,
-      CONFIG_SENSITIVITY_MIN, CONFIG_SENSITIVITY_MAX, 0, "1.0",
+      CONFIG_SENSITIVITY_MIN, CONFIG_SENSITIVITY_MAX, 0, "1.5",
       "0.1 to 10.0; with raw_mouse, 1.0 turns 0.022 degrees per mouse count (the Quake / Source scale)" },
     { k_section_input, "mouse_acceleration", "HALO3_MOUSE_ACCEL", k_kind_decimal, 1,
-      CONFIG_ACCELERATION_MIN, CONFIG_ACCELERATION_MAX, 0, "0.0",
+      CONFIG_ACCELERATION_MIN, CONFIG_ACCELERATION_MAX, 0, "0.7",
       "0.0 (off) to 2.0; scales mouse look speed up with faster movement (0.0 leaves input completely linear)" },
     { k_section_input, "mouse_zoom_sensitivity", "HALO3_MOUSE_ZOOM_SENS", k_kind_decimal, 1,
       CONFIG_MULTIPLIER_MIN, CONFIG_MULTIPLIER_MAX, 0, "1.0",
@@ -132,7 +132,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "0.1 to 3.0; mouse look sensitivity multiplier while in a vehicle seat (1.0: unchanged)" },
     { k_section_input, "invert_mouse_y", "HALO3_INVERT_MOUSE_Y", k_kind_flag, 1, 0, 0, 0, "0",
       "1: moving the mouse forward looks down (the controller's inversion is the profile's)" },
-    { k_section_input, "crouch_hold", "HALO3_CROUCH_HOLD", k_kind_flag, 1, 0, 0, 0, "1",
+    { k_section_input, "crouch_hold", "HALO3_CROUCH_HOLD", k_kind_flag, 1, 0, 0, 0, "0",
       "1: hold the crouch key to crouch; 0: a press crouches and the next stands" },
     { k_section_input, "kbm_preset", "HALO3_KBM_PRESET", k_kind_choice, 1, 0, 0, k_kbm_presets, "modern",
       "the keyboard layout the bindings start from: modern or classic (grenade on the\n"
@@ -1378,7 +1378,7 @@ PORT_MS_ABI unsigned long port_config_mic_device(char *out, unsigned long capaci
 
 int port_config_raw_mouse(void) { return flag_now(PORT_SETTING_RAW_MOUSE, 1); }
 int port_config_invert_mouse_y(void) { return flag_now(PORT_SETTING_INVERT_MOUSE_Y, 0); }
-int port_config_crouch_hold(void) { return flag_now(PORT_SETTING_CROUCH_HOLD, 1); }
+int port_config_crouch_hold(void) { return flag_now(PORT_SETTING_CROUCH_HOLD, 0); }
 
 static float decimal_now(int setting, unsigned long fallback)
 {
@@ -1399,8 +1399,8 @@ static float decimal_now(int setting, unsigned long fallback)
     return (float)hundredths / 100.0f;
 }
 
-float port_config_mouse_sensitivity(void) { return decimal_now(PORT_SETTING_MOUSE_SENSITIVITY, 100ul); }
-float port_config_mouse_acceleration(void) { return decimal_now(PORT_SETTING_MOUSE_ACCELERATION, 0ul); }
+float port_config_mouse_sensitivity(void) { return decimal_now(PORT_SETTING_MOUSE_SENSITIVITY, 150ul); }
+float port_config_mouse_acceleration(void) { return decimal_now(PORT_SETTING_MOUSE_ACCELERATION, 70ul); }
 float port_config_mouse_zoom_sensitivity(void) { return decimal_now(PORT_SETTING_MOUSE_ZOOM_SENSITIVITY, 100ul); }
 float port_config_mouse_vehicle_sensitivity(void) { return decimal_now(PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY, 100ul); }
 
