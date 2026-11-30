@@ -46,6 +46,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_COMBO_RANK    1010
 #define IDC_COMBO_MENU    1011
 #define IDC_COMBO_PLATE   1012
+#define IDC_COMBO_SKILL   1014
 #define IDC_BTN_IMPORT    1013
 #define IDM_PROF_BASE     2000
 
@@ -133,6 +134,7 @@ typedef struct {
     HWND     combo_rank;
     HWND     combo_menu;
     HWND     combo_plate;
+    HWND     combo_skill;
     HWND     btn_import;
     HWND     hover_btn;
 
@@ -1412,7 +1414,7 @@ static void update_button_states(void) {
 
     // Set up: Play Halo 3, Halo 3 Disc, Halo 3 Mythic Disc and Close. Not yet (first run, or Setup reopened): Halo 3
     // Disc, Halo 3 Mythic Disc, Disc Folder... and Close.
-    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(364);
+    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(400);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;
@@ -1454,6 +1456,7 @@ static void update_button_states(void) {
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, idle ? SW_SHOW : SW_HIDE);
     if (g_ui.btn_import) {
         MoveWindow(g_ui.btn_import, import_x, y1, bw, bh, TRUE);
         ShowWindow(g_ui.btn_import, show_import ? SW_SHOW : SW_HIDE);
@@ -1879,7 +1882,7 @@ static void paint_window(HWND hwnd) {
     DrawTextW(hdc, L"Select Profile", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Info / Progress card (expanded to house Profile input + Skip launcher checkbox)
-    RECT card = { pad, s_px(90), cr.right - pad, s_px(348) };
+    RECT card = { pad, s_px(90), cr.right - pad, s_px(384) };
     draw_round_rect(hdc, card, s_px(10), COL_CARD, COL_CARD_BORDER);
 
     int cx = card.left + s_px(20);
@@ -1951,13 +1954,15 @@ static void paint_window(HWND hwnd) {
         SetTextColor(hdc, COL_TEXT_DIM);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Rank", -1, &rlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT nlbl = { cx, card.top + s_px(160), cx + s_px(78), card.top + s_px(186) };
+        RECT slbl = { cx, card.top + s_px(160), cx + s_px(80), card.top + s_px(186) };
+        DrawTextW(hdc, L"Playlist Rank", -1, &slbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT nlbl = { cx, card.top + s_px(196), cx + s_px(78), card.top + s_px(222) };
         DrawTextW(hdc, L"Nameplate", -1, &nlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT mlbl = { cx, card.top + s_px(196), cx + s_px(78), card.top + s_px(222) };
+        RECT mlbl = { cx, card.top + s_px(232), cx + s_px(78), card.top + s_px(258) };
         DrawTextW(hdc, L"Main Menu", -1, &mlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         // Skip launcher checkbox
-        int cbx = cx, cby = card.top + s_px(236), cbsz = s_px(18);
+        int cbx = cx, cby = card.top + s_px(272), cbsz = s_px(18);
         RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
         draw_round_rect(hdc, cb_rc, s_px(4),
                         g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
@@ -1988,7 +1993,7 @@ static void paint_window(HWND hwnd) {
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(322), s_px(390), s_px(350) };
+    RECT r = { s_px(48), s_px(358), s_px(390), s_px(386) };
     return r;
 }
 
@@ -2111,6 +2116,18 @@ static int plate_for_profile(const char *gamertag) {
     return profile_line_lookup(L"nameplates.txt", gamertag, 1, &value) && value < PLATE_COUNT ? value : 0;
 }
 
+// The profile's Playlist Rank (data\\profiles\\skills.txt, "<skill> <gamertag>": the 1-50 skill the game shows beside
+// its rank, port/sdk/online/xlive_offline.cpp: port_profile_skill), else the least its rank takes (the network
+// configuration's defaults: Captain 10 .. General 50, 1 below Captain)
+static int skill_for_profile(const char *gamertag) {
+    int value;
+    if (profile_line_lookup(L"skills.txt", gamertag, 1, &value) && value >= 1 && value <= 50) return value;
+    static const int k_rank_skill[14] = { 1, 1, 1, 1, 1, 1, 1, 10, 20, 30, 35, 40, 45, 50 };
+    const int index = rank_for_profile(gamertag);
+    const int rank = index > 0 && index < RANK_COUNT ? k_ranks[index].rank : 0;
+    return rank < 14 ? k_rank_skill[rank] : 1;
+}
+
 // The gamertag in the box, UTF-8
 static void current_gamertag(char *out, int cap);
 
@@ -2150,6 +2167,7 @@ static void refresh_rank_combo(void) {
     current_gamertag(tag, (int)sizeof(tag));
     SendMessageW(g_ui.combo_rank, CB_SETCURSEL, (WPARAM)rank_for_profile(tag), 0);
     if (g_ui.combo_plate) SendMessageW(g_ui.combo_plate, CB_SETCURSEL, (WPARAM)plate_for_profile(tag), 0);
+    if (g_ui.combo_skill) SendMessageW(g_ui.combo_skill, CB_SETCURSEL, (WPARAM)(skill_for_profile(tag) - 1), 0);
     gamerpic_load_for_profile(tag);
 }
 
@@ -2361,6 +2379,15 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             char tag[GAMERTAG_MAX * 4 + 4];
             current_gamertag(tag, (int)sizeof(tag));
             save_rank_for_profile(tag, (int)SendMessageW(g_ui.combo_rank, CB_GETCURSEL, 0, 0));
+            if (g_ui.combo_skill) // a profile without a Playlist Rank of its own shows the new rank's
+                SendMessageW(g_ui.combo_skill, CB_SETCURSEL, (WPARAM)(skill_for_profile(tag) - 1), 0);
+            return 0;
+        }
+        if (id == IDC_COMBO_SKILL && HIWORD(wp) == CBN_SELCHANGE) {
+            char tag[GAMERTAG_MAX * 4 + 4];
+            current_gamertag(tag, (int)sizeof(tag));
+            const int skill = (int)SendMessageW(g_ui.combo_skill, CB_GETCURSEL, 0, 0) + 1;
+            if (skill >= 1 && skill <= 50) save_profile_line(L"skills.txt", tag, skill, -1);
             return 0;
         }
         switch (id) {
@@ -2525,7 +2552,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
-    int cw = s_px(660), ch = s_px(428);
+    int cw = s_px(660), ch = s_px(464);
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT wr = { 0, 0, cw, ch };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
@@ -2579,9 +2606,22 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             SendMessageW(g_ui.combo_rank, CB_ADDSTRING, 0, (LPARAM)k_ranks[i].name);
         refresh_rank_combo();
     }
+    // Playlist Rank: the profile's 1-50 skill, beside its rank in lobbies and on its service record
+    g_ui.combo_skill = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+                                       cx + s_px(80), s_px(252), s_px(244), s_px(320),
+                                       hwnd, (HMENU)IDC_COMBO_SKILL, hInst, NULL);
+    if (g_ui.combo_skill) {
+        SendMessageW(g_ui.combo_skill, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
+        for (int i = 1; i <= 50; ++i) {
+            wchar_t number[8];
+            format_wide(number, 8, L"%d", i);
+            SendMessageW(g_ui.combo_skill, CB_ADDSTRING, 0, (LPARAM)number);
+        }
+        refresh_rank_combo();
+    }
     // Nameplate: the profile's Bungie.net nameplate
     g_ui.combo_plate = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                       cx + s_px(80), s_px(252), s_px(244), s_px(160),
+                                       cx + s_px(80), s_px(288), s_px(244), s_px(160),
                                        hwnd, (HMENU)IDC_COMBO_PLATE, hInst, NULL);
     if (g_ui.combo_plate) {
         SendMessageW(g_ui.combo_plate, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -2591,7 +2631,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     // Main Menu: which mainmenu.map the game loads
     g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                      cx + s_px(80), s_px(288), s_px(244), s_px(120),
+                                      cx + s_px(80), s_px(324), s_px(244), s_px(120),
                                       hwnd, (HMENU)IDC_COMBO_MENU, hInst, NULL);
     if (g_ui.combo_menu) {
         SendMessageW(g_ui.combo_menu, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -2601,7 +2641,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
 
     int bw = s_px(142), bh = s_px(36), gap = s_px(12);
-    int y1 = s_px(364);
+    int y1 = s_px(400);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;

@@ -365,6 +365,7 @@ void c_gui_start_menu_hq_service_record::update(unsigned long current_millisecon
 // @rdata 0x820512a4..0x820512f4
 #include "networking/network_configuration_types.h"
 extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // port/sdk/online/xlive_offline.cpp
+extern "C" unsigned long port_profile_skill(unsigned long user_index); // port/sdk/online/xlive_offline.cpp: the Playlist Rank
 
 extern "C" {
 const wchar_t k_next_rank_experience_tag[] = {
@@ -405,6 +406,9 @@ void c_gui_start_menu_hq_service_record_pane::initialize()
                 identity.experience = experience;
             if (skill > identity.highest_skill)
                 identity.highest_skill = skill;
+            const unsigned long chosen = port_profile_skill((unsigned long)controller); // the launcher's Playlist Rank
+            if (chosen >= 1 && chosen <= 50)
+                identity.highest_skill = (long)chosen;
             if (identity.games_played < 1000)
                 identity.games_played = 1000;
         }

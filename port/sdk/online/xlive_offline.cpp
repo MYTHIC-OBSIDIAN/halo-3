@@ -1167,15 +1167,27 @@ BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
     return TRUE;
 }
 
+// Not an XDK call: the Playlist Rank chosen for user `dwUserIndex`'s profile in the launcher, the 1-50 skill its lobbies
+// and service record show beside its rank (profiles/skills.txt, a line per profile: "<skill> <gamertag>"). 0 for none
+// (the rank's least skill is shown then).
+DWORD port_profile_skill(DWORD dwUserIndex)
+{
+    long value;
+    if (!profile_line_values("profiles/skills.txt", dwUserIndex, &value, 1) || value < 1 || value > 50)
+        return 0;
+    return (DWORD)value;
+}
+
 // Not an XDK call: the launcher's rank for user `dwUserIndex`'s profile packed for the player's configuration
-// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade), so every lobby shows it
-// (port/probe/tu/interfacelibxbox/gui_roster_data.cpp). 0 for none.
+// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade; bits 16..21: the Playlist Rank, 0 for none),
+// so every lobby shows them (port/probe/tu/interfacelibxbox/gui_roster_data.cpp). 0 for none.
 DWORD port_profile_rank_flags(DWORD dwUserIndex)
 {
     long rank = 0, grade = 0;
-    if (!port_profile_rank(dwUserIndex, &rank, &grade))
-        return 0;
-    return (DWORD)((rank + 1) << 8 | grade << 13);
+    DWORD flags = port_profile_skill(dwUserIndex) << 16;
+    if (port_profile_rank(dwUserIndex, &rank, &grade))
+        flags |= (DWORD)((rank + 1) << 8 | grade << 13);
+    return flags;
 }
 
 // Not an XDK call: the Bungie.net flags of the nameplate chosen for user `dwUserIndex`'s profile in the launcher
