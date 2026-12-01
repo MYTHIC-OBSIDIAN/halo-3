@@ -149,7 +149,8 @@ class Converter:
             if k[0] == 'zone': self.w.tags[i][2] = z
             if k[0] == 'play': self.w.tags[i][2] = p
         self.copy_locale()
-        info = self.w.write(out, map_name=os.path.basename(self.scenario[1]), scenario_path=self.scenario[1])
+        info = self.w.write(out, header_patch=self.rb.precache_header_patch, map_name=os.path.basename(self.scenario[1]),
+                            scenario_path=self.scenario[1])
         print('wrote %s: %d bytes, %d tags, %.0fs' % (out, info['size'], len(self.w.tags), time.time() - t0))
         for k, v in sorted(LOG.items()): print('  %-34s %6d  %s' % (k, v, EXAMPLES.get(k, [])[:3]))
         return info

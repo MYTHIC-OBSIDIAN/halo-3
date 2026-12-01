@@ -89,7 +89,7 @@ class ResourceBuilder:
         p = copy.deepcopy(src.play['Pages'][i])
         if p['SharedCacheIndex'] == -1:
             a = src.res_off + p['BlockAddress']
-            p['BlockAddress'] = self.w.add_page(bytes(src.c.m[a:a + p['CompressedBlockSize']]))
+            p['BlockAddress'] = self.stash(len(self.pages), bytes(src.c.m[a:a + p['CompressedBlockSize']]))
         else:
             path = src.shared_paths[p['SharedCacheIndex']]
             if path not in self.shared_index:
@@ -150,7 +150,7 @@ class ResourceBuilder:
             if len(comp) >= len(data):
                 comp, codec = data, -1
             self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
-                                  'Unknown0': -1, 'BlockAddress': self.w.add_page(comp),
+                                  'Unknown0': -1, 'BlockAddress': self.stash(i, comp),
                                   'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'UnknownSize': 0},
                                  **page_hashes(data))
 
@@ -202,7 +202,7 @@ class ResourceBuilder:
         if len(compressed) >= len(uncompressed):
             compressed, codec = uncompressed, -1
         p = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
-                  'Unknown0': -1, 'BlockAddress': self.w.add_page(compressed),
+                  'Unknown0': -1, 'BlockAddress': self.stash(len(self.pages), compressed),
                   'CompressedBlockSize': len(compressed), 'UncompressedBlockSize': len(uncompressed), 'UnknownSize': 0},
                  **page_hashes(uncompressed))
         self.pages.append(p)
@@ -301,6 +301,58 @@ class ResourceBuilder:
         return {'RequiredPageableSize': r, 'DeferredRequiredSize': 0, 'OptionalMemorySize': o, 'StreamedSize': s,
                 'DvdMemorySize': r + o}
 
+    def stash(self, i, data):
+        """a local page's (compressed) data, written to the resource section by layout_pages"""
+        if not hasattr(self, 'blobs'): self.blobs = {}
+        self.blobs[i] = data
+        return 0
+
+    def layout_pages(self):
+        """the resource section as the 360's maps lay it out: the pages the map requires first, contiguous from offset 0
+        in the order of the header's precache table (their global page index), then the rest. Returns that table's
+        content: (required pages, shared global page indices the map requires)."""
+        assert len(self.w.pages) == 0
+        local = [i for i, p in enumerate(self.pages) if p['SharedCacheIndex'] == -1]
+        used = set(e['SegmentIndex'] for k, e in enumerate(self.entries) if self.classes[k] is not None and e['SegmentIndex'] >= 0)
+        required = sorted({self.sections[k]['RequiredPageIndex'] for k in used if self.sections[k]['RequiredPageIndex'] >= 0})
+        req_local = [i for i in required if self.pages[i]['SharedCacheIndex'] == -1]
+        assert len(req_local) <= 320, len(req_local)
+        shared = sorted({self.pages[i]['Unknown0'] for i in required
+                         if self.pages[i]['SharedCacheIndex'] != -1 and self.pages[i]['Unknown0'] != -1})
+        for k, i in enumerate(req_local): self.pages[i]['Unknown0'] = k
+        rest = [i for i in local if i not in set(req_local)]
+        for i in req_local + rest:
+            self.pages[i]['BlockAddress'] = self.w.add_page(self.blobs.pop(i))
+        self.precache = ([self.pages[i] for i in req_local], shared)
+        return self.precache
+
+    def precache_header_patch(self, hdr):
+        """the cache file header's resource precache table (s_cache_file_tag_resource_file_header at 0x49c, which
+        game_state_xenon_try_and_get_data returns): its pages (compressed size << 2, size, the page's hash) and the
+        zone's required local pages and shared global pages. The 16 bytes before it, the shared page count and the
+        key stay the donor's (the same in every multiplayer map)."""
+        import struct
+        pages, shared = self.precache
+        o = 0x49c
+        hdr[0x142] = 1                                          # saved_game_data: the table is present
+        struct.pack_into('>HHI', hdr, o + 16, struct.unpack_from('>H', hdr, o + 16)[0], len(pages), 0)
+        table = bytearray(28 * 320)
+        for k, p in enumerate(pages):
+            struct.pack_into('>II', table, 28 * k, p['CompressedBlockSize'] << 2, p['UncompressedBlockSize'])
+            table[28 * k + 8:28 * k + 28] = bytes(p['EntireBufferHash'])
+        hdr[o + 0x28:o + 0x28 + len(table)] = table
+        usage = bytearray(0xac)
+        usage[0] = 0                                            # initial zone set
+        sw, lw = [0] * 32, [0] * 10
+        for g in shared: sw[g >> 5] |= 1 << (g & 31)
+        for k in range(len(pages)): lw[k >> 5] |= 1 << (k & 31)
+        struct.pack_into('>32I', usage, 4, *sw)
+        struct.pack_into('>10I', usage, 4 + 128, *lw)
+        hdr[o + 0x2328] = 1                                     # zone count
+        hdr[o + 0x2329:o + 0x232c] = b'\0\0\0'
+        hdr[o + 0x232c:o + 0x232c + 0xac] = usage
+        hdr[o + 0x232c + 0xac:0x2ffc] = bytes(0x2ffc - (o + 0x232c + 0xac))
+
     def page_reference_counts(self):
         """each page's last word (s_cache_file_tag_resource_element first_handle, shared_page_index): the number of
         sections that use the page, and 0xffff (a page of this map's own page table)"""
@@ -314,6 +366,7 @@ class ResourceBuilder:
     def build_tags(self, tag_count, bsp_refs, zone_set_name):
         self.close_page()
         self.page_reference_counts()
+        self.layout_pages()
         n = len(self.entries)
         used = [i for i in range(n) if self.classes[i] is not None]
         all_tags = range(tag_count)

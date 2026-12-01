@@ -111,6 +111,12 @@
   above 512 lose their top levels (build360.MAX_TEXTURE_SIZE). Icebox: 256 MB required (154 local + 101 shared).
 - A page deflate cannot shrink (an empty one too) is stored, codec -1, as retail: the game's inflater reads its
   input a dword at a time and failed on empty pages' 2-byte streams ("resource page could not be read").
+- The header's precache table (s_cache_file_tag_resource_file_header at 0x49c, saved_game_data 0x142 = 1): the map's
+  required local pages (compressed size << 2, size, EntireBufferHash) laid out first in the resource section,
+  contiguous from offset 0, their page records' Unknown0 = their index in the table; the zone's usage bits (LSB
+  first) for those and for the required shared pages' global indices. The game reads required pages through it;
+  the donor's table (Avalanche's two pages) made every required read fail. resources.layout_pages /
+  precache_header_patch.
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next
