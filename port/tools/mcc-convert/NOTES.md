@@ -236,3 +236,19 @@
   moving fabric, distant gunfire, ghosttown spooky tubes); 5 decal bitmaps the MCC map has no data for
   (placeholders); MCC ammo packs and the wrecked warthog turret removed; red plasma rifle -> plasma rifle, silenced
   SMG -> SMG; textures above 512 lose their top mip levels; one animated detail_map2 parameter.
+
+## Animations, sounds, Forge palette (2026-12-01)
+- MCC animation graphs (jmad) are converted: ModelAnimationTagResource has the 360 layout; each member's codec data
+  (MCC uses codecs 1, 3, 4, 6, 7, 8) is byte-swapped by the port's own port_resource_swap_animation_data
+  (port/data/resource_swap.cpp built as libresswap.so: g++ -shared -fPIC resource_swap.cpp cache_swap.cpp
+  geometry_swap.cpp) and checked by swapping back (animconv.py). Icebox: train, hornet (3), 3 moving fabrics.
+- MCC sounds hold no audio: codec compression 7 there is FMOD, the resource segments are empty and permutations
+  carry only an FsbSoundHash (the banks are outside the map); the 360 / port plays XMA only. Agreed with the user:
+  the closest 360 multiplayer sounds (substitutions.json 'lsnd' / 'snd!', keyed by group so sound scenery objects
+  of the same name stay): snow -> snowbound alpine_wind (half for light snow), energy barrier -> sidewinder
+  shield_barrier, fabric -> cloth_looping, vent hum -> metal_thick_hum_hollow_med_looping, water flow / splash ->
+  riverworld water_creek / water_brook, splash on metal -> deadlock drips, distant gunfire -> zanzibar distant
+  battle, spooky tubes -> ghosttown_int_tubes, sparks -> visual_fx sparks / sparks_medium.
+- Forge crashed opening the palette: SandboxVehicles kept an entry whose object (the removed wrecked warthog
+  turret) was null. Sandbox palettes now keep 360 objects only, once each (convert.forge_palette_360_only): 11
+  MCC-only objects, 3 duplicates from weapon substitutions and the null entry dropped. Placed objects stay placed.

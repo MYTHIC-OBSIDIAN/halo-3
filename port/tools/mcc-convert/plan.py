@@ -18,8 +18,12 @@ def load_subs():
     s = json.load(open('/home/claude/mcc/substitutions.json'))
     out = {}
     for g in ('weap', 'vehi'):
-        for a, b in s[g].items():
+        for a, b in s.get(g, {}).items():
             out[a] = b.split(' (')[0]
+    # sounds by (group, name): sound scenery (ssce) objects share their looping sound's name and stay
+    for g in ('lsnd', 'snd!'):
+        for a, b in s.get(g, {}).items():
+            out[(g, a)] = b
     return out
 
 
@@ -80,7 +84,8 @@ def plan(mcc_path, donor):
         if t is None: continue
         for ref in ref_iter(t):
             g, n = ref
-            if src == 'mcc' and n in subs: n = subs[n]; ref = (g, n)
+            if src == 'mcc' and ref in subs: n = subs[ref]; ref = (g, n)
+            elif src == 'mcc' and n in subs: n = subs[n]; ref = (g, n)
             if ref in decided or g in NEVER_FROM_MCC: continue
             if g in DONOR_ONLY:
                 continue                      # the donor's own (already decided) or dropped

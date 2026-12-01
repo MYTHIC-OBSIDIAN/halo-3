@@ -1,34 +1,51 @@
 {
-  "_note": "MCC-only tag -> Halo 3 360 equivalent. Agreed with the user on 2026-12-01; checked against the user's 360 maps (build 11855). Forge additions: troop hog -> warthog, AA wraith -> wraith; wrecked hog turret and MCC ammo packs removed.",
-  "weap": {
-    "objects\\weapons\\pistol\\automag\\automag": "objects\\weapons\\pistol\\magnum\\magnum",
-    "objects\\weapons\\rifle\\smg_silenced\\smg_silenced": "objects\\weapons\\rifle\\smg\\smg",
-    "objects\\weapons\\rifle\\plasma_rifle_red\\plasma_rifle_red": "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle",
-    "priception\\objects\\weapons\\rifle\\dmr\\dmr": "objects\\weapons\\rifle\\battle_rifle\\battle_rifle",
-    "objects\\vehicles\\pelican\\pelican_rocket_pod\\weapon\\pelican_rocket_pod": "objects\\weapons\\turret\\missile_pod\\missile_pod",
-    "objects\\levels\\multi\\s3d_sky_bridge\\hornet_lite\\weapon\\hornet_lite": "objects\\levels\\dlc\\sidewinder\\hornet_lite\\weapon\\hornet_lite"
-  },
-  "vehi": {
-    "objects\\vehicles\\pelican\\pelican_rocket_pod\\pelican_rocket_pod": "objects\\weapons\\turret\\missile_pod\\missile_pod",
-    "objects\\vehicles\\pelican\\pelican_rocket_pod02\\pelican_rocket_pod02": "objects\\weapons\\turret\\missile_pod\\missile_pod",
-    "objects\\vehicles\\warthog\\warthog_gauss_snow": "objects\\vehicles\\warthog\\warthog_gauss",
-    "objects\\levels\\multi\\s3d_sky_bridge\\hornet_lite\\hornet_lite": "objects\\levels\\dlc\\sidewinder\\hornet_lite\\hornet_lite",
-    "objects\\vehicles\\warthog\\warthog_troop": "objects\\vehicles\\warthog\\warthog",
-    "objects\\vehicles\\wraith\\wraith_anti_air": "objects\\vehicles\\wraith\\wraith"
-  },
-  "keep_as_base_game": [
-    "objects\\levels\\multi\\shrine\\behemoth\\behemoth (Sandtrap's Elephant; 360 shrine.map)",
-    "objects\\vehicles\\ghost\\ghost_snow, mongoose_snow, scorpion_snow, warthog_snow and the snow turrets (360 Avalanche, sidewinder.map)",
-    "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade (spike grenade)",
-    "objects\\vehicles\\mauler\\mauler (Prowler)",
-    "objects\\weapons\\pistol\\excavator\\excavator (Mauler pistol)",
-    "objects\\weapons\\turret\\missile_pod\\missile_pod",
-    "objects\\levels\\dlc\\shared\\golf_club\\golf_club",
-    "objects\\levels\\dlc\\sidewinder\\hornet_lite\\hornet_lite"
-  ],
-  "remove": [
-    "vehi|objects\\vehicles\\warthog\\warthog_wrecked_turret",
-    "eqip|objects\\powerups\\ammo_packs\\ammo_large\\ammo_large",
-    "eqip|objects\\powerups\\ammo_packs\\ammo_small\\ammo_small"
-  ]
+ "_note": "MCC-only tag -> Halo 3 360 equivalent. Agreed with the user on 2026-12-01; checked against the user's 360 maps (build 11855). Forge additions: troop hog -> warthog, AA wraith -> wraith; wrecked hog turret and MCC ammo packs removed.",
+ "weap": {
+  "objects\\weapons\\pistol\\automag\\automag": "objects\\weapons\\pistol\\magnum\\magnum",
+  "objects\\weapons\\rifle\\smg_silenced\\smg_silenced": "objects\\weapons\\rifle\\smg\\smg",
+  "objects\\weapons\\rifle\\plasma_rifle_red\\plasma_rifle_red": "objects\\weapons\\rifle\\plasma_rifle\\plasma_rifle",
+  "priception\\objects\\weapons\\rifle\\dmr\\dmr": "objects\\weapons\\rifle\\battle_rifle\\battle_rifle",
+  "objects\\vehicles\\pelican\\pelican_rocket_pod\\weapon\\pelican_rocket_pod": "objects\\weapons\\turret\\missile_pod\\missile_pod",
+  "objects\\levels\\multi\\s3d_sky_bridge\\hornet_lite\\weapon\\hornet_lite": "objects\\levels\\dlc\\sidewinder\\hornet_lite\\weapon\\hornet_lite"
+ },
+ "vehi": {
+  "objects\\vehicles\\pelican\\pelican_rocket_pod\\pelican_rocket_pod": "objects\\weapons\\turret\\missile_pod\\missile_pod",
+  "objects\\vehicles\\pelican\\pelican_rocket_pod02\\pelican_rocket_pod02": "objects\\weapons\\turret\\missile_pod\\missile_pod",
+  "objects\\vehicles\\warthog\\warthog_gauss_snow": "objects\\vehicles\\warthog\\warthog_gauss",
+  "objects\\levels\\multi\\s3d_sky_bridge\\hornet_lite\\hornet_lite": "objects\\levels\\dlc\\sidewinder\\hornet_lite\\hornet_lite",
+  "objects\\vehicles\\warthog\\warthog_troop": "objects\\vehicles\\warthog\\warthog",
+  "objects\\vehicles\\wraith\\wraith_anti_air": "objects\\vehicles\\wraith\\wraith"
+ },
+ "keep_as_base_game": [
+  "objects\\levels\\multi\\shrine\\behemoth\\behemoth (Sandtrap's Elephant; 360 shrine.map)",
+  "objects\\vehicles\\ghost\\ghost_snow, mongoose_snow, scorpion_snow, warthog_snow and the snow turrets (360 Avalanche, sidewinder.map)",
+  "objects\\weapons\\grenade\\claymore_grenade\\claymore_grenade (spike grenade)",
+  "objects\\vehicles\\mauler\\mauler (Prowler)",
+  "objects\\weapons\\pistol\\excavator\\excavator (Mauler pistol)",
+  "objects\\weapons\\turret\\missile_pod\\missile_pod",
+  "objects\\levels\\dlc\\shared\\golf_club\\golf_club",
+  "objects\\levels\\dlc\\sidewinder\\hornet_lite\\hornet_lite"
+ ],
+ "remove": [
+  "vehi|objects\\vehicles\\warthog\\warthog_wrecked_turret",
+  "eqip|objects\\powerups\\ammo_packs\\ammo_large\\ammo_large",
+  "eqip|objects\\powerups\\ammo_packs\\ammo_small\\ammo_small"
+ ],
+ "lsnd": {
+  "sound\\levels\\multi\\s3d_turf\\amb_heavy_snow\\amb_heavy_snow": "sound\\levels\\snowbound\\alpine_wind\\alpine_wind",
+  "sound\\levels\\multi\\s3d_turf\\amb_light_snow\\amb_light_snow": "sound\\levels\\snowbound\\alpine_wind\\alpine_wind_half",
+  "sound\\levels\\multi\\s3d_turf\\energy_barrier\\energy_barrier": "sound\\levels\\dlc\\sidewinder\\shield_barrier\\shield_barrier",
+  "sound\\levels\\multi\\s3d_turf\\moving_fabric\\moving_fabric": "sound\\materials\\soft\\soft_organic_cloth\\cloth_looping\\cloth_looping",
+  "sound\\levels\\multi\\s3d_turf\\vent_hum\\vent_hum": "sound\\materials\\hard\\metal_thick\\metal_thick_hum_hollow_med_looping\\metal_thick_hum_hollow_med_looping",
+  "sound\\levels\\multi\\s3d_turf\\water_flow\\water_flow": "sound\\levels\\riverworld\\sound_scenery\\water_creek\\water_creek",
+  "sound\\levels\\multi\\s3d_turf\\water_splash\\water_splash": "sound\\levels\\riverworld\\sound_scenery\\water_brook\\water_brook",
+  "sound\\levels\\multi\\s3d_turf\\water_splash_metal\\water_splash_metal": "sound\\levels\\deadlock\\sound_scenery\\drips\\drips",
+  "sound\\levels\\010_jungle\\sound_scenery\\distant_gunfire\\distant_gunfire": "sound\\levels\\zanzibar\\zanzibar_sound_scenery\\zanzibar_distant_battle\\zanzibar_distant_battle",
+  "sound\\levels\\dlc\\ghosttown\\sound_scenery\\spooky_tubes\\spooky_tubes": "sound\\levels\\dlc\\ghosttown\\ghosttown_int\\ghosttown_int_tubes"
+ },
+ "snd!": {
+  "sound\\levels\\multi\\s3d_turf\\sparks_large\\sparks_large": "sound\\visual_fx\\sparks_medium",
+  "sound\\levels\\multi\\s3d_turf\\sparks_small\\sparks_small": "sound\\visual_fx\\sparks"
+ },
+ "_note_sounds": "MCC sounds hold no audio (FMOD banks outside the map; the 360 plays XMA only): the closest 360 multiplayer sounds instead, agreed with the user on 2026-12-01."
 }

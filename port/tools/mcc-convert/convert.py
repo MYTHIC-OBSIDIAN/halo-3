@@ -14,7 +14,7 @@ from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
-import build360, shaders, sounds, moppkeys
+import build360, shaders, sounds, moppkeys, animconv
 
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
@@ -74,12 +74,11 @@ class Converter:
         if ref is None: return None
         g, n = ref
         if from_origin == 'mcc':
-            if n in self.subs: n = self.subs[n]; ref = (g, n)
+            if ref in self.subs: n = self.subs[ref]; ref = (g, n)
+            elif n in self.subs: n = self.subs[n]; ref = (g, n)
             if ref in self.removed: note('removed reference', ref); return None
             if g in ('rmt2', 'pixl', 'vtsh'):
                 return self.shaders.template_for(ref)
-            if g == 'jmad' and ref not in self.S.where:
-                note('MCC animation not converted yet (reference dropped)', ref); return None
             if g in ('snd!', 'lsnd') and ref not in self.S.where:
                 note('MCC sound not converted yet (reference dropped)', ref); return None
         if g in DONOR_ONLY and g != 'scnr':
@@ -442,7 +441,24 @@ class Converter:
             if (f & 1) and not (f & 0x16) and vt == 11 and w == 4:
                 self.late.append((e, 'sid', self.mcc.sid_str(v))); continue
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
+        self.forge_palette_360_only(t)
         return t
+
+    def forge_palette_360_only(self, t):
+        """Forge (sandbox) palettes keep only objects taken from 360 maps, once each: MCC-only objects, entries whose
+        object was removed (a null object crashed Forge on entry) and duplicates left by substitutions go. Objects
+        already placed in the map stay placed."""
+        for key in [k for k in t if k.startswith('Sandbox') and isinstance(t[k], list)]:
+            kept, seen = [], set()
+            for e in t[key]:
+                o = e.get('Object')
+                r = (o[0], self.subs.get(o[1], o[1])) if o else None
+                why = ('no object' if r is None else 'removed' if r in self.removed else
+                       'MCC-only' if r not in self.S.where else 'duplicate' if r in seen else None)
+                if why:
+                    note('Forge palette entry dropped (%s)' % why, (key, o[1] if o else None)); continue
+                seen.add(r); kept.append(e)
+            t[key] = kept
 
     def finish_scripts(self):
         for e, kind, val in getattr(self, 'late', []):
@@ -456,7 +472,23 @@ class Converter:
         return self.sounds.mcc_sound(ref, t)
 
     def mcc_jmad(self, ref, t):
-        self.drop_mcc_resources(ref, t)
+        # the animation data: ModelAnimationTagResource, each member's codec data byte-swapped by the port's own
+        # converter (animconv.py); the tag itself is written as any other
+        for rg in t['ResourceGroups']:
+            holder = rg['ResourceReference']
+            tr = self.structured(ref, holder, 'TagTool.Tags.Resources.ModelAnimationTagResource',
+                                 'TagTool.Tags.Resources.ModelAnimationTagResource')
+            if tr is None: continue
+            for m in tr['GroupMembers'][2]:
+                kind, part, data = m['AnimationData']
+                if data: m['AnimationData'] = (kind, part, animconv.to_360(m, data))
+            map_refs(tr, lambda r: self.want(r, 'mcc'))
+            w = ResourceWriter(self.w.sids.value, self.w.ref_datum)
+            key = struct_key(layouts('Original'), 'TagTool.Tags.Resources.ModelAnimationTagResource')
+            dd, req, opt, fx, root = w.write_root(key, tr)
+            holder['Gen3ResourceID'] = (self.add_converted(ref, 'model_animation_tag_resource', dd, fx, [], root, req,
+                                                           opt),)
+            note('MCC animation converted', (ref[1], len(tr['GroupMembers'][2])))
         return t
 
 
