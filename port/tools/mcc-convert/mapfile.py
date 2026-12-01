@@ -47,6 +47,19 @@ RANGE_OF_GROUP = {'play': 0, 'ugh!': 1, 'zone': 1, 'snd!': 1, 'matg': 2, 'phmo':
                   'gint': 3, 'efsc': 3, 'ssce': 3}
 
 
+def cached_map_checksum(parts):
+    """s_cache_file_header.cached_map_checksum (0x2c4): what cache_files_windows.cpp checks when it copies a map to a
+    cache slot: every 64-bit word after the header XORed (big-endian), its halves XORed together"""
+    import numpy as np
+    x = 0
+    parts = list(parts)
+    for k, b in enumerate(parts):
+        n = len(b) // 8
+        assert k == len(parts) - 1 or len(b) % 8 == 0
+        if n: x ^= int(np.bitwise_xor.reduce(np.frombuffer(bytes(b[:n * 8]) if not isinstance(b, (bytes, bytearray)) else b, dtype='>u8', count=n)))
+    return ((x >> 32) ^ x) & 0xffffffff
+
+
 class MapWriter:
     def __init__(self, donor):
         """donor: a 360 Cache whose header, group table and string ids start the new map."""
@@ -160,6 +173,7 @@ class MapWriter:
         hdr[0x330:0x36c] = b'\0' * 60                          # digest hashes
         hdr[0x36c:0x46c] = MARKER.ljust(256, b'\0')            # signature
         if header_patch: header_patch(hdr)
+        hdr[0x2c4:0x2c8] = struct.pack('>I', cached_map_checksum((debug, pages, tags, locale)))
         with open(path, 'wb') as f:
             f.write(hdr); f.write(debug); f.write(pages); f.write(tags); f.write(locale)
         return {'size': size, 'tags': total, 'base': base, 'ranges': ranges, 'missing_fields': heap.missing_fields}

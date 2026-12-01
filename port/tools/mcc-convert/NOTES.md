@@ -84,10 +84,16 @@
 - Signed content: converted maps carry "MCC->360 CONVERTED MAP (UNSIGNED)" in the signature; port overrides
   (cache_files.cpp, autosave_queue.cpp, network_storage_cache.cpp) accept such maps and unsigned add-on
   .mapinfo / image files (downloadable content only).
-- `conv/package.py`: the DLC drop-in folder (<data>/dlc/MCC Maps/): <map>.map, .mapinfo (levl v3), images.
+- `conv/package.py`: the DLC drop-in folder (<data>/dlc/Halo Online Maps/): <map>.map, .mapinfo (levl v3), images.
   Map id = the MCC scenario's MapId (Icebox 31; retail ids 30, 300-400, DLC 410-740).
 - Still dropped in Icebox: MCC-only animation graphs (turf_train, turf_hornet: 10 refs), MCC ambient sounds
   (18 refs), 5 decal bitmaps with no data (placeholders).
+
+- Cache slots: a multiplayer map must fit a 150 MB cache slot (k_cache_file_ranges); converted maps are larger
+  (Icebox 319 MB), so the port's cache_files_windows.cpp override makes slots 11-12 400 MB for them.
+- Copying a map into a cache slot checks s_cache_file_header.cached_map_checksum (0x2c4): XOR of every big-endian
+  64-bit word after the 0x3000-byte header, halves XORed. mapfile.py computes it (the donor's value made the copy
+  fail: "Players failed to load content").
 
 ## Next
 1. Sort order: retail maps\info and odst_mythic .mapinfo sort orders (from the user) so the MCC maps sort
