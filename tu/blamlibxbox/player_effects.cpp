@@ -70,6 +70,10 @@ extern "C" {
 #include "rasterizer/rasterizer_quad.h"
 #include "rasterizer/rasterizer_global_definitions.h"
 #include "game/player_control_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "camera/camera_effect_interpolation.h"
+static s_camera_effect_interpolation g_damage_camera_interpolation[4];
+#endif
 struct s_damage_owner;
 struct s_tag_instance;
 struct s_globals_definition;
@@ -137,6 +141,9 @@ void player_effect_update()
         } else {
             player_effect_datum *effect = player_effect_get(user_index);
             memset(effect, 0, sizeof(*effect));
+#if !defined(_XBOX) || defined(__clang__)
+            g_damage_camera_interpolation[user_index].valid = false;
+#endif
             rumble_player_clear(user_index);
         }
     }
@@ -151,6 +158,9 @@ void player_effect_initialize(void)
 
 void player_effect_initialize_for_new_map()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    memset(g_damage_camera_interpolation, 0, sizeof(g_damage_camera_interpolation));
+#endif
     s_player_effect_globals *globals = (s_player_effect_globals *)g_player_effect_globals;
     memset(globals, 0, sizeof(s_player_effect_globals));
     globals->player_effect_index = NONE;
@@ -519,10 +529,209 @@ static __forceinline float player_effect_camera_random()
     float fraction = (float)((*get_local_random_seed_address()) >> 16) * (1.0f / 65535.0f);
     return player_effect_camera_scale_random(fraction);
 }
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/sdk/d3d/null_device.cpp): whether the frames between two ticks are drawn interpolated (HALO3_FPS above 30).
+extern "C" unsigned long port_d3d_frame_interpolation(void);
+
+// tmp/probe (GAME-CHANGES "High-Hz camera"): camera shake and kicks at frame rates above the tick rate.
+// player_effect_apply_camera_effect_matrix runs once a main-loop pass (observer_update, observer_apply_camera_effect).
+// Its shakes (a damage response's camera shake: every jump's landing shakes the camera 8 ticks, up to 8 mm; the Cortana
+// effect's; a script's) take a new random direction at every call, and their envelopes and the camera impulse (a
+// kick: landing, explosions, melee) follow tick counters. The console draws one frame per tick, so its shake changes
+// direction 30 times a second and its kicks move once a frame. Drawing every pass, the port showed a new random shake
+// in every frame (240 a second at HALO3_FPS=240: a fine jitter instead of a shake) and the kicks moving in 30 Hz steps.
+// With frames between ticks drawn interpolated, each shake has one random target per tick (from the game's own
+// direction table). Scripted and Cortana shakes ease between directions, and damage responses blend complete tick
+// samples to ease onset, replacement and expiry too. At HALO3_FPS=30 every
+// shake and kick is the console's.
+namespace {
+enum
+{
+    k_shake_stream_rotation,
+    k_shake_stream_translation,
+    k_shake_stream_cortana_rotation,
+    k_shake_stream_cortana_translation,
+    k_shake_stream_scripted,            // six values: angles 0-2, position 0-2
+    k_shake_stream_count = k_shake_stream_scripted + 6
+};
+
+bool player_effect_camera_eased()
+{
+    return port_d3d_frame_interpolation() != 0 && player_effects_time_initialized();
+}
+
+// how far this pass is between this tick and the next
+float player_effect_camera_leftover()
+{
+    const float leftover = TLS_GAME_TIME_GLOBALS->leftover_ticks;
+    return leftover < 0.0f ? 0.0f : leftover > 1.0f ? 1.0f : leftover;
+}
+
+// a tick counter (counting down once a tick) as it stands this pass
+float player_effect_camera_ticks(long ticks, float leftover)
+{
+    const float remaining = (float)ticks - leftover;
+    return ticks <= 0 ? 0.0f : remaining > 0.0f ? remaining : 0.0f;
+}
+
+// The shake's target for a tick: a direction of the random direction table (as player_effects_random_direction3d),
+// picked by a hash of the user, the stream and the tick.
+const real_vector3d *player_effect_shake_target(long user_index, long stream, long tick)
+{
+    unsigned long hash = (unsigned long)tick * 0x9e3779b1ul ^ (unsigned long)(user_index * k_shake_stream_count + stream) * 0x85ebca6bul;
+    hash ^= hash >> 16;
+    hash *= 0x7feb352dul;
+    hash ^= hash >> 15;
+    hash *= 0x846ca68bul;
+    hash ^= hash >> 16;
+    return &k_random_direction_table[hash % 1026];
+}
+
+// The shake this pass: this tick's target moved toward the next tick's by the leftover.
+real_vector3d player_effect_shake_vector(long user_index, long stream, float leftover)
+{
+    const long tick = TLS_GAME_TIME_GLOBALS->time;
+    const real_vector3d *from = player_effect_shake_target(user_index, stream, tick);
+    const real_vector3d *to = player_effect_shake_target(user_index, stream, tick + 1);
+    real_vector3d result;
+    result.i = from->i + (to->i - from->i) * leftover;
+    result.j = from->j + (to->j - from->j) * leftover;
+    result.k = from->k + (to->k - from->k) * leftover;
+    return result;
+}
+
+// A value in [-1, 1] eased the same way (the scripted effect's, as player_effect_camera_random).
+float player_effect_shake_scalar(long user_index, long stream, float leftover)
+{
+    return player_effect_shake_vector(user_index, stream, leftover).i;
+}
+
+// get_shake_matrix with the eased shake: the rotation about the eased axis by rotation times its length, the
+// translation along the eased direction. Both lengths are at most 1, and 1 at every tick.
+void get_shake_matrix_eased(long user_index, long stream, float leftover, float translation, float rotation,
+    real_matrix4x3 *matrix)
+{
+    s_player_effect_globals *globals = (s_player_effect_globals *)g_player_effect_globals;
+    if (!(globals->enabled <= 0.0f)) {
+        if (rotation != 0.0f) {
+            real_vector3d axis = player_effect_shake_vector(user_index, stream, leftover);
+            const float length = sqrtf(axis.i * axis.i + axis.j * axis.j + axis.k * axis.k);
+            if (length > 1e-6f) {
+                axis.i /= length;
+                axis.j /= length;
+                axis.k /= length;
+                const float angle = rotation * length;
+                matrix4x3_rotation_from_axis_and_angle(matrix, &axis, (float)sin(angle), (float)cos(angle));
+            }
+        }
+        if (translation != 0.0f) {
+            const real_vector3d direction = player_effect_shake_vector(user_index, stream + 1, leftover);
+            matrix->position.x = direction.i * translation;
+            matrix->position.y = direction.j * translation;
+            matrix->position.z = direction.k * translation;
+        }
+    }
+}
+}
+#endif
+
+#if !defined(_XBOX) || defined(__clang__)
+// Sample the damage response at the simulation tick, including its phase and direction.
+// An inactive response contributes identity, including the tick after it expires.
+static void player_effect_apply_damage_camera_interpolated(long user_index, float leftover, real_matrix4x3 *matrix)
+{
+    const player_effect_datum *datum = player_effect_get(user_index);
+    real_matrix4x3 damage = k_real_math_identity_matrix_storage;
+    if (datum->impulse_ticks > 0 || (datum->flags & 4)) {
+        const float scale = (datum->flags & 4) ? 1.0f :
+            transition_function_evaluate(datum->impulse.transition, datum->impulse_ticks / datum->impulse.duration) *
+                datum->impulse_scale;
+        real_vector3d axis;
+        player_effect_cross_product3d(global_up3d, &datum->direction, &axis);
+        const float angle = datum->impulse.rotation * scale;
+        matrix4x3_rotation_from_axis_and_angle(&damage, &axis, (float)sin(angle), (float)cos(angle));
+        const float push = datum->impulse.pushback * scale;
+        damage.position.x = datum->displacement.i * scale + datum->direction.i * push;
+        damage.position.y = datum->displacement.j * scale + datum->direction.j * push;
+        damage.position.z = datum->displacement.k * scale + datum->direction.k * push;
+    }
+    if (datum->shake_ticks > 0 || (datum->flags & 8)) {
+        const float elapsed = datum->shake.duration - TLS_GAME_TIME_GLOBALS->tick_length * datum->shake_ticks;
+        const float scale = (datum->flags & 8) ? 1.0f :
+            transition_function_evaluate(datum->shake.transition, 1.0f - elapsed / datum->shake.duration) *
+                datum->shake_scale;
+        const float phase = datum->shake.period > 0.0f ? elapsed / datum->shake.period : 0.0f;
+        const float wave = periodic_function_evaluate(datum->shake.wave, phase);
+        const float amount = ((1.0f - datum->shake.wobble) + wave * datum->shake.wobble) * scale;
+        real_matrix4x3 shake = k_real_math_identity_matrix_storage;
+        get_shake_matrix_eased(user_index, k_shake_stream_rotation, 0.0f,
+            MAX(datum->shake.translation * amount, 0.0f), MAX(datum->shake.rotation * amount, 0.0f), &shake);
+        matrix4x3_compute_product(&damage, &shake, &damage);
+    }
+    g_damage_camera_interpolation[user_index].sample(TLS_GAME_TIME_GLOBALS->time, leftover, &damage);
+    if (memcmp(&damage, &k_real_math_identity_matrix_storage, sizeof(damage)) != 0)
+        matrix4x3_compute_product(matrix, &damage, matrix);
+}
+
+// Scripted and Cortana effects continue to evaluate at the time of this pass.
+static void player_effect_apply_camera_effect_matrix_eased(long user_index, real_matrix4x3 *matrix)
+{
+    const float leftover = player_effect_camera_leftover();
+    s_player_effect_globals *globals = (s_player_effect_globals *)g_player_effect_globals;
+    s_scripted_player_effect *script = &globals->scripted_effect;
+    real_matrix4x3 effect;
+    unsigned long scripted_flags = globals->scripted_flags;
+    if (scripted_flags & 1) {
+        g_damage_camera_interpolation[user_index].valid = false;
+        float intensity = script->intensity;
+        effect = k_real_math_identity_matrix_storage;
+        if (script->ticks > 0) {
+            const float ticks = player_effect_camera_ticks(script->ticks, leftover);
+            intensity *= (scripted_flags & 2) ? ticks / script->total_ticks : 1.0f - ticks / script->total_ticks;
+        }
+        intensity = PIN(intensity, 0.0f, 1.0f);
+        ((s_rumble_globals *)g_rumble_globals)->scripted_scale = intensity;
+        matrix4x3_rotation_from_angles(&effect,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 0, leftover) * script->angles[0] * intensity,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 1, leftover) * script->angles[1] * intensity,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 2, leftover) * script->angles[2] * intensity);
+        set_real_point3d(&effect.position,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 3, leftover) * script->position[1] * intensity,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 4, leftover) * script->position[0] * intensity,
+            player_effect_shake_scalar(user_index, k_shake_stream_scripted + 5, leftover) * script->position[2] * intensity);
+    } else {
+        player_effect_apply_damage_camera_interpolated(user_index, leftover, matrix);
+        if (g_chud_cinematic_state->index == -1) return;
+        effect = k_real_math_identity_matrix_storage;
+        float translation = 0.0f, rotation = 0.0f;
+        s_cortana_effect_definition *definition
+            = (s_cortana_effect_definition *)global_tag_instances[datum_index_to_absolute_index(g_chud_cinematic_state->index)].definition;
+        if (definition->postprocessing.count() && definition->postprocessing.address &&
+            ((s_cortana_effect_postprocessing *)definition->postprocessing.address)->hud_shake_amount.count) {
+            real_point2d point; real_point3d offset;
+            chud_compute_follower_value_2d(
+                (s_chud_curve_follower_2d *)((s_cortana_effect_postprocessing *)definition->postprocessing.address)
+                    ->hud_shake_amount.address,
+                g_chud_cinematic_state->frame, &point, &offset, &offset);
+            translation = point.x; rotation = point.y;
+        }
+        get_shake_matrix_eased(user_index, k_shake_stream_cortana_rotation, leftover, translation, rotation, &effect);
+    }
+    matrix4x3_compute_product(matrix, &effect, matrix);
+}
+#endif
+
 // @address 0x12bf98 ?player_effect_apply_camera_effect_matrix@@YAXJPAUreal_matrix4x3@@@Z
 void player_effect_apply_camera_effect_matrix(long user_index, real_matrix4x3 *matrix)
 {
     if (user_index == -1) return;
+#if !defined(_XBOX) || defined(__clang__)
+    if (player_effect_camera_eased()) {
+        player_effect_apply_camera_effect_matrix_eased(user_index, matrix);
+        return;
+    }
+    g_damage_camera_interpolation[user_index].valid = false;
+#endif
     s_player_effect_globals *globals = (s_player_effect_globals *)g_player_effect_globals;
     s_scripted_player_effect *script = &globals->scripted_effect;
     real_matrix4x3 effect;
@@ -745,4 +954,3 @@ void player_effect_update_camera_impulse(long user_index, player_effect_datum *e
 __declspec(thread) s_player_effect_globals *g_player_effect_globals;
 
 t_player_effect_globals_allocator g_player_effect_globals_allocator;
-

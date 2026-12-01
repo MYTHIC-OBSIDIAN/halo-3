@@ -414,6 +414,25 @@ void c_gui_bitmap_widget::assemble_render_data(s_gui_widget_render_data *render_
             bitmap_render_data->sprite.frame_index = m_animated_state.bitmap_frame_index;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    bool is_network_mode_live_logo = false;
+    if (m_animated_state.bitmap_sequence_index == 0 && m_animated_state.bitmap_frame_index == 0 &&
+        bitmap_definition_index != -1 && !scaled && !player_emblem)
+    {
+        for (c_gui_widget *w = this; w != 0; w = robust_pointer_get_repaired_value(&w->m_parent))
+        {
+            if (w->m_name == 0x1038c || w->m_name == 0x10331)
+            {
+                is_network_mode_live_logo = true;
+                break;
+            }
+        }
+    }
+    if (is_network_mode_live_logo)
+        bitmap_render_data->flags |= 0x8000;
+    else
+        bitmap_render_data->flags &= ~0x8000;
+#endif
     {
         real_argb_color tint;
         const real_argb_color *cumulative_tint = get_cumulative_color_tint(&tint);
@@ -479,6 +498,8 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
     }
 }
 
+extern "C" void *port_get_slopbox_live_logo_texture(void);
+
 // @address 0x4e70c0 c_gui_bitmap_widget_render
 extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data *render_data, const rectangle2d *window_bounds)
 {
@@ -489,6 +510,53 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
     float height = c_gui_bitmap_widget_quad_height(&render_data->projected_bounds);
     if (width > c_gui_bitmap_widget_minimum_dimension && height > c_gui_bitmap_widget_minimum_dimension)
     {
+        gui_real_rectangle2d effective_bounds = render_data->projected_bounds;
+#if !defined(_XBOX) || defined(__clang__)
+        // PC custom resolutions (16:9 vs authored 1152x640 = 1.8:1, or 21:9 ultrawide):
+        // The 1152x640 authored UI canvas is centered inside the window, leaving ~13px uncovered
+        // strips at top/bottom on 16:9 (or left/right on 21:9). Snap edge-anchored UI panels and
+        // full-screen backdrops/blurs that already sit flush against the authored canvas boundary
+        // to the true window edge so menus (like the Main Menu panel) never float above the bottom.
+        {
+            const float win_w = (float)(window_bounds->x1 - window_bounds->x0);
+            const float win_h = (float)(window_bounds->y1 - window_bounds->y0);
+            const real_vector2d ui_scale_vec = c_gui_bitmap_widget_authoring_to_target_dimensions_scaling();
+            const float ui_scale = ui_scale_vec.i > 0.0f ? ui_scale_vec.i : 1.0f;
+            const point2d authoring_dims = k_authored_ui_dimensions[interface_get_closest_authored_ui_aspect_ratio()];
+            const float canvas_w = (float)authoring_dims.x * ui_scale;
+            const float canvas_h = (float)authoring_dims.y * ui_scale;
+            const float canvas_y0 = (win_h - canvas_h) * 0.5f;
+            const float canvas_y1 = (win_h + canvas_h) * 0.5f;
+            const float tol = 12.0f * ui_scale;
+            const real_point2d *p = effective_bounds.points;
+            const bool axis_aligned =
+                fabsf(p[0].y - p[2].y) < 2.0f && fabsf(p[1].y - p[3].y) < 2.0f &&
+                fabsf(p[0].x - p[1].x) < 2.0f && fabsf(p[2].x - p[3].x) < 2.0f;
+            if (axis_aligned && height >= 8.0f * ui_scale)
+            {
+                if (canvas_y0 > 0.5f && p[0].y > 0.0f && p[0].y <= canvas_y0 + tol)
+                {
+                    effective_bounds.points[0].y = 0.0f;
+                    effective_bounds.points[2].y = 0.0f;
+                }
+                if (canvas_y1 < win_h - 0.5f && p[1].y < win_h && p[1].y >= canvas_y1 - tol)
+                {
+                    effective_bounds.points[1].y = win_h;
+                    effective_bounds.points[3].y = win_h;
+                }
+                if (win_h >= canvas_h - tol && height >= canvas_h - tol &&
+                    win_w >= canvas_w - tol && width >= canvas_w - tol)
+                {
+                    const float x0 = p[0].x < 0.0f ? p[0].x : 0.0f;
+                    const float x1 = p[2].x > win_w ? p[2].x : win_w;
+                    effective_bounds.points[0].x = x0;
+                    effective_bounds.points[1].x = x0;
+                    effective_bounds.points[2].x = x1;
+                    effective_bounds.points[3].x = x1;
+                }
+            }
+        }
+#endif
         short display_width = (short)c_rasterizer::render_globals.width;
         short display_height = (short)c_rasterizer::render_globals.height;
         rasterizer_main_get_video_mode();
@@ -533,10 +601,10 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             {
                 float inverse_width = 1.0f / (float)(window_bounds->x1 - window_bounds->x0);
                 float inverse_height = 1.0f / (float)(window_bounds->y1 - window_bounds->y0);
-                u0 = (render_data->corners[0].x + 0.5f) * inverse_width;
-                texture_top = (render_data->corners[2].y + 0.5f) * inverse_height;
-                u1 = (render_data->corners[3].x + 0.5f) * inverse_width;
-                texture_bottom = (render_data->corners[3].y + 0.5f) * inverse_height;
+                u0 = (effective_bounds.points[0].x + 0.5f) * inverse_width;
+                texture_top = (effective_bounds.points[2].y + 0.5f) * inverse_height;
+                u1 = (effective_bounds.points[3].x + 0.5f) * inverse_width;
+                texture_bottom = (effective_bounds.points[3].y + 0.5f) * inverse_height;
                 const s_user_interface_shared_globals *globals = user_interface_shared_tag_globals_try_and_get();
                 float blur_x = globals ? globals->blur_x : c_gui_bitmap_widget_default_blur;
                 float blur_y = globals ? globals->blur_y : c_gui_bitmap_widget_default_blur;
@@ -576,6 +644,49 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
                 }
             }
         }
+        else if ((render_data->flags & 0x8000) != 0)
+        {
+            void *logo_tex = port_get_slopbox_live_logo_texture();
+            if (logo_tex)
+            {
+                texture = c_rasterizer_texture_ref(static_cast<D3DBaseTexture *>(logo_tex));
+                u0 = 0.0f;
+                texture_top = 0.0f;
+                u1 = 1.0f;
+                texture_bottom = 1.0f;
+                flipped = false;
+                const float box_w = effective_bounds.points[2].x - effective_bounds.points[0].x;
+                const float box_h = effective_bounds.points[1].y - effective_bounds.points[0].y;
+                const float logo_aspect = 2.0f; // 512x256
+                if (box_w > 0.0f && box_h > 0.0f)
+                {
+                    const float box_aspect = box_w / box_h;
+                    if (box_aspect > logo_aspect)
+                    {
+                        const float fit_w = box_h * logo_aspect;
+                        const float dx = (box_w - fit_w) * 0.5f;
+                        effective_bounds.points[0].x += dx;
+                        effective_bounds.points[1].x += dx;
+                        effective_bounds.points[2].x -= dx;
+                        effective_bounds.points[3].x -= dx;
+                    }
+                    else if (box_aspect < logo_aspect)
+                    {
+                        const float fit_h = box_w / logo_aspect;
+                        const float dy = (box_h - fit_h) * 0.5f;
+                        effective_bounds.points[0].y += dy;
+                        effective_bounds.points[2].y += dy;
+                        effective_bounds.points[1].y -= dy;
+                        effective_bounds.points[3].y -= dy;
+                    }
+                }
+            }
+            else if (render_data->bitmap_definition_index != NONE)
+            {
+                bitmap = get_bitmap_and_hardware_format(render_data->bitmap_definition_index, render_data->sprite.sequence_index, render_data->sprite.frame_index,
+                                                        &texture);
+            }
+        }
         else if (render_data->bitmap_definition_index != NONE)
         {
             bitmap = get_bitmap_and_hardware_format(render_data->bitmap_definition_index, render_data->sprite.sequence_index, render_data->sprite.frame_index,
@@ -603,7 +714,7 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
         if (bitmaps_ready)
         {
             rasterizer_dynamic_screen_geometry_parameters parameters;
-            gui_real_rectangle2d bounds = render_data->projected_bounds;
+            gui_real_rectangle2d bounds = effective_bounds;
             memset(&parameters, 0, sizeof(parameters));
             c_gui_bitmap_widget_offset_bounds(4, &bounds, &window_origin, true);
             rasterizer_vertex_screen vertices[4];

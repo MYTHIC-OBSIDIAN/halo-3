@@ -18,11 +18,11 @@ public:
     float score;
     short physics_reference_count;
     // Unreferenced ticks saturate at 126.
-    union { bool active; signed char unreferenced_ticks; };
+    union { unsigned char active; signed char unreferenced_ticks; };
     signed char sweetener_size;
     signed char activation_state;
     union { signed char contact_type; signed char vehicle_friction_point_index; };
-    union { unsigned char contact_flags; bool use_marker; bool sound_only; };
+    union { unsigned char contact_flags; unsigned char use_marker; unsigned char sound_only; };
     union { bool effect_pending; bool vehicle_impact; };
     long last_reference_time;
     signed char state;

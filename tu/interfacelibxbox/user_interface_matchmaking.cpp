@@ -281,6 +281,46 @@ bool user_interface_matchmaking_set_hopper(short value)
   return result;
 }
 
+struct s_cached_hopper_population_entry
+{
+  long hopper_id;
+  long hopper_population;
+};
+
+static s_cached_hopper_population_entry g_cached_hopper_populations[32];
+static bool g_cached_hopper_populations_valid = false;
+
+static void user_interface_matchmaking_cache_hopper_populations(const s_dynamic_matchmaking_hopper_statistics *hopper_statistics)
+{
+  if (!hopper_statistics)
+    return;
+  for (long index = 0; index < 32; index++) {
+    g_cached_hopper_populations[index].hopper_id = network_blf_payload_long(hopper_statistics->hoppers[index].hopper_id);
+    g_cached_hopper_populations[index].hopper_population = network_blf_payload_long(hopper_statistics->hoppers[index].hopper_population);
+  }
+  g_cached_hopper_populations_valid = true;
+}
+
+extern "C" bool user_interface_matchmaking_get_cached_hopper_population(unsigned short hopper_id, long *out_population)
+{
+  if (!out_population)
+    return false;
+  *out_population = -1;
+  if (!g_cached_hopper_populations_valid || hopper_id == 0xffff)
+    return false;
+  for (long index = 0; index < 32; index++) {
+    if (g_cached_hopper_populations[index].hopper_id == (long)hopper_id) {
+      long pop = g_cached_hopper_populations[index].hopper_population;
+      if (pop >= 0) {
+        *out_population = pop;
+        return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 // @address 0x4955b0 ?user_interface_matchmaking_update_hopper_statistics_for_screen@@YAXPAV?$c_http_blf_simple_downloader@Us_dynamic_matchmaking_hopper_statistics@@@@PAGPAUs_matchmaking_single_hopper_statistics@@@Z
 void user_interface_matchmaking_update_hopper_statistics_for_screen(
     c_http_blf_simple_downloader<s_dynamic_matchmaking_hopper_statistics> *downloader,
@@ -314,6 +354,8 @@ void user_interface_matchmaking_update_hopper_statistics_for_screen(
       downloader->m_data_size = 0;
     }
     const s_dynamic_matchmaking_hopper_statistics *hopper_statistics = downloader->m_data;
+    if (hopper_statistics != 0)
+      user_interface_matchmaking_cache_hopper_populations(hopper_statistics);
     if (hopper_statistics == 0 || hopper == 0xffff || *last_hopper == hopper)
       return;
     statistics->total_population = network_blf_payload_long(hopper_statistics->total_population);

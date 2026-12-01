@@ -35,6 +35,7 @@
 
 struct s_user_interface_shared_globals;
 #include "interface/interface_constants.h"
+#include "rasterizer/rasterizer_video_mode_types.h"
 
 
 const float k_real_one = 1.0f;
@@ -401,6 +402,17 @@ static __forceinline float draw_string_get_glyph_scaling_for_display_settings()
             scale = default_scales[aspect_ratio];
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): the menus' authored -> render scale (1 at 1152x640, the 360's
+    // render size; at a custom resolution the uniform fit of 1152x640 into it: calculate_authoring_to_target_dimensions_
+    // scaling, which scales the widgets' bounds and animations), so text keeps its size in the layout. The HUD's draw
+    // strings lay out in its own virtual space and set 1 (c_chud_draw_string).
+    if (rasterizer_main_get_video_mode()->fIsWideScreen != 0)
+    {
+        calculate_authoring_to_target_dimensions_scaling();
+        scale *= g_interface_authoring_to_target_dimensions_scaling.i;
+    }
+#endif
     return scale;
 }
 

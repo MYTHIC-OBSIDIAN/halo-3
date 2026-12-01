@@ -77,6 +77,14 @@ real_vector2d interface_get_authoring_aspect_conversion_scaling(e_authored_ui_as
 e_authored_ui_aspect_ratio interface_get_closest_authored_ui_aspect_ratio(void)
 {
     e_authored_ui_aspect_ratio result = _authored_ui_aspect_ratio_four_by_three;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): a widescreen display's menus are the ones authored at 1152x640
+    // (k_authored_ui_dimensions[0], this enum's first value) at every render size: the 360 always renders 1152x640 there,
+    // and a custom resolution scales that layout (calculate_authoring_to_target_dimensions_scaling). A 640x480 custom
+    // size is not the 360's 4:3 SD frame, whose layouts (k_authored_ui_dimensions[1]) the test below would pick.
+    if (rasterizer_main_get_video_mode()->fIsWideScreen != 0)
+        return result;
+#endif
     short width;
     short height;
     if (rasterizer_main_get_video_mode()->fIsWideScreen != 0)
@@ -150,6 +158,34 @@ void calculate_aspect_ratio_scaling(void)
 
 void calculate_authoring_to_target_dimensions_scaling(void)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): the menus are laid out in pixels of their authored 1152x640 (the
+    // 360's render size, the same on every HD display), so this scale stays 1 there. At a custom resolution the render
+    // target is another size: the layout is scaled by the same uniform fit the 4:3 path below makes (the smaller of the
+    // two ratios), about the window's centre, so 16:9 sizes fill the frame and 21:9 ones keep the 16:9 menus centred
+    // with the 3D background full width. draw_string scales its glyphs by it too (its display glyph scale).
+    if (rasterizer_main_get_video_mode()->fIsWideScreen != 0)
+    {
+        const short width = (short)c_rasterizer::render_globals.width;
+        const short height = (short)c_rasterizer::render_globals.height;
+        if (width != g_interface_authoring_target_width || height != g_interface_authoring_target_height)
+        {
+            g_interface_authoring_target_width = width;
+            g_interface_authoring_target_height = height;
+            const point2d authoring = k_authored_ui_dimensions[interface_get_closest_authored_ui_aspect_ratio()];
+            float scale = 1.0f;
+            if (width != 0 && height != 0)
+            {
+                const float width_scale = (float)width / (float)authoring.x;
+                const float height_scale = (float)height / (float)authoring.y;
+                scale = width_scale > height_scale ? height_scale : width_scale;
+            }
+            g_interface_authoring_to_target_dimensions_scaling.i = scale;
+            g_interface_authoring_to_target_dimensions_scaling.j = scale;
+        }
+        return;
+    }
+#endif
     if (rasterizer_main_get_video_mode()->fIsWideScreen == 0)
     {
         short tr10;

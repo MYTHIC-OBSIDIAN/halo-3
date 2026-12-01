@@ -72,6 +72,9 @@
 #include "runtime/hd_font.h"
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
+#include "guide_controller_icon.h"
+#include "slopbox_live_logo.h"
+#include "input/port_input.h"
 #include "xam/guide_ingame.h"
 
 extern "C" void port_write_error(const char *text);
@@ -94,6 +97,7 @@ const long k_font_small = 1;   // conduit-16
 
 const wchar_t k_glyph_a = 0xe100; // _ui_character_a_button
 const wchar_t k_glyph_b = 0xe101; // _ui_character_b_button
+const wchar_t k_glyph_y = 0xe103; // _ui_character_y_button
 const wchar_t k_glyph_lb = 0xe104; // _ui_character_left_bumper
 const wchar_t k_glyph_rb = 0xe105; // _ui_character_right_bumper
 
@@ -157,20 +161,26 @@ const unsigned long k_fade_out_milliseconds = 110;
 const unsigned long k_caret_blink_milliseconds = 530;
 
 // Layout, in authored pixels.
-const float k_card_width = 600.0f;           // one pane
+const float k_card_width = 620.0f;           // one pane
 const float k_card_margin = 40.0f;           // several panes: from the frame's sides
-const float k_header_height = 66.0f;
-const float k_footer_height = 44.0f;
-const float k_padding = 22.0f;
+const float k_grid_width = 880.0f;           // 2x2 4-way sign-in grid card
+const float k_grid_height = 468.0f;
+const float k_grid_gap = 16.0f;
+const float k_header_height = 60.0f;
+const float k_footer_height = 42.0f;
+const float k_padding = 28.0f;
 const float k_pane_gap = 10.0f;
 const float k_pane_padding = 12.0f;
-const float k_row_height = 30.0f;
+const float k_row_height = 32.0f;
 const float k_line_small = 21.0f;            // conduit-16's line
 const float k_line_body = 24.0f;             // conduit-18's line
 const float k_tabs_height = 30.0f;           // LB / RB's blades, under the header
 const float k_slide = 10.0f;                 // the card rises this far as it fades in
 const long k_single_rows = 9;                // rows a one-pane card shows at most
 const long k_hint_lines = 3;
+const unsigned long k_bracket = 0xb0a8c4e4;  // Halo 2-inspired corner brackets
+const unsigned long k_keycap_bg = 0x801c2c44;
+const unsigned long k_keycap_border = 0x998aa8cf;
 
 // ---- the frame being drawn ----
 
@@ -1213,7 +1223,7 @@ static void draw_list(s_frame *frame, const guide_view_pane *pane, long index, f
     if (*first < 0)
         *first = 0;
     const bool focused = pane->focused != 0;
-    const float text_left = x0 + 16.0f, detail_right = x1 - 10.0f;
+    const float text_left = x0 + 20.0f, detail_right = x1 - 12.0f;
     for (long row = 0; row < rows && *first + row < pane->item_count; row++) {
         const long item_index = *first + row;
         const guide_view_item *item = &pane->items[item_index];
@@ -1221,15 +1231,15 @@ static void draw_list(s_frame *frame, const guide_view_pane *pane, long index, f
         const bool selected = item_index == pane->selected;
         if (selected && focused) {
             focus_bar(frame, x0, top, x1, row_bottom, focus_pulse(frame->now - focus->since), 1.0f);
+            side_arrow(frame, x0 + 9.0f, top + (row_height - 2.0f) * 0.5f, 4.5f, false, k_white);
         } else if (selected) { // another pane's selection: quieter, still
             fill_horizontal(frame, x0, top, x1, row_bottom, k_bar_unfocused, k_bar_unfocused & 0x00ffffff);
         } else if (focused && item_index == focus->leaving) { // losing the focus: the peak, fading out
             const float fade = (float)(frame->now - focus->leaving_since) / (float)k_unfocus_milliseconds;
             focus_bar(frame, x0, top, x1, row_bottom, 1.0f, fade >= 1.0f ? 0.0f : 1.0f - fade);
         }
-        if (item->checked) // signed in, earned: the amber mark
-            fill(frame, x0 + 6.0f, top + row_height * 0.5f - 3.0f, x0 + 11.0f, top + row_height * 0.5f + 2.0f,
-                 selected ? 0xffffffff : k_amber);
+        if (item->checked && !(selected && focused)) // signed in, earned: clean amber mark
+            fill(frame, x0 + 7.0f, top + row_height * 0.5f - 3.5f, x0 + 11.0f, top + row_height * 0.5f + 2.5f, k_amber);
         const unsigned long color = !item->enabled ? k_disabled : selected ? k_white : k_ice;
         const float line_top = top + (row_height - 2.0f - k_line_body) * 0.5f;
         if (item->setting != GUIDE_SETTING_NONE) {
@@ -1331,8 +1341,81 @@ static float draw_field(const s_frame *frame, const guide_view_pane *pane, float
     return height;
 }
 
-// The contents of a pane (below its header): its page's title (when the card's is another page's), text, field, list,
-// hint. `narrow`: one of several panes side by side.
+static const char *osk_tile_label(char key, char literal[2])
+{
+    switch (key) {
+    case '^': return "Aa";
+    case ' ': return "SP";
+    case '\t': return "^V";
+    case '\b': return "DEL";
+    case '\r': return "OK";
+    default:
+        literal[0] = key;
+        literal[1] = 0;
+        return literal;
+    }
+}
+
+static float osk_grid_height(long pane_index)
+{
+    char grid[64];
+    int selected = 0, columns = 0;
+    if (!guide_ingame_osk((int)pane_index, grid, &selected, &columns) || columns <= 0)
+        return 0.0f;
+    long count = 0;
+    while (grid[count] != 0)
+        count++;
+    const long rows = (count + columns - 1) / columns;
+    return rows > 0 ? rows * 32.0f - 4.0f : 0.0f;
+}
+
+// Visual 10x4 OSK tile grid with pulsing amber letter highlight (no brackets).
+static float draw_osk_grid(s_frame *frame, long pane_index, float x0, float x1, float y, bool focused)
+{
+    char grid[64];
+    int selected = -1, columns = 0;
+    if (!guide_ingame_osk((int)pane_index, grid, &selected, &columns) || columns <= 0)
+        return 0.0f;
+    long count = 0;
+    while (grid[count] != 0)
+        count++;
+    if (count <= 0)
+        return 0.0f;
+    const long rows = (count + columns - 1) / columns;
+    const float gap = 4.0f;
+    const float cell_w = (x1 - x0 - (float)(columns - 1) * gap) / (float)columns;
+    const float cell_h = 28.0f;
+    const float pulse = focus_pulse(frame->now);
+    for (long i = 0; i < count; i++) {
+        const long r = i / columns, c = i % columns;
+        const float cx0 = x0 + (float)c * (cell_w + gap);
+        const float cy0 = y + (float)r * (cell_h + gap);
+        const float cx1 = cx0 + cell_w;
+        const float cy1 = cy0 + cell_h;
+        const bool is_sel = focused && i == selected;
+        if (is_sel) {
+            focus_bar(frame, cx0, cy0, cx1, cy1, pulse, 1.0f);
+            outline(frame, cx0, cy0, cx1, cy1, 0xe6f0b65a);
+        } else {
+            fill(frame, cx0, cy0, cx1, cy1, 0x66122034);
+            outline(frame, cx0, cy0, cx1, cy1, k_pane_border);
+        }
+        char literal[2];
+        const char *label = osk_tile_label(grid[i], literal);
+        const bool special = grid[i] == '^' || grid[i] == ' ' || grid[i] == '\t' || grid[i] == '\b' || grid[i] == '\r';
+        wchar_t wide[8];
+        to_wide(label, wide, 8, false);
+        const long font = special ? k_font_small : k_font_body;
+        const float line_h = special ? k_line_small : k_line_body;
+        const float ty = cy0 + (cell_h - line_h) * 0.5f - 1.0f;
+        const unsigned long color = is_sel ? k_white : special ? k_ice : k_hilite;
+        text(frame, wide, font, cx0, ty, cx1, ty + line_h + 4.0f, color, _text_justification_center, false);
+    }
+    return (float)rows * (cell_h + gap) - gap;
+}
+
+// The contents of a pane (below its header): its page's title (when the card's is another page's), text, field, OSK,
+// list, hint. `narrow`: one of several panes side by side.
 static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long index, float x0, float y, float x1,
     float bottom, bool show_title, bool narrow, long *first, s_list_focus *focus)
 {
@@ -1344,6 +1427,9 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
         y += text_block(frame, pane->body, k_font_body, x0, y, x1, k_line_body, narrow ? 4 : 5, k_ice) + 10.0f;
     if (pane->has_field)
         y += draw_field(frame, pane, x0, x1, y) + 12.0f;
+    const float osk_h = draw_osk_grid(frame, index, x0, x1, y, pane->focused != 0);
+    if (osk_h > 0.0f)
+        y += osk_h + 10.0f;
     // the hint, from the bottom up
     float hint_height = 0.0f;
     if (pane->hint[0] != 0) {
@@ -1363,66 +1449,107 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
                   focus);
 }
 
-// A legend's button glyph and its label ("(A) SELECT"), as Halo 3's footers write theirs; returns its width.
-static float legend(const s_frame *frame, wchar_t glyph, const char *label, float x, float y, unsigned long color)
+// Subtle Halo 2-inspired tech corner brackets around the Guide card.
+static void draw_card_brackets(const s_frame *frame, float x0, float y0, float x1, float y1)
 {
-    wchar_t wide[GUIDE_LABEL + 2];
-    wide[0] = glyph;
-    wide[1] = ' ';
-    to_wide(label, wide + 2, GUIDE_LABEL, true);
-    const float width = text_width(frame, wide, k_font_body);
-    text(frame, wide, k_font_body, x, y, x + width + 8.0f, y + k_line_body + 4.0f, color, _text_justification_left,
-         false);
-    return width;
+    const float lh = 26.0f, lv = 20.0f, t = 2.0f;
+    // top-left
+    fill(frame, x0, y0, x0 + lh, y0 + t, k_bracket);
+    fill(frame, x0, y0, x0 + t, y0 + lv, k_bracket);
+    // top-right
+    fill(frame, x1 - lh, y0, x1, y0 + t, k_bracket);
+    fill(frame, x1 - t, y0, x1, y0 + lv, k_bracket);
+    // bottom-left
+    fill(frame, x0, y1 - t, x0 + lh, y1, k_bracket);
+    fill(frame, x0, y1 - lv, x0 + t, y1, k_bracket);
+    // bottom-right
+    fill(frame, x1 - lh, y1 - t, x1, y1, k_bracket);
+    fill(frame, x1 - t, y1 - lv, x1, y1, k_bracket);
 }
 
-// The card's footer: "(A) SELECT  (B) BACK", each a button for the mouse too; the keyboard's keys at the right.
-static void draw_footer(const s_frame *frame, float x0, float y0, float x1, float y1, bool closes, bool panes)
+// A crisp keyboard keycap badge ("ENTER", "ESC", "Q", "E"); returns its width.
+static float draw_keycap(const s_frame *frame, const char *key, float x, float y_center, unsigned long text_color)
+{
+    wchar_t wide[32];
+    to_wide(key, wide, 32, true);
+    const float w = text_width(frame, wide, k_font_small);
+    const float pad_x = 7.0f;
+    const float box_w = w + pad_x * 2.0f;
+    const float box_h = 22.0f;
+    const float y0 = y_center - box_h * 0.5f;
+    fill(frame, x, y0, x + box_w, y0 + box_h, k_keycap_bg);
+    outline(frame, x, y0, x + box_w, y0 + box_h, k_keycap_border);
+    text(frame, wide, k_font_small, x, y0 + (box_h - k_line_small) * 0.5f - 1.0f, x + box_w, y0 + box_h + 2.0f,
+         text_color, _text_justification_center, false);
+    return box_w;
+}
+
+// A legend's button glyph (gamepad) or keycap (KBM) and its label; returns total width.
+static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const char *key, const char *label, float x,
+    float y_center, unsigned long color)
+{
+    const float line_top = y_center - k_line_body * 0.5f - 1.0f;
+    if (!kbm) {
+        wchar_t wide[GUIDE_LABEL + 2];
+        wide[0] = glyph;
+        wide[1] = ' ';
+        to_wide(label, wide + 2, GUIDE_LABEL, true);
+        const float width = text_width(frame, wide, k_font_body);
+        text(frame, wide, k_font_body, x, line_top, x + width + 8.0f, line_top + k_line_body + 4.0f, color,
+             _text_justification_left, false);
+        return width;
+    }
+    const float cap_w = draw_keycap(frame, key, x, y_center, color);
+    wchar_t wide[GUIDE_LABEL];
+    to_wide(label, wide, GUIDE_LABEL, true);
+    const float label_w = text_width(frame, wide, k_font_body);
+    const float gap = 8.0f;
+    text(frame, wide, k_font_body, x + cap_w + gap, line_top, x + cap_w + gap + label_w + 8.0f,
+         line_top + k_line_body + 4.0f, color, _text_justification_left, false);
+    return cap_w + gap + label_w;
+}
+
+// The card's footer: minimal, non-redundant prompts matching the active input device (Gamepad or Keyboard & Mouse).
+static void draw_footer(const s_frame *frame, float x0, float y0, float x1, float y1, bool closes, bool has_select)
 {
     fill(frame, x0, y0, x1, y1, k_footer);
     rule(frame, x0, x1, y0, k_rule);
-    const float line_top = y0 + (y1 - y0 - k_line_body) * 0.5f - 1.0f;
+    const bool kbm = port_input_last_source_is_kbm() != 0;
+    const float y_center = (y0 + y1) * 0.5f;
     float x = x0 + k_padding;
-    const wchar_t glyphs[2] = { k_glyph_a, k_glyph_b };
-    const char *const labels[2] = { "Select", closes ? "Close" : "Back" };
-    const long targets[2] = { GUIDE_TARGET_ACCEPT, GUIDE_TARGET_BACK };
-    for (long i = 0; i < 2; i++) {
-        const float width = legend(frame, glyphs[i], labels[i], x, line_top, k_white);
-        add_hit(frame, x - 6.0f, y0 + 4.0f, x + width + 6.0f, y1 - 4.0f, targets[i], -1, -1);
-        x += width + 26.0f;
+    if (has_select) {
+        const float w = draw_prompt(frame, kbm, k_glyph_a, "ENTER", "Select", x, y_center, k_white);
+        add_hit(frame, x - 6.0f, y0 + 4.0f, x + w + 6.0f, y1 - 4.0f, GUIDE_TARGET_ACCEPT, -1, -1);
+        x += w + 28.0f;
     }
-    // the keyboard's keys, quieter, at the right
-    const wchar_t keys_panes[] = L"TAB  NEXT CONTROLLER     HOME  CLOSE";
-    const wchar_t keys[] = L"HOME  CLOSE";
-    const wchar_t *right = panes ? keys_panes : keys;
-    const float width = text_width(frame, right, k_font_small);
-    const float right_x = x1 - k_padding;
-    text(frame, right, k_font_small, right_x - width - 4.0f, line_top + 2.0f, right_x, line_top + k_line_small + 6.0f,
-         k_dim, _text_justification_right, false);
-    if (panes) {
-        const float home_width = text_width(frame, keys, k_font_small);
-        add_hit(frame, right_x - width - 4.0f, y0 + 4.0f, right_x - home_width - 16.0f, y1 - 4.0f,
-                GUIDE_TARGET_NEXT_PANE, -1, -1);
-    }
-    add_hit(frame, right_x - text_width(frame, keys, k_font_small) - 6.0f, y0 + 4.0f, right_x + 4.0f, y1 - 4.0f,
-            GUIDE_TARGET_CLOSE, -1, -1);
+    const float bw = draw_prompt(frame, kbm, k_glyph_b, "ESC", closes ? "Close" : "Back", x, y_center, k_white);
+    add_hit(frame, x - 6.0f, y0 + 4.0f, x + bw + 6.0f, y1 - 4.0f, GUIDE_TARGET_BACK, -1, -1);
 }
 
-// LB / RB's blades, under the header of a page the menu leads to: each in its cell, the one shown lit and underlined
-// in amber, LB and RB at the ends (each a button for the mouse: the blade before, after).
+// LB / RB (or Q / E on keyboard) blades, under the header of a page the menu leads to.
 static void draw_tabs(const s_frame *frame, const guide_view_pane *pane, float x0, float y0, float x1)
 {
     const float y1 = y0 + k_tabs_height;
     fill_vertical(frame, x0, y0, x1, y1, 0x40000000, 0x18000000);
     rule(frame, x0, x1, y1 - 1.0f, k_rule);
-    const wchar_t lb[] = { k_glyph_lb, 0 }, rb[] = { k_glyph_rb, 0 };
+    const bool kbm = port_input_last_source_is_kbm() != 0;
     const float left = x0 + k_padding, right = x1 - k_padding;
-    const float lb_width = text_width(frame, lb, k_font_body), rb_width = text_width(frame, rb, k_font_body);
-    const float glyph_top = y0 + (k_tabs_height - k_line_body) * 0.5f - 1.0f;
-    text(frame, lb, k_font_body, left, glyph_top, left + lb_width + 8.0f, glyph_top + k_line_body + 4.0f, k_white,
-         _text_justification_left, false);
-    text(frame, rb, k_font_body, right - rb_width - 4.0f, glyph_top, right + 4.0f, glyph_top + k_line_body + 4.0f,
-         k_white, _text_justification_right, false);
+    const float y_center = (y0 + y1) * 0.5f;
+    float lb_width = 0.0f, rb_width = 0.0f;
+    if (!kbm) {
+        const wchar_t lb[] = { k_glyph_lb, 0 }, rb[] = { k_glyph_rb, 0 };
+        lb_width = text_width(frame, lb, k_font_body);
+        rb_width = text_width(frame, rb, k_font_body);
+        const float glyph_top = y0 + (k_tabs_height - k_line_body) * 0.5f - 1.0f;
+        text(frame, lb, k_font_body, left, glyph_top, left + lb_width + 8.0f, glyph_top + k_line_body + 4.0f, k_white,
+             _text_justification_left, false);
+        text(frame, rb, k_font_body, right - rb_width - 4.0f, glyph_top, right + 4.0f, glyph_top + k_line_body + 4.0f,
+             k_white, _text_justification_right, false);
+    } else {
+        lb_width = draw_keycap(frame, "Q", left, y_center, k_hilite);
+        const float e_w = text_width(frame, L"E", k_font_small) + 14.0f;
+        rb_width = draw_keycap(frame, "E", right - e_w, y_center, k_hilite);
+    }
     add_hit(frame, left - 8.0f, y0, left + lb_width + 8.0f, y1, GUIDE_TARGET_PREVIOUS_TAB, -1, -1);
     add_hit(frame, right - rb_width - 8.0f, y0, right + 8.0f, y1, GUIDE_TARGET_NEXT_TAB, -1, -1);
     const float inner0 = left + lb_width + 12.0f, inner1 = right - rb_width - 12.0f;
@@ -1456,34 +1583,296 @@ static void draw_tabs(const s_frame *frame, const guide_view_pane *pane, float x
     }
 }
 
-// The card's header: the title at the left; one pane: its controller and player at the right.
-static void draw_header(const s_frame *frame, const guide_view *view, float x0, float y0, float x1, const char *title)
+// The card's header: clean title on the left, concise player/status tag on the right.
+static void draw_header(const s_frame *frame, const guide_view *view, float x0, float y0, float x1, const char *title,
+    bool signin_grid)
 {
     const float y1 = y0 + k_header_height;
     fill_vertical(frame, x0, y0, x1, y1, k_header_top, k_header_bottom);
     rule(frame, x0, x1, y1 - 1.0f, k_rule);
     float right = x1 - k_padding;
-    if (view->pane_count == 1) {
+    if (signin_grid) {
+        long signed_in = 0;
+        for (long i = 0; i < view->pane_count; i++)
+            if (view->panes[i].item_count > 0 && view->panes[i].items[0].checked)
+                signed_in++;
+        char summary[32] = "0 OF 4 SIGNED IN";
+        summary[0] = (char)('0' + signed_in);
+        const float sw = 200.0f;
+        text_line(frame, summary, k_font_small, right - sw, y0 + (k_header_height - k_line_small) * 0.5f - 1.0f,
+                  right, k_line_small + 4.0f, k_ice, _text_justification_right, true);
+        right -= sw + 12.0f;
+    } else if (view->pane_count == 1) {
         const guide_view_pane *pane = &view->panes[0];
-        const float width = (x1 - x0) * 0.38f;
-        text_line(frame, pane->heading, k_font_small, right - width, y0 + 10.0f, right, k_line_small + 4.0f, k_ice,
-                  _text_justification_right, true);
-        text_line(frame, pane->status, k_font_body, right - width, y0 + 31.0f, right, k_line_body + 4.0f, k_hilite,
-                  _text_justification_right, false);
-        right -= width + 12.0f;
+        const bool show_slot = strcmp(pane->title, "Choose Profile") == 0;
+        const char *tag = show_slot ? pane->heading : pane->status;
+        if (tag[0] != 0) {
+            wchar_t tag_wide[GUIDE_LABEL * 2];
+            to_wide(tag, tag_wide, GUIDE_LABEL * 2, show_slot);
+            float tag_w = text_width(frame, tag_wide, k_font_body) + 4.0f;
+            const float max_w = (x1 - x0) * 0.42f;
+            if (tag_w > max_w)
+                tag_w = max_w;
+            text_line(frame, tag, k_font_body, right - tag_w, y0 + (k_header_height - k_line_body) * 0.5f - 1.0f, right,
+                      k_line_body + 4.0f, show_slot ? k_ice : k_hilite, _text_justification_right, show_slot);
+            right -= tag_w + 16.0f;
+        }
     }
     // conduit-32, or conduit-23 for a title too long for it (cut with "..." only if even that does not fit)
     wchar_t wide[GUIDE_LABEL * 2];
     to_wide(title, wide, GUIDE_LABEL * 2, true);
     const bool large = text_width(frame, wide, k_font_title) <= right - (x0 + k_padding);
-    text_line(frame, title, large ? k_font_title : k_font_heading, x0 + k_padding, y0 + (large ? 12.0f : 18.0f), right,
+    text_line(frame, title, large ? k_font_title : k_font_heading, x0 + k_padding, y0 + (large ? 9.0f : 15.0f), right,
               large ? 44.0f : 32.0f, k_hilite, _text_justification_left, true);
 }
 
-// The rows a one-pane card needs: its text, field, list and hint, for its height.
-static float single_content_height(const s_frame *frame, const guide_view_pane *pane, float inner_width)
+// Ordered 4x4 Bayer dithering during sRGB -> linear 8-bit quantization (matches ui_fill_color's 1/0.585 curve
+// without crushing dark gradients into visible 8-bit horizontal bands).
+static unsigned long ui_fill_color_dithered(unsigned long color, unsigned int x, unsigned int y)
 {
-    float height = 8.0f;
+    static const unsigned char k_bayer4[4][4] = {
+        { 0, 8, 2, 10 },
+        { 12, 4, 14, 6 },
+        { 3, 11, 1, 9 },
+        { 15, 7, 13, 5 },
+    };
+    static double linear_table[256];
+    static bool built = false;
+    if (!built) {
+        for (long i = 0; i < 256; i++)
+            linear_table[i] = 255.0 * pow((double)i / 255.0, 1.0 / 0.585);
+        built = true;
+    }
+    const double dither = ((double)k_bayer4[y & 3u][x & 3u] + 0.5) / 16.0;
+    auto quant = [dither](unsigned long c) -> unsigned long {
+        if (c == 0)
+            return 0;
+        const long v = (long)floor(linear_table[c] + dither);
+        return (unsigned long)(v < 0 ? 0 : v > 255 ? 255 : v);
+    };
+    return (color & 0xff000000u) | (quant((color >> 16) & 0xffu) << 16) | (quant((color >> 8) & 0xffu) << 8) |
+           quant(color & 0xffu);
+}
+// Decodes and uploads the embedded clean-room Xbox 360 "?" controller PNG once per D3D device.
+static IDirect3DTexture9 *disconnected_controller_texture(IDirect3DDevice9 *device)
+{
+    static IDirect3DDevice9 *cached_device = NULL;
+    static IDirect3DTexture9 *cached_texture = NULL;
+    static bool cached_uploaded = false;
+    if (device != cached_device) {
+        cached_uploaded = false;
+        cached_device = device;
+    }
+    if (cached_uploaded)
+        return cached_texture;
+
+    s_port_image_info info = {};
+    uint32_t *source = NULL;
+    if (!port_image_decode(k_guide_controller_disconnected_png, sizeof(k_guide_controller_disconnected_png), &info,
+                           &source))
+        return NULL;
+    if (info.width > 0 && info.height > 0) {
+        if (!cached_texture)
+            cached_texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
+                info.width, info.height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
+        if (cached_texture) {
+            D3DLOCKED_RECT lock = {};
+            cached_texture->LockRect(0, &lock, NULL, 0);
+            if (lock.pBits != NULL && lock.Pitch >= (int)(info.width * sizeof(uint32_t))) {
+                uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
+                const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
+                for (unsigned int y = 0; y < info.height; y++) {
+                    const uint32_t *row = source + y * info.width;
+                    for (unsigned int x = 0; x < info.width; x++)
+                        dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] =
+                            ui_fill_color_dithered(row[x], x, y);
+                }
+                cached_uploaded = true;
+            }
+            cached_texture->UnlockRect(0);
+        }
+    }
+    free(source);
+    return cached_uploaded ? cached_texture : NULL;
+}
+
+extern "C" void *port_get_slopbox_live_logo_texture(void)
+{
+    IDirect3DDevice9 *device = c_rasterizer::get_device();
+    if (!device)
+        return NULL;
+    static IDirect3DDevice9 *cached_device = NULL;
+    static IDirect3DTexture9 *cached_texture = NULL;
+    static bool cached_uploaded = false;
+    if (device != cached_device) {
+        cached_uploaded = false;
+        cached_device = device;
+    }
+    if (cached_uploaded)
+        return cached_texture;
+
+    s_port_image_info info = {};
+    uint32_t *source = NULL;
+    if (!port_image_decode(k_slopbox_live_logo_png, sizeof(k_slopbox_live_logo_png), &info, &source))
+        return NULL;
+    if (info.width > 0 && info.height > 0) {
+        if (!cached_texture)
+            cached_texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
+                info.width, info.height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
+        if (cached_texture) {
+            D3DLOCKED_RECT lock = {};
+            cached_texture->LockRect(0, &lock, NULL, 0);
+            if (lock.pBits != NULL && lock.Pitch >= (int)(info.width * sizeof(uint32_t))) {
+                uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
+                const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
+                for (unsigned int y = 0; y < info.height; y++) {
+                    const uint32_t *row = source + y * info.width;
+                    for (unsigned int x = 0; x < info.width; x++)
+                        dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] = ui_fill_color_dithered(row[x], x, y);
+                }
+                cached_uploaded = true;
+            }
+            cached_texture->UnlockRect(0);
+        }
+    }
+    free(source);
+    return cached_uploaded ? cached_texture : NULL;
+}
+
+static bool draw_disconnected_controller_icon(const s_frame *frame, float cx, float cy, float authored_w,
+    float authored_h, unsigned long color)
+{
+    if (!frame->white.valid())
+        return false;
+    IDirect3DTexture9 *texture = disconnected_controller_texture(c_rasterizer::get_device());
+    if (!texture)
+        return false;
+
+    const float w = (float)floor(authored_w * frame->scale + 0.5f);
+    const float h = (float)floor(authored_h * frame->scale + 0.5f);
+    if (w <= 0.0f || h <= 0.0f)
+        return false;
+    const float left = (float)floor(fx(frame, cx) - w * 0.5f + 0.5f), right = left + w;
+    const float top = (float)floor(fy(frame, cy) - h * 0.5f + 0.5f), bottom = top + h;
+    const float xs[] = { left, right, right, left };
+    const float ys[] = { top, top, bottom, bottom };
+    const float us[] = { 0.0f, 1.0f, 1.0f, 0.0f }, vs[] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    const unsigned long colors[] = { color, color, color, color };
+    screen_quad(frame, c_rasterizer_texture_ref(texture), xs, ys, us, vs, colors);
+    c_rasterizer::set_sampler_texture(0, frame->white);
+    return true;
+}
+
+// Clean Xbox 360 / Halo 2-inspired 2x2 4-way Sign-In grid (P1 TL, P2 TR, P3 BL, P4 BR).
+static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, float y0, float x1, float y1)
+{
+    const bool kbm = port_input_last_source_is_kbm() != 0;
+    const float grid_x0 = x0 + k_padding, grid_x1 = x1 - k_padding;
+    const float grid_y0 = y0 + 14.0f, grid_y1 = y1 - 14.0f;
+    const float cell_w = (grid_x1 - grid_x0 - k_grid_gap) * 0.5f;
+    const float cell_h = (grid_y1 - grid_y0 - k_grid_gap) * 0.5f;
+
+    for (long q = 0; q < GUIDE_PANES && q < view->pane_count; q++) {
+        const guide_view_pane *vp = &view->panes[q];
+        const long col = q & 1;
+        const long row = (q >> 1) & 1;
+        const float px0 = grid_x0 + col * (cell_w + k_grid_gap);
+        const float py0 = grid_y0 + row * (cell_h + k_grid_gap);
+        const float px1 = px0 + cell_w;
+        const float py1 = py0 + cell_h;
+        const bool focused = vp->focused != 0;
+        const bool signed_in = vp->item_count > 0 && vp->items[0].checked != 0;
+        const bool connected = vp->item_count > 0 && vp->items[0].name != 0;
+
+        // Quadrant surface (disconnected empty slots are visibly quieter, like Halo 2)
+        const unsigned long top_fill = focused ? k_pane_focused : (connected || signed_in) ? k_pane : 0x1f08101c;
+        const unsigned long bot_fill = focused ? 0x66122036 : (connected || signed_in) ? 0x2608101c : 0x18060c14;
+        fill_vertical(frame, px0, py0, px1, py1, top_fill, bot_fill);
+        const unsigned long border = focused ? k_amber : (connected || signed_in) ? k_pane_border : 0x2a698cbc;
+        outline(frame, px0, py0, px1, py1, border);
+        if (focused) {
+            const float pulse = focus_pulse(frame->now);
+            const unsigned long accent = mix(0xffb56d3c, k_amber, pulse);
+            fill(frame, px0, py0, px0 + 4.0f, py1, accent);
+        }
+
+        if (!signed_in && !connected) {
+            // Halo 2-inspired disconnected slot: centered Xbox 360 "?" controller silhouette + prompt.
+            text_line(frame, vp->heading, k_font_small, px0 + 16.0f, py0 + 10.0f, px1 - 16.0f, k_line_small + 2.0f,
+                      focused ? k_hilite : 0x66afbceb, _text_justification_left, false);
+            const float cx = (px0 + px1) * 0.5f;
+            const unsigned long icon_tint = focused ? 0xffffffffu : 0xccffffffu;
+            draw_disconnected_controller_icon(frame, cx, py0 + 60.0f, 103.0f, 74.0f, icon_tint);
+            text_line(frame, "CONNECT CONTROLLER", k_font_body, px0 + 16.0f, py0 + 102.0f, px1 - 16.0f,
+                      k_line_body + 2.0f, focused ? k_white : k_ice, _text_justification_center, false);
+            if (focused) {
+                const float action_y = py1 - 22.0f;
+                const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text : "Sign In";
+                draw_prompt(frame, kbm, k_glyph_a, "ENTER", action, px0 + 16.0f, action_y, k_white);
+                if (vp->hint[0] != 0)
+                    text_line(frame, vp->hint, k_font_small, px0 + 16.0f, action_y - k_line_small - 14.0f,
+                              px1 - 16.0f, k_line_small + 4.0f, k_amber, _text_justification_left, false);
+            }
+            add_hit(frame, px0, py0, px1, py1, GUIDE_TARGET_ITEM, q, 0);
+            continue;
+        }
+
+        // Profile name / controller status + subtitle
+        const float tx0 = px0 + 22.0f;
+        const float ty0 = py0 + 22.0f;
+        const float tx1 = px1 - 18.0f;
+        const unsigned long name_color = focused ? k_white
+                                                 : signed_in ? k_hilite
+                                                             : connected ? k_hilite : k_dim;
+        text_line(frame, vp->status, k_font_heading, tx0, ty0, tx1, 30.0f, name_color,
+                  _text_justification_left, false);
+
+        // Subtitle: "Player N  -  SlopBox Live / Local Profile / Ready to Sign In / Controller Disconnected"
+        char sub[GUIDE_LABEL * 2];
+        sub[0] = 0;
+        long sn = 0;
+        const char *p = vp->heading;
+        while (*p && sn < (long)sizeof(sub) - 1)
+            sub[sn++] = *p++;
+        if (vp->body[0] != 0 && strcmp(vp->body, vp->status) != 0) {
+            const char *sep = "  -  ";
+            while (*sep && sn < (long)sizeof(sub) - 1)
+                sub[sn++] = *sep++;
+            const char *b = vp->body;
+            while (*b && sn < (long)sizeof(sub) - 1)
+                sub[sn++] = *b++;
+        }
+        sub[sn] = 0;
+        const unsigned long sub_color = (signed_in && !connected) ? k_amber
+                                                                  : (signed_in || connected) ? (focused ? k_hilite : k_ice)
+                                                                                             : 0x66afbceb;
+        text_line(frame, sub, k_font_small, tx0, ty0 + 32.0f, tx1, k_line_small + 4.0f, sub_color,
+                  _text_justification_left, false);
+
+        // Notice (if any) sits above the bottom action prompt across the full card width so it never overlaps MANAGE
+        const float action_y = py1 - 26.0f;
+        if (focused && vp->hint[0] != 0)
+            text_line(frame, vp->hint, k_font_small, tx0, action_y - k_line_small - 14.0f, tx1,
+                      k_line_small + 4.0f, k_amber, _text_justification_left, false);
+
+        // Action prompt at bottom of the focused card only (avoids repeating button prompts across all 4 cards)
+        if (focused) {
+            const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text
+                                                                                   : (signed_in ? "Manage" : "Sign In");
+            const float aw = draw_prompt(frame, kbm, k_glyph_a, "ENTER", action, tx0, action_y, k_white);
+            if (signed_in)
+                draw_prompt(frame, kbm, k_glyph_y, "Y", "Sign Out", tx0 + aw + 20.0f, action_y, k_hilite);
+        }
+
+        // Whole quadrant is hoverable and clickable
+        add_hit(frame, px0, py0, px1, py1, GUIDE_TARGET_ITEM, q, 0);
+    }
+}
+
+// The rows a one-pane card needs: its text, field, OSK, list and hint, for its height.
+static float single_content_height(const s_frame *frame, const guide_view_pane *pane, float inner_width, bool tabs)
+{
+    float height = 10.0f;
     if (pane->body[0] != 0) {
         static wchar_t wide[GUIDE_TEXT];
         to_wide(pane->body, wide, GUIDE_TEXT, false);
@@ -1494,9 +1883,15 @@ static float single_content_height(const s_frame *frame, const guide_view_pane *
     }
     if (pane->has_field)
         height += field_height(pane) + 12.0f;
+    const float osk_h = osk_grid_height(0);
+    if (osk_h > 0.0f)
+        height += osk_h + 10.0f;
     const long rows = pane->item_count < k_single_rows ? pane->item_count : k_single_rows;
     height += rows * k_row_height + 12.0f;
-    height += k_hint_lines * k_line_small + 12.0f; // room for the hint, so the card does not jump as it changes
+    const bool reserve_hint = tabs || (pane->item_count > 0 && pane->items[0].setting != GUIDE_SETTING_NONE) ||
+                              pane->hint[0] != 0;
+    if (reserve_hint)
+        height += (tabs ? k_hint_lines : 2) * k_line_small + 14.0f;
     return height;
 }
 
@@ -1517,12 +1912,18 @@ static s_guide_render_state g_guide_render;
 static void draw_guide(s_frame *frame, const guide_view *view, bool interactive, float card[2])
 {
     const bool multi = view->pane_count > 1;
+    const bool signin_grid = view->pane_count == GUIDE_PANES && strcmp(view->panes[0].title, "Sign In") == 0;
     for (long i = 0; i < view->pane_count; i++)
         focus_follow(&g_guide_render.focus[i], &view->panes[i], view->session, view->page_serial, frame->now);
     const bool tabs = !multi && view->panes[0].tab_count > 1;
     // the card
     float x0, x1, y0, y1;
-    if (multi) {
+    if (signin_grid) {
+        x0 = (k_authored_width - k_grid_width) * 0.5f;
+        x1 = x0 + k_grid_width;
+        y0 = (k_authored_height - k_grid_height) * 0.5f;
+        y1 = y0 + k_grid_height;
+    } else if (multi) {
         x0 = k_card_margin;
         x1 = k_authored_width - k_card_margin;
         y0 = 56.0f;
@@ -1530,9 +1931,9 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
     } else {
         x0 = (k_authored_width - k_card_width) * 0.5f;
         x1 = x0 + k_card_width;
-        const float content = single_content_height(frame, &view->panes[0], k_card_width - 2.0f * k_padding);
+        const float content = single_content_height(frame, &view->panes[0], k_card_width - 2.0f * k_padding, tabs);
         float height = k_header_height + (tabs ? k_tabs_height : 0.0f) + content + k_footer_height;
-        height = height < 260.0f ? 260.0f : height > 560.0f ? 560.0f : height;
+        height = height < 240.0f ? 240.0f : height > 560.0f ? 560.0f : height;
         y0 = (float)(long)((k_authored_height - height) * 0.5f);
         y1 = y0 + height;
     }
@@ -1570,12 +1971,15 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
                   (frame->height - frame->y) / frame->scale, k_backdrop_top, k_backdrop_bottom);
     fill_vertical(frame, x0, y0, x1, y1, k_card_top, k_card_bottom);
     outline(frame, x0, y0, x1, y1, k_card_border);
-    draw_header(frame, view, x0, y0, x1, title);
+    draw_card_brackets(frame, x0, y0, x1, y1);
+    draw_header(frame, view, x0, y0, x1, title, signin_grid);
     if (tabs)
         draw_tabs(frame, &view->panes[0], x0, y0 + k_header_height, x1);
     const float body_top = y0 + k_header_height + (tabs ? k_tabs_height : 0.0f) + 12.0f;
     const float body_bottom = y1 - k_footer_height - 10.0f;
-    if (multi) {
+    if (signin_grid) {
+        draw_signin_grid(frame, view, x0, y0 + k_header_height, x1, y1 - k_footer_height);
+    } else if (multi) {
         const float width = (x1 - x0 - 2.0f * k_pane_padding - (view->pane_count - 1) * k_pane_gap) / view->pane_count;
         for (long i = 0; i < view->pane_count; i++) {
             const guide_view_pane *pane = &view->panes[i];
@@ -1597,7 +2001,9 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
         draw_pane_body(frame, &view->panes[0], 0, x0 + k_padding, body_top, x1 - k_padding, body_bottom, false, false,
                        &g_guide_render.first[0], &g_guide_render.focus[0]);
     }
-    draw_footer(frame, x0, y1 - k_footer_height, x1, y1, view->pane_count == 1 && view->panes[0].depth == 0, multi);
+    const bool closes = view->panes[0].depth == 0;
+    const bool has_select = signin_grid || multi || view->panes[0].item_count > 0;
+    draw_footer(frame, x0, y1 - k_footer_height, x1, y1, closes, has_select);
     card[0] = y0;
     card[1] = y1;
     if (!interactive)

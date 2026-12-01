@@ -693,7 +693,7 @@ static int account_server_matches(const char *json)
 {
     char server[LIVE_ORIGIN_MAX] = { 0 };
     if (!json_find_key(json, "server")) {
-        // Before origin metadata, the shipped service was SlopBoxLive.
+        // Before origin metadata, the shipped service was SlopBox Live.
         return legacy_service();
     }
     char host[128], origin[LIVE_ORIGIN_MAX];
@@ -776,10 +776,39 @@ static void live_configure(void)
     g_live.relay_port = live_relay_port();
 
     const char *data = lan_host_getenv("HALO3_DATA");
-    const unsigned int data_len = str_len(data);
-    g_live.data_path_fits = !data || (data_len > 0 && data_len < sizeof(g_live.data_path));
-    if (data_len != 0 && g_live.data_path_fits)
-        __builtin_memcpy(g_live.data_path, data, data_len + 1);
+    if (data && data[0]) {
+        const unsigned int data_len = str_len(data);
+        g_live.data_path_fits = data_len < sizeof(g_live.data_path);
+        if (g_live.data_path_fits)
+            __builtin_memcpy(g_live.data_path, data, data_len + 1);
+    } else {
+        sbuf dp;
+        sb_init(&dp, g_live.data_path, sizeof(g_live.data_path));
+#ifdef _WIN32
+        const char *base = lan_host_getenv("LOCALAPPDATA");
+        if (!base || !base[0])
+            base = lan_host_getenv("APPDATA");
+        if (base && base[0]) {
+            sb_str(&dp, base);
+            sb_str(&dp, "\\halo3");
+        }
+#else
+        const char *xdg = lan_host_getenv("XDG_DATA_HOME");
+        if (xdg && xdg[0]) {
+            sb_str(&dp, xdg);
+            sb_str(&dp, "/halo3");
+        } else {
+            const char *home = lan_host_getenv("HOME");
+            if (home && home[0]) {
+                sb_str(&dp, home);
+                sb_str(&dp, "/.local/share/halo3");
+            }
+        }
+#endif
+        g_live.data_path_fits = dp.len < dp.cap - 1;
+        if (!g_live.data_path_fits)
+            g_live.data_path[0] = 0;
+    }
 
     unsigned int live_players = 1;
     const char *lp = lan_host_getenv("HALO3_LOCAL_LIVE_PLAYERS");
@@ -1590,12 +1619,12 @@ static void account_error(int status, const char *response, port_live_auth_resul
     const char *fallback = "The Live server could not sign you in.";
     if (status == 409 || (status == 400 && (contains_ci(detail, "taken") || contains_ci(error, "taken")))) {
         code = PORT_LIVE_AUTH_GAMERTAG_TAKEN;
-        fallback = "That gamertag is already taken on Xbox Live. Choose another name.";
+        fallback = "That gamertag is already taken on SlopBox Live. Choose another name.";
     } else if (status == 400 &&
                (contains_ci(detail, "1-15") || contains_ci(error, "1-15") || contains_ci(detail, "invalid") ||
                 contains_ci(error, "invalid") || contains_ci(detail, "required") || contains_ci(error, "required"))) {
         code = PORT_LIVE_AUTH_INVALID_GAMERTAG;
-        fallback = "Enter a valid Xbox Live gamertag.";
+        fallback = "Enter a valid SlopBox Live gamertag.";
     } else if (status == 401) {
         code = PORT_LIVE_AUTH_TOKEN_REJECTED;
         fallback = "The Live server rejected the account credentials.";
@@ -1607,7 +1636,7 @@ static void account_error(int status, const char *response, port_live_auth_resul
         fallback = "Rate limited. Wait a moment and try again.";
     } else if (status < 0) {
         code = PORT_LIVE_AUTH_UNREACHABLE;
-        fallback = "Could not reach the Xbox Live server.";
+        fallback = "Could not reach the SlopBox Live server.";
     }
     auth_detail(result, code, detail[0] ? detail : error[0] ? error : fallback);
 }
@@ -1713,7 +1742,7 @@ static void sign_in_account(const char *path, const char *profile, const char *r
     result->status = renamed ? PORT_LIVE_AUTH_RENAMED_SUFFIX : PORT_LIVE_AUTH_OK;
     sbuf detail;
     sb_init(&detail, result->detail, sizeof(result->detail));
-    sb_str(&detail, renamed ? "Connected as " : "Connected to Xbox Live as ");
+    sb_str(&detail, renamed ? "Connected as " : "Connected to SlopBox Live as ");
     sb_str(&detail, reply.gamertag);
     if (renamed) {
         sb_str(&detail, " (");
@@ -2003,7 +2032,13 @@ static void publish_account_locked(unsigned int user_index, const char *profile,
 {
     live_user *user = &g_live.users[user_index];
     __atomic_store_n(&user->xuid, account->xuid, __ATOMIC_RELEASE);
-    __builtin_memcpy(user->profile, profile, str_len(profile) + 1);
+    {
+        unsigned int n = str_len(profile);
+        if (n >= sizeof(user->profile))
+            n = (unsigned int)sizeof(user->profile) - 1u;
+        __builtin_memcpy(user->profile, profile, n);
+        user->profile[n] = 0;
+    }
     __builtin_memcpy(user->gamertag, account->gamertag, sizeof(user->gamertag));
     __builtin_memcpy(user->token, account->token, sizeof(user->token));
     __atomic_store_n(&user->enabled, 1, __ATOMIC_RELEASE);
@@ -2066,7 +2101,16 @@ static int authenticate_user(unsigned int user_index, u32 generation, const char
         live_host_unlock();
         return -1;
     }
+    live_host_unlock();
+
+    // Persist the account file outside live_host_lock so fsync/FlushFileBuffers never stalls other threads.
     save_authenticated_account(path, &account, &result);
+
+    live_host_lock();
+    if (user->generation != generation) {
+        live_host_unlock();
+        return -1;
+    }
     user->auth = result;
     __atomic_store_n(&user->connecting, 0, __ATOMIC_RELEASE);
     const int ok = account_auth_ok(result.status);

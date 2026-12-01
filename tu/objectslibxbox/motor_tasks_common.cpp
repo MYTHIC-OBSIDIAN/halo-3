@@ -1051,3 +1051,6 @@ e_motor_result posture_ping_task_submit(long object_index, const c_motor_request
     }
     return result;
 }
+
+// tmp/probe (GAME-CHANGES F52): an external name for the retail motor task tables (retail 0x3954f8).
+e_motor_result probe_common_animation_task_submit(long object_index, const c_motor_request *request) { return animation_task_submit(object_index, request); }

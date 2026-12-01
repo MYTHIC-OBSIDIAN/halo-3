@@ -50,6 +50,18 @@
 enum e_network_game_start_mode;
 class c_network_session;
 
+// The most players one peer (one console's split screen) may bring to a campaign or a campaign film. The Xbox 360 game
+// allows 2 and refuses more with error 18 (_session_game_start_error_too_many_local_players_for_coop). Co-op itself
+// takes 4 players (g_network_configuration.maximum_player_count, maximum_players_per_peer), and the rest of the game
+// (campaign player slots 0-3, player views, HUD layouts, directors) takes 4 local users as multiplayer split screen
+// does. The PC port lifts the cap to 4 with HALO3_COOP_4P=1 (port_coop_4p_enabled, port/sdk/xam/xam.c); unset, it is 2.
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int port_coop_4p_enabled(void);
+#define LIFE_CYCLE_PRE_GAME_MAXIMUM_CAMPAIGN_LOCAL_PLAYERS (port_coop_4p_enabled() ? 4 : 2)
+#else
+#define LIFE_CYCLE_PRE_GAME_MAXIMUM_CAMPAIGN_LOCAL_PLAYERS 2
+#endif
+
 // s_network_session_peer_properties::map_status (network_session_interface sets 0..4; "peer-map-status" is 3 bits)
 enum e_network_session_map_status
 {

@@ -29,6 +29,9 @@
 #include <stdlib.h>
 #include "networking/online/online_session_types.h"
 #include "networking/online/online_managed_session_access.h"
+#if defined(__clang__)
+#include "networking/logic/network_bandwidth_globals.h"
+#endif
 #include "cseries/async_xoverlapped_types.h"
 #include "networking/online/online_managed_session_task.h"
 #include "networking/logic/network_managed_session_services.h"

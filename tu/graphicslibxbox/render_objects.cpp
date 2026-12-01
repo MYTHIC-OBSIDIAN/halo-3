@@ -160,6 +160,13 @@
 #include "objects/object_node_matrices_inline.h"
 #include "tag_files/tag_groups.h"
 #include "interface/chud/chud_user_data_types.h"
+// tmp/probe (GAME-CHANGES F53, the site e32eedf45 left): retail 0x828c4330 is one datum, which rasterizer_dx9_dynamic_
+// geometry.cpp now defines as its static g_rasterizer_tiling_globals behind rasterizer_tiling_get_state(); this unit
+// still names it g_render_tiling_state (rasterizer_tiling_state_header.h), which no unit defines, so on the PC it read
+// a zeroed stub (tiling never enabled for the HDR target and UI choices). Read through the accessor.
+#include "rasterizer/rasterizer_tiling_globals.h"
+// s_rasterizer_tiling_state derives from s_rasterizer_tiling_state_header, its first and only base (offset 0).
+#define g_render_tiling_state (*(volatile s_rasterizer_tiling_state_header *)rasterizer_tiling_get_state())
 
 struct s_shield_impact_color
 {
@@ -487,7 +494,11 @@ long c_object_renderer::add_context_mesh_part(struct s_mesh_part_counter *counte
 {
   s_render_object_globals *globals = g_render_object_globals;
   long result = -1;
+#ifdef HALO3_64BIT
+  if (globals->mesh_part_count < static_cast<long>(sizeof(globals->mesh_parts) / sizeof(globals->mesh_parts[0]))) {
+#else
   if (globals->mesh_part_count < 8192) {
+#endif
     result = globals->mesh_part_count;
     long index = globals->mesh_part_count++;
     s_context_mesh_part *part = &globals->mesh_parts[index];
@@ -517,7 +528,11 @@ static __forceinline long render_objects_add_object_render_context()
   s_render_object_globals *globals = g_render_object_globals;
   long context_index = -1;
   globals->contexts_added = true;
+#ifdef HALO3_64BIT
+  if (globals->object_count < static_cast<long>(sizeof(globals->contexts) / sizeof(globals->contexts[0]))) {
+#else
   if (globals->object_count < 1024) {
+#endif
     s_object_render_context *context = &globals->contexts[globals->object_count];
     context->mesh_parts.upper = globals->mesh_part_count;
     context->mesh_parts.count = 0;
@@ -1360,6 +1375,7 @@ extern "C" void render_objects_render_transparent_pass(c_player_view *view)
   effects_render_pass(view->view_index, 1);
   render_player_view_sort_transparents();
   c_transparency_renderer::render(true);
+  g_active_camo_resolve_pending = false;
   bool using_albedo_sampler = rasterizer_is_surface_resolved((c_rasterizer::e_surface)17);
   g_rasterizer_using_albedo_sampler = using_albedo_sampler;
   int sampler_value = (using_albedo_sampler == 0);
@@ -1398,9 +1414,11 @@ void c_object_renderer::render_active_camo_object_context(const void *context, l
     const long context_index = static_cast<long>(reinterpret_cast<intptr_t>(context));
     if (g_active_camo_resolve_pending)
     {
+        const bool saved_hdr_alpha_blend = c_rasterizer::g_HDR_alpha_blend;
         c_rasterizer::g_HDR_alpha_blend = false;
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)13, 0, &g_active_camo_resolve_bounds, g_active_camo_resolve_bounds.x0,
             g_active_camo_resolve_bounds.y0);
+        c_rasterizer::g_HDR_alpha_blend = saved_hdr_alpha_blend;
         g_active_camo_resolve_pending = false;
     }
     s_render_object_globals *globals = g_render_object_globals;
@@ -1574,10 +1592,8 @@ extern "C" void render_objects_submit_active_camo_parts(
                                 unsigned long *data = object_info->data;
                                 long mesh_part = c_object_renderer::add_context_mesh_part(&context->mesh_parts, object_info, data,
                                                               mesh_index, part_index, mesh_slot, entry_index, 6);
-#if !defined(_XBOX) || defined(__clang__)
                                 if (mesh_part == -1)
                                     continue;
-#endif
                                 g_active_camo_capture_pending = true;
                                 if (transparent) {
                                     real_point3d position = *global_origin3d;
@@ -1654,10 +1670,8 @@ extern "C" void render_objects_submit_object_mesh_parts(s_object_render_context 
                             }
                             long context_part = c_object_renderer::add_context_mesh_part(&context->mesh_parts, object_info, object_info->data,
                                 mesh_index, part_index, mesh_slot, part->material_index, part_flags);
-#if !defined(_XBOX) || defined(__clang__)
                             if (context_part == -1)
                                 continue;
-#endif
                             if (submit_transparent && (flags & 1) && (is_transparent || shield_impact)) {
                                 real_point3d position = *global_origin3d;
                                 if (part->transparent_sorting_index != -1 && (mesh->flags & 2) == 0)

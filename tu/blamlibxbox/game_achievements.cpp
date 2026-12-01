@@ -1,4 +1,9 @@
 // blamlibxbox/game_achievements.obj: from the records 0x2a6618 0x2a6760
+//
+// PC: the multiplayer achievements the console grants only in Xbox Live matchmaking (a ranked
+// or matchmade hopper) are granted in any multiplayer game here: System Link and splitscreen custom games, the only
+// multiplayer this build has. Each keeps its own game-type rule (free-for-all or teams). Everything else is the
+// retail game's.
 // @flags /TP /O2 /Oc
 #include "memory/tls_globals.h"
 #include "shell/shell.h"
@@ -81,6 +86,11 @@ bool game_conditions_allow_achievement(long player_index, e_achievement achievem
                 }
                 ranked = false;
             } while (false);
+            // local play: every multiplayer game counts as a ranked, matchmade one
+            if (multiplayer) {
+                ranked = true;
+                matchmaking = true;
+            }
             unsigned char teams;
             if (multiplayer)
                 teams = options->game_variant.flags & 1;

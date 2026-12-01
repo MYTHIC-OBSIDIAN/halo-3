@@ -23,12 +23,21 @@
 #include "cseries/crt_xdk.h"
 
 #if !defined(_XBOX) || defined(__clang__)
+#include "input/input_abstraction_keyboard.h"
 #include "rasterizer/rasterizer_globals.h"
 
 static const long k_input_abstraction_frame_rate = 60;
 static bool g_input_abstraction_frame_advanced = true;
 static __int64 g_input_abstraction_last_frame = -1;
 static unsigned char g_input_abstraction_button_frames[k_number_of_controllers][NUMBEROF(input_abstraction_globals.input_states[0].buttons)];
+
+// GAME-CHANGES "Keyboard and mouse": the keyboard and mouse's own button per game action
+// (input_abstraction_keyboard.h), controller 0's, updated each frame from what its bindings hold
+// (port_input_keyboard_actions), with their input frames as g_input_abstraction_button_frames counts the controller's.
+static c_abstract_button g_input_abstraction_keyboard_buttons[k_input_action_count];
+static unsigned char g_input_abstraction_keyboard_frames[k_input_action_count];
+static unsigned long g_input_abstraction_keyboard_time;
+static unsigned long g_input_abstraction_trace_keys = ~0ul, g_input_abstraction_trace_pad = ~0ul;
 
 static void input_abstraction_advance_frame_clock()
 {
@@ -46,13 +55,17 @@ static void input_abstraction_advance_frame_clock()
     g_input_abstraction_last_frame = frame;
 }
 
-static void input_abstraction_count_button_frames(e_controller_index controller_index, long button_index, unsigned char frames)
+static void input_abstraction_count_frames(unsigned char &count, unsigned char frames)
 {
-    unsigned char &count = g_input_abstraction_button_frames[controller_index][button_index];
     if (frames <= 1)
         count = frames;
     else if (g_input_abstraction_frame_advanced && count < 255)
         ++count;
+}
+
+static void input_abstraction_count_button_frames(e_controller_index controller_index, long button_index, unsigned char frames)
+{
+    input_abstraction_count_frames(g_input_abstraction_button_frames[controller_index][button_index], frames);
 }
 
 bool input_abstraction_input_frame_advanced()
@@ -68,6 +81,95 @@ unsigned char input_abstraction_button_down_input_frames(long controller_index, 
     const c_abstract_button *buttons = input_abstraction_globals.input_states[controller_index].buttons;
     return g_input_abstraction_button_frames[controller_index][&button - buttons];
 }
+
+// The larger in magnitude of two axis values (the controller's and the keyboard's).
+static float input_abstraction_stronger(float a, float b)
+{
+    return fabs(a) >= fabs(b) ? a : b;
+}
+
+static void input_abstraction_reset_keyboard()
+{
+    memset(g_input_abstraction_keyboard_buttons, 0, sizeof(g_input_abstraction_keyboard_buttons));
+    memset(g_input_abstraction_keyboard_frames, 0, sizeof(g_input_abstraction_keyboard_frames));
+    for (long action_index = 0; action_index < k_input_action_count; action_index++)
+    {
+        g_input_abstraction_keyboard_buttons[action_index].set_access(-1);
+        g_input_abstraction_keyboard_buttons[action_index].unlock();
+    }
+    g_input_abstraction_keyboard_time = 0;
+}
+
+// The keyboard's buttons as its bindings hold them now (`keys`): held frames and, for a binding held as a button, its
+// time held (a tap binding's stays 0: Reload never reaches the action button's hold), as input_xinput_update_gamepad
+// counts a controller's.
+static void input_abstraction_update_keyboard(const port_input_kbm_state *keys)
+{
+    const unsigned long now = GetTickCount();
+    const long elapsed = g_input_abstraction_keyboard_time != 0 ? (long)(now - g_input_abstraction_keyboard_time) : 0;
+    const unsigned long milliseconds = (unsigned long)PIN(elapsed, 0, 100);
+    g_input_abstraction_keyboard_time = now != 0 ? now : 1;
+    for (long action_index = 0; action_index < k_input_action_count; action_index++)
+    {
+        c_abstract_button &button = g_input_abstraction_keyboard_buttons[action_index];
+        const bool down = ((keys->down >> action_index) & 1) != 0;
+        const bool held = ((keys->hold >> action_index) & 1) != 0;
+        const unsigned short frames =
+            down ? (unsigned short)(button.m_down_frames < 255 ? button.m_down_frames + 1 : 255) : 0;
+        const unsigned long time = down && held ? button.m_down_milliseconds + milliseconds : 0;
+        button.update((unsigned short)(time < 65535 ? time : 65535), frames, down ? 255 : 0);
+        input_abstraction_count_frames(g_input_abstraction_keyboard_frames[action_index], (unsigned char)frames);
+    }
+}
+
+c_input_action c_input_actions::get_button(long action, long keyboard_action)
+{
+    c_abstract_button &pad = m_input_state->get_button(action);
+    c_abstract_button *keys = 0;
+    if (m_controller_index == 0)
+    {
+        keys = &g_input_abstraction_keyboard_buttons[keyboard_action];
+        keys->set_access(keyboard_action);
+    }
+    return c_input_action(pad, keys);
+}
+
+unsigned char input_abstraction_action_down_input_frames(long controller_index, long action)
+{
+    s_game_input_state *input_state = &input_abstraction_globals.input_states[controller_index];
+    const unsigned char pad =
+        input_abstraction_button_down_input_frames(controller_index, input_state->get_button(action));
+    if (controller_index != 0)
+        return pad;
+    c_abstract_button &button = g_input_abstraction_keyboard_buttons[action];
+    button.set_access(action);
+    unsigned char keys = button.get_down_frames();
+    if (keys && port_d3d_vertical_blank_rate() > k_input_abstraction_frame_rate)
+        keys = g_input_abstraction_keyboard_frames[action];
+    return pad > keys ? pad : keys;
+}
+
+void input_abstraction_trace_actions(long controller_index)
+{
+    if (controller_index != 0 || !port_input_keyboard_trace())
+        return;
+    const s_game_input_state *input_state = &input_abstraction_globals.input_states[controller_index];
+    unsigned long keys = 0, pad = 0;
+    for (long action_index = 0; action_index < k_input_action_count; action_index++)
+    {
+        if (g_input_abstraction_keyboard_buttons[action_index].m_down_frames)
+            keys |= 1ul << action_index;
+        if (input_state->buttons[input_state->abstract_buttons[action_index]].m_down_frames)
+            pad |= 1ul << action_index;
+    }
+    if (keys == g_input_abstraction_trace_keys && pad == g_input_abstraction_trace_pad)
+        return;
+    g_input_abstraction_trace_keys = keys;
+    g_input_abstraction_trace_pad = pad;
+    const s_gamepad_input_preferences *preferences =
+        &input_abstraction_globals.look_settings[controller_index].preferences;
+    port_input_keyboard_trace_actions(keys, pad, preferences->buttons, k_input_action_count);
+}
 #endif
 
 void input_abstraction_initialize(void)
@@ -77,6 +179,7 @@ void input_abstraction_initialize(void)
     g_input_abstraction_frame_advanced = true;
     g_input_abstraction_last_frame = -1;
     memset(g_input_abstraction_button_frames, 0, sizeof(g_input_abstraction_button_frames));
+    input_abstraction_reset_keyboard();
 #endif
     for (e_controller_index controller_index = first_controller();
         controller_index != _controller_index_none;
@@ -98,6 +201,10 @@ void input_abstraction_dispose(void)
 
 void input_abstraction_initialize_for_new_map(void)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    for (long action_index = 0; action_index < k_input_action_count; action_index++)
+        g_input_abstraction_keyboard_buttons[action_index].unlock();
+#endif
     for (e_controller_index controller_index = first_controller();
         controller_index != _controller_index_none;
         controller_index = next_controller(controller_index))
@@ -147,6 +254,13 @@ void input_abstraction_update(void)
             long button_index = settings->preferences.buttons[action_index];
             input->abstract_buttons[action_index] = (unsigned char)button_index;
         }
+#if !defined(_XBOX) || defined(__clang__)
+        // GAME-CHANGES "Keyboard and mouse": the keyboard's own buttons (controller 0's), whatever the controller does
+        port_input_kbm_state keys;
+        const bool keyboard = port_input_keyboard_actions(controller_index, &keys) != 0;
+        if (controller_index == _controller0)
+            input_abstraction_update_keyboard(&keys);
+#endif
         if (gamepad)
         {
             input->thumbsticks[0] = gamepad->sticks[0];
@@ -284,6 +398,34 @@ void input_abstraction_update(void)
                 input->aircraft_pitch = input->look.j * -1.0f;
             else
                 input->aircraft_pitch = input->look.j;
+#if !defined(_XBOX) || defined(__clang__)
+            // GAME-CHANGES "Keyboard and mouse": the keyboard's Move bindings, as a left stick in the standard joystick
+            // layout (the joystick preset is the controller's), the stronger of it and the controller's on each axis
+            if (keyboard && (keys.move_x != 0.0f || keys.move_y != 0.0f))
+            {
+                input->throttle.i = input_abstraction_stronger(input->throttle.i, keys.move_y);
+                input->throttle.j = input_abstraction_stronger(input->throttle.j, -keys.move_x);
+            }
+            // ... and the mouse without raw look: a right stick in that layout, in a frame it moved (invert_mouse_y
+            // is the mouse's own; the profile's inversion and flight stick are the controller's)
+            if (keyboard && keys.look)
+            {
+                input->look.i = -keys.look_x;
+                input->look.j = keys.look_y;
+                input->vehicle_pitch = keys.look_y;
+                input->aircraft_pitch = keys.look_y;
+            }
+            // tmp/probe (GAME-CHANGES M3): raw mouse look (invert_mouse_y applied by port_input_mouse_look).
+            float mouse_right, mouse_up;
+            if (port_input_mouse_look(controller_index, &mouse_right, &mouse_up)) {
+                const float horizontal = settings->preferences.horizontal_look_sensitivity;
+                const float vertical = settings->preferences.vertical_look_sensitivity;
+                input->raw_look = true;
+                input->look.i = -mouse_right * (horizontal > 0.0f ? 120.0f / horizontal : 1.0f);
+                input->look.j = mouse_up * (vertical > 0.0f ? 60.0f / vertical : 1.0f);
+                input->aircraft_pitch = input->look.j;
+            }
+#endif
             if (!input_abstraction_globals.controller_active[controller_index])
                 input_abstraction_globals.controller_active[controller_index] = true;
         }

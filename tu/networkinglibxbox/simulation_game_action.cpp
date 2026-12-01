@@ -1828,20 +1828,21 @@ extern "C" void simulation_update_object_interpolated_orientation(long object_in
 {
     s_simulation_object_interpolation_data *interpolation_data = data;
     object_datum *object = (object_datum *)object_get_and_verify_type(object_index, 8195);
-    float angle1 = 0.0f;
-    float angle2 = 0.0f;
     real_matrix3x3 matrix1;
     real_matrix3x3 matrix2;
     real_quaternion q1;
     real_quaternion q2;
-    real_vector3d axis;
     simulation_game_action_matrix3x3_from_forward_and_up(&matrix1, &interpolation_data->forward, &interpolation_data->up);
     simulation_game_action_matrix3x3_from_forward_and_up(&matrix2, &object->forward, &object->up);
     matrix3x3_rotation_to_quaternion(&matrix1, &q1);
     matrix3x3_rotation_to_quaternion(&matrix2, &q2);
-    quaternion_to_angle_and_vector(&q1, &angle1, &axis);
-    quaternion_to_angle_and_vector(&q2, &angle2, &axis);
-    if (angle2 - angle1 > k_object_orientation_threshold)
+    quaternion_normalize(&q1);
+    quaternion_normalize(&q2);
+    float dot = fabsf(dot_product4d((const real_vector4d *)&q1, (const real_vector4d *)&q2));
+    if (dot > 1.0f)
+        dot = 1.0f;
+    float relative_angle = (dot >= 0.0f && dot <= 1.0f) ? (2.0f * acosf(dot)) : 0.0f;
+    if (relative_angle > k_object_orientation_threshold)
     {
         real_quaternion q;
         real_matrix3x3 matrix;

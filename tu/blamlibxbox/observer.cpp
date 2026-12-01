@@ -31,6 +31,10 @@
 #include "physics/collisions.h"
 #include "render/render_objects.h"
 #include "game/game_time.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "camera/camera_effect_interpolation.h"
+#include "main/main_time.h" // rasterizer_get_refresh_rate (observer_rotation_epsilon)
+#endif
 #include "physics/water_physics.h"
 #include "render/render_lens_flares.h"
 #include "math/matrix_math.h"
@@ -661,9 +665,10 @@ void observer_update_command(long observer_index)
 }
 
 // @address 0x745ea4 k_observer_parameter_element_counts
-static short k_observer_parameter_element_counts[6] = { 3, 3, 2, 1, 1, 6 };
+// tmp/probe (GAME-CHANGES F21): interpolation reads [parameter + 6], i.e. the motion counts that follow on the console.
+static short k_observer_parameter_element_counts[12] = { 3, 3, 2, 1, 1, 6, 3, 3, 2, 1, 1, 3 };
 // @address 0x745eb0 k_observer_parameter_motion_counts
-static short k_observer_parameter_motion_counts[6] = { 3, 3, 2, 1, 1, 3 };
+static short *const k_observer_parameter_motion_counts = k_observer_parameter_element_counts + 6;
 
 static __forceinline void observer_motion_build_matrix(const float *forward, const float *up, real_matrix4x3 *matrix)
 {
@@ -705,9 +710,45 @@ extern "C" void observer_compute_motion_delta(const float *before, const float *
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" unsigned long port_d3d_frame_interpolation(void);
+
+struct s_observer_weapon_camera
+{
+    s_camera_effect_interpolation animation;
+    long unit_index;
+    long weapon_index;
+    long weapon_model_index;
+    long hands_model_index;
+    long hands_node_index;
+    long recoil_unit_index;
+    long recoil_tick;
+    float recoil_pitch;
+};
+
+static s_observer_weapon_camera g_observer_weapon_cameras[4];
+
+void observer_record_weapon_recoil(long user_index, long unit_index, float pitch)
+{
+    if (pitch == 0.0f || !port_d3d_frame_interpolation() || !game_time_globals || !game_time_globals->initialized)
+        return;
+    s_observer_weapon_camera &camera = g_observer_weapon_cameras[user_index];
+    // The shot runs inside the tick. The observer sees time after game_tick increments it.
+    const long tick = game_time_globals->time + 1;
+    if (camera.recoil_tick != tick || camera.recoil_unit_index != unit_index)
+        camera.recoil_pitch = 0.0f;
+    camera.recoil_tick = tick;
+    camera.recoil_unit_index = unit_index;
+    camera.recoil_pitch += pitch;
+}
+#endif
+
 // @address 0x12be58 ?observer_initialize_for_new_map@@YAXXZ
 void observer_initialize_for_new_map()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    memset(g_observer_weapon_cameras, 0, sizeof(g_observer_weapon_cameras));
+#endif
     observer_globals_get()->initialized = true;
     for (long user_index = 0; user_index < 4; ++user_index)
         observer_clear((s_observer *)observer_get(user_index));
@@ -735,6 +776,9 @@ void observer_dispose_from_old_structure_bsp(unsigned long)
 // @address 0x202e38 ?observer_initialize_for_saved_game@@YAXJ@Z
 void observer_initialize_for_saved_game(long game_state)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    memset(g_observer_weapon_cameras, 0, sizeof(g_observer_weapon_cameras));
+#endif
     observer_globals_get()->initialized = true;
     for (long user_index = 0; user_index < 4; ++user_index)
         observer_clear((s_observer *)observer_get(user_index));
@@ -839,6 +883,49 @@ static __forceinline const real_matrix4x3 *observer_camera_effect_get_weapon_mat
     return 0;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static void observer_interpolate_weapon_camera(long user_index, bool has_weapon_matrix,
+    const s_director_slot &slot, bool paused, real_matrix4x3 *effect)
+{
+    s_observer_weapon_camera &camera = g_observer_weapon_cameras[user_index];
+    if (slot.perspective != 0 || paused || !port_d3d_frame_interpolation() ||
+        !game_time_globals || !game_time_globals->initialized) {
+        camera.animation.valid = false;
+        camera.recoil_pitch = 0.0f;
+        return;
+    }
+
+    const fpw_first_person &first_person = tls_first_person_weapon_data()[user_index];
+    const fpw_weapon &weapon = first_person.weapons[0];
+    const float leftover = PIN(game_time_globals->leftover_ticks, 0.0f, 1.0f);
+    const long tick = game_time_globals->time;
+    if (!has_weapon_matrix) {
+        camera.animation.valid = false;
+    } else {
+        if (camera.unit_index != first_person.unit_index || camera.weapon_index != weapon.object_indices[2] ||
+            camera.weapon_model_index != weapon.object_indices[4] || camera.hands_model_index != weapon.object_indices[6] ||
+            camera.hands_node_index != weapon.hands_node_count)
+            camera.animation.valid = false;
+        camera.unit_index = first_person.unit_index;
+        camera.weapon_index = weapon.object_indices[2];
+        camera.weapon_model_index = weapon.object_indices[4];
+        camera.hands_model_index = weapon.object_indices[6];
+        camera.hands_node_index = weapon.hands_node_count;
+        camera.animation.sample(tick, leftover, effect);
+    }
+
+    // The gameplay aim already includes the full recoil. Undo the unshown fraction in camera space.
+    if (slot.camera_type == _camera_mode_first_person && camera.recoil_pitch != 0.0f &&
+        camera.recoil_tick == tick && camera.recoil_unit_index == first_person.unit_index) {
+        real_matrix4x3 correction;
+        matrix4x3_rotation_from_angles(&correction, 0.0f, (1.0f - leftover) * camera.recoil_pitch, 0.0f);
+        matrix4x3_compute_product(&correction, effect, effect);
+    } else {
+        camera.recoil_pitch = 0.0f;
+    }
+}
+#endif
+
 static __forceinline void observer_camera_effect_matrix_from_point_and_vectors(real_matrix4x3 *matrix,
     const real_point3d *point, const real_vector3d *forward, const real_vector3d *up)
 {
@@ -853,12 +940,16 @@ void observer_apply_camera_effect(long user_index)
     memcpy(&effect_matrix, global_identity4x3, sizeof(effect_matrix));
     s_player_block *observer = (s_player_block *)observer_get(user_index);
     if (user_index != -1) {
-        if (tls_director_globals()->slots[user_index].perspective == 0) {
-            const real_matrix4x3 *weapon_matrix = observer_camera_effect_get_weapon_matrix(user_index);
-            if (weapon_matrix)
-                matrix4x3_compute_product(&effect_matrix, weapon_matrix, &effect_matrix);
-        }
-        if (!game_time_is_paused() && (unsigned long)tls_director_globals()->slots[user_index].perspective < 3)
+        const s_director_slot &slot = tls_director_globals()->slots[user_index];
+        const real_matrix4x3 *weapon_matrix =
+            slot.perspective == 0 ? observer_camera_effect_get_weapon_matrix(user_index) : 0;
+        if (weapon_matrix)
+            matrix4x3_compute_product(&effect_matrix, weapon_matrix, &effect_matrix);
+        const bool paused = game_time_is_paused();
+#if !defined(_XBOX) || defined(__clang__)
+        observer_interpolate_weapon_camera(user_index, weapon_matrix != 0, slot, paused, &effect_matrix);
+#endif
+        if (!paused && (unsigned long)slot.perspective < 3)
             player_effect_apply_camera_effect_matrix(user_index, &effect_matrix);
     }
     real_point3d position = observer->result.position;
@@ -1329,7 +1420,42 @@ void observer_update_velocities(long user_index)
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// tmp/probe (GAME-CHANGES M1/M2, frame rates above the console's): observer_update runs once a main-loop pass with
+// that pass's elapsed time (main_loop_body), and observer_rotate_axes drops a pass's rotation shorter than
+// k_real_epsilon (1e-4 rad). On the console a pass is one vertical blank of the video mode (main_time_update waits
+// for the next blank; RefreshRate 60, so 1/60 s), which makes the cut-off a turn rate of 0.006 rad/s (0.34 deg/s).
+// With HALO3_FPS=240 a pass is a blank of the D3D device's 240 Hz (port_d3d_vertical_blank_rate), and the same 1e-4
+// a pass is 0.024 rad/s (1.4 deg/s): slow eased turns, such as the camera_set pans of the main menu lobby cameras
+// (custom_games -> custom_path_02/03/04 over 700 ticks), stop rotating while their position keeps moving, so the
+// Custom Games lobby camera faces up to 8 degrees further right than on the console and the Spartan slides behind
+// the lobby card. Scale the cut-off by the device blank's share of a console blank, so a pass keeps the console's
+// turn rate at any frame rate. It is exactly k_real_epsilon whenever the device blanks at the console's rate
+// (HALO3_FPS=30 and 60: 60 Hz), for every caller, including scripted_camera_set_internal's observer_update(0.0001f).
+extern "C" unsigned long port_d3d_vertical_blank_rate(void);
+static __forceinline float observer_rotation_epsilon()
+{
+    unsigned long device_rate = port_d3d_vertical_blank_rate();
+    unsigned long console_rate = (unsigned long)rasterizer_get_refresh_rate();
+    if (device_rate > console_rate)
+        return k_real_epsilon * ((float)console_rate / (float)device_rate);
+    return k_real_epsilon;
+}
+#endif
+
 // Local normalize3d for the rotation axis below (sums via the shared magnitude_squared3d).
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the cut-off is a parameter (observer_rotation_epsilon); the console's body is unchanged below.
+static __forceinline float normalize_rotation_axis(real_vector3d *vector, float epsilon)
+{
+    float length = sqrtf(magnitude_squared3d(vector));
+    if (!(fabsf(length - 0.0f) < epsilon))
+        scale_vector3d(vector, 1.0f / length, vector);
+    else
+        length = 0.0f;
+    return length;
+}
+#else
 static __forceinline float normalize_rotation_axis(real_vector3d *vector)
 {
     float length = sqrtf(magnitude_squared3d(vector));
@@ -1339,6 +1465,7 @@ static __forceinline float normalize_rotation_axis(real_vector3d *vector)
         length = 0.0f;
     return length;
 }
+#endif
 
 // Inline expansion of rotate_vector_about_axis; the out-of-line copy lives in real_math.obj.
 static __forceinline void rotate_vector_about_axis_inline(float *vector, const real_vector3d *axis, float
@@ -1353,11 +1480,19 @@ static __forceinline void rotate_vector_about_axis_inline(float *vector, const r
     vector[2] = axis->k * scale + vector[2] * cosine - cross_k * sine;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static __forceinline void observer_rotate_axes(const float *rotation, float *forward, float *up, float epsilon)
+{
+    real_vector3d axis;
+    memcpy(&axis, rotation, sizeof(axis));
+    float angle = normalize_rotation_axis(&axis, epsilon);
+#else
 static __forceinline void observer_rotate_axes(const float *rotation, float *forward, float *up)
 {
     real_vector3d axis;
     memcpy(&axis, rotation, sizeof(axis));
     float angle = normalize_rotation_axis(&axis);
+#endif
     if (angle != 0.0f) {
         float sine_of_angle = sine(angle);
         float cosine_of_angle = cosine(angle);
@@ -1438,7 +1573,11 @@ extern "C" void observer_update_interpolation(long user_index)
                     positions[i] += delta[i];
             }
             else {
+#if !defined(_XBOX) || defined(__clang__)
+                observer_rotate_axes(delta, positions, positions + 3, observer_rotation_epsilon());
+#else
                 observer_rotate_axes(delta, positions, positions + 3);
+#endif
             }
         }
         else {
@@ -1637,6 +1776,12 @@ void observer_update(float elapsed)
             observer_apply_camera_effect(user_index);
             observer_update_collision(user_index, camera_effect, elapsed);
         }
+#if !defined(_XBOX) || defined(__clang__)
+        else {
+            g_observer_weapon_cameras[user_index].animation.valid = false;
+            g_observer_weapon_cameras[user_index].recoil_pitch = 0.0f;
+        }
+#endif
     }
     if (!globals->initialized)
         observer_post_global_update_list();

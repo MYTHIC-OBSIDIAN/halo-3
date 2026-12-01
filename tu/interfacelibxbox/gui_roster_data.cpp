@@ -1,4 +1,5 @@
 // interfacelibxbox/gui_roster_data.obj: from the records 0x4e8f78 0x4e9028 0x4e9160 0x4e9328 0x4e9388 0x4e93f0 0x4e9488 0x4e96d0 0x4e9898 0x4e9a48 0x4e9c18 0x4e9ce8 0x4ea078 0x4ea1d8 0x4ea2f0 0x4ea3d0 0x4ea578
+// PC: the rank column shows the launcher's rank where Xbox LIVE's is missing.
 // @compiler xdk6130
 // @flags /TP /O2 /Oc
 
@@ -30,6 +31,8 @@
 #include "networking/online/voice_xenon_inline.h"
 #include "text/text_group.h"
 #include "game/player_configuration.h"
+#include "networking/network_configuration.h"
+#include "networking/network_configuration_types.h"
 #include "interface/user_interface_shared_globals.h"
 #include "networking/session/network_session_membership_types.h"
 #include "game/player_identifier_types.h"
@@ -242,15 +245,38 @@ bool c_gui_roster_data::get_integer_value(long element_handle, long value_name, 
             long rank_image_index = -1;
             if (row->configuration.host.global_stats_valid) {
                 rank_image_index = gui_roster_data_get_player_rank_image_index(row->configuration.host.global_rank, row->configuration.host.global_grade);
+            } else if (((row->configuration.client.bungienet_user >> 8) & 0x1f) != 0) {
+                // PC: the launcher's rank, which the player's configuration carries (bits 8..12 rank + 1, 13..14
+                // grade: port_profile_rank_flags), in every lobby
+                const long rank = (long)((row->configuration.client.bungienet_user >> 8) & 0x1f) - 1;
+                const long grade = (long)((row->configuration.client.bungienet_user >> 13) & 3);
+                if (rank < 14)
+                    rank_image_index = gui_roster_data_get_player_rank_image_index(rank, grade);
             }
             *value = rank_image_index;
             result = true;
             break;
         }
-        case _roster_data_column_skill:
-            *value = row->team_index;
+        case _roster_data_column_skill: {
+            long skill = row->team_index;
+            // Xbox LIVE's hopper skill is 1-50; a row without one holds -1 (matchmaking) or the 0 the row starts with
+            // (every other lobby, where add_player leaves it)
+            const long chosen = (long)((row->configuration.client.bungienet_user >> 16) & 0x3f); // the Playlist Rank
+            if ((skill < 1 || skill > 50) && chosen >= 1 && chosen <= 50)
+                skill = chosen;
+            else if ((skill < 1 || skill > 50) && ((row->configuration.client.bungienet_user >> 8) & 0x1f) != 0) {
+                // PC: beside the launcher's rank, the 1-50 skill that rank takes (the network configuration's, as the
+                // service record shows), in every lobby
+                const long rank = (long)((row->configuration.client.bungienet_user >> 8) & 0x1f) - 1;
+                if (rank < 14) {
+                    skill = g_network_configuration.rank_experience_thresholds[rank];
+                    skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+                }
+            }
+            *value = skill;
             result = true;
             break;
+        }
         case _roster_data_column_state:
             *value = row->state;
             result = true;

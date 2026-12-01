@@ -1372,6 +1372,41 @@ static void network_configuration_byte_swap(s_network_configuration &configurati
 // 0x8f698
 
 
+// PC broadband observer, bandwidth, and entity-relevance overrides.
+// Applied after default initialization and after Live network_configuration_125.bin
+// downloads so Live hopper/skill/rank/banhammer tables are preserved without
+// clobbering PC broadband limits with 2007 Xbox 360 constraints.
+static void apply_pc_broadband_network_configuration(s_network_configuration *config)
+{
+    config->observer.simulation_packet_rate = 30.0f;
+    config->observer.stream_minimum_bandwidth_bps = 0x10000;
+    config->observer.stream_minimum_game_bps = 0x20000;
+    config->observer.stream_desired_bps = 0x40000;
+    config->observer.stream_desired_high_priority_bps = 0x60000;
+    config->observer.stream_desired_low_priority_bps = 0x60000;
+    config->observer.stream_initial_maximum_bps = 0x800000;
+    config->observer.stream_initial_low_maximum_bps = 0x800000;
+    config->observer.stream_maximum_bandwidth_bps = 0x1000000;
+    config->observer.stream_maximum_probe_bps = 0x60000;
+    config->observer.stream_bandwidth_step_bps = 0x20000;
+    config->observer.stream_maximum_growth_low_bps = 0x40000;
+    config->observer.stream_maximum_growth_bps = 0x40000;
+    config->observer.stream_initial_startup_msec = 100;
+    config->observer.stream_saturated_bps = 0x40000;
+
+    config->records[14].update.maximum_period = 200; // biped
+    config->records[18].update.maximum_period = 200; // vehicle
+    config->records[19].update.maximum_period = 100; // projectile
+    static const long k_item_record_indices[] = { 13, 15, 16, 17, 20, 21 };
+    for (long i = 0; i < (long)(sizeof(k_item_record_indices) / sizeof(k_item_record_indices[0])); ++i) {
+        s_simulation_entity_update_configuration &update = config->records[k_item_record_indices[i]].update;
+        update.minimum_period = 33;
+        update.maximum_period = 300;
+    }
+    config->position_update_distance = 1.5f;
+    config->position_update_distance_remote = 1.25f;
+}
+
 // @address 0x8f698 network_configuration_update
 extern "C" void network_configuration_update(void)
 {
@@ -1414,6 +1449,7 @@ extern "C" void network_configuration_update(void)
 #if !defined(_XBOX) || defined(__clang__)
             network_configuration_byte_swap(g_network_configuration);
 #endif
+            apply_pc_broadband_network_configuration(&g_network_configuration);
             g_network_configuration_state.download_failed = false;
             g_network_configuration_state.downloaded_data_valid = true;
             break;
@@ -1864,4 +1900,5 @@ void network_configuration_initialize_private(bool unused)
     block->allow_mismatched_peer_properties = 0;
     block->require_matching_peer_properties = 0;
     block->disallow_cross_language_coop = 0;
+    apply_pc_broadband_network_configuration(block);
 }

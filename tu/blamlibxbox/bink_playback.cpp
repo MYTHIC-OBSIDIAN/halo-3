@@ -72,6 +72,11 @@
 #include "input/input.h"
 #include "rasterizer/rasterizer_textures_cache.h"
 #include "rasterizer/rasterizer_video_mode_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include <math.h>
+#include "rasterizer/rasterizer_device_globals.h"
+#include "interface/interface_constants.h"
+#endif
 #include "bink/allocation_description_types.h"
 #include "networking/online/online_globals_types.h"
 #include "interface/user_interface_global_flags_types.h"
@@ -1400,6 +1405,16 @@ extern "C" void bink_playback_render_centered_frame(void)
         float video_aspect = rasterizer_main_get_video_aspect_ratio();
         scaled_width = (float)display_width;
         scaled_height = (float)display_height;
+#if !defined(_XBOX) || defined(__clang__)
+        // PC (port/GAME-CHANGES.md, "Custom resolutions"): a filling movie covers the display, cropping what does not
+        // fit, for the 360's 16:9 and 4:3 displays. On a wider one (21:9) that would crop a 16:9 movie's top and bottom
+        // by a quarter (the boot movie's legal text): it covers the centred 16:9 frame instead, as the menus and the HUD
+        // lie in it, pillarboxed.
+        if (rasterizer_main_get_video_mode()->fIsWideScreen != 0 && video_aspect > k_widescreen_aspect_ratio) {
+            scaled_width = floorf(scaled_width * k_widescreen_aspect_ratio / video_aspect + 0.5f);
+            video_aspect = k_widescreen_aspect_ratio;
+        }
+#endif
         if (movie_aspect > video_aspect)
             scaled_width = scaled_width / video_aspect * movie_aspect;
         else if (movie_aspect < video_aspect)
@@ -1409,6 +1424,13 @@ extern "C" void bink_playback_render_centered_frame(void)
         scaled_height = (float)bink_globals.runtime.movie_height;
         if (rasterizer_main_get_video_mode()->fIsWideScreen == 0)
             scaled_height = scaled_height * 0.75f;
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: a movie shown at its own size is sized for the 360's 1152x640 frame: at a custom resolution it keeps its
+        // size on screen, by the menus' authored -> render scale (1 at 1152x640)
+        calculate_authoring_to_target_dimensions_scaling();
+        scaled_width *= g_interface_authoring_to_target_dimensions_scaling.i;
+        scaled_height *= g_interface_authoring_to_target_dimensions_scaling.j;
+#endif
     }
     rectangle2d rect;
     rect.x0 = (short)(((float)display_width - scaled_width) * 0.5f);

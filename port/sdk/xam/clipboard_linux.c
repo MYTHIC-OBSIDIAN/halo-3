@@ -13,13 +13,17 @@
 // clipboard: clipboard.c keeps the port's own.
 #include "clipboard.h"
 #include "../runtime/port_runtime.h"
+#include "../runtime/port_window.h"
 
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
-#include <string.h>
 #include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -520,8 +524,169 @@ static void wait_done(const volatile int *done)
             break;
 }
 
+static int open_cloexec_pipe(int fds[2])
+{
+    if (pipe(fds) != 0)
+        return 0;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return 1;
+}
+
+static int wait_child_bounded(pid_t pid, const struct timespec *deadline)
+{
+    int status = 0;
+    for (;;) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid)
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (r < 0 && errno != EINTR)
+            return 0;
+        if (deadline_passed(deadline)) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            }
+            return 0;
+        }
+        poll(0, 0, 5);
+    }
+}
+
+static void write_pipe_all(int fd, const char *data, unsigned long len)
+{
+    sigset_t mask, old_mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    const int blocked = pthread_sigmask(SIG_BLOCK, &mask, &old_mask) == 0;
+    unsigned long off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w > 0)
+            off += (unsigned long)w;
+        else if (w < 0 && errno == EINTR)
+            continue;
+        else
+            break;
+    }
+    if (blocked) {
+        if (!sigismember(&old_mask, SIGPIPE)) {
+            struct timespec zero = { 0, 0 };
+            while (sigtimedwait(&mask, 0, &zero) > 0) {
+            }
+        }
+        pthread_sigmask(SIG_SETMASK, &old_mask, 0);
+    }
+}
+
+static int run_wl_copy(const char *const argv[], const char *text)
+{
+    int in_fd[2];
+    if (!open_cloexec_pipe(in_fd))
+        return 0;
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(in_fd[0]);
+        close(in_fd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        dup2(in_fd[0], STDIN_FILENO);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        close(in_fd[0]);
+        close(in_fd[1]);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    close(in_fd[0]);
+    write_pipe_all(in_fd[1], text, (unsigned long)strlen(text));
+    close(in_fd[1]);
+    struct timespec deadline;
+    deadline_after(&deadline, PORT_CLIPBOARD_WAIT_MILLISECONDS);
+    return wait_child_bounded(pid, &deadline);
+}
+
+static int run_wl_paste(const char *const argv[], char *out, unsigned long capacity)
+{
+    int out_fd[2];
+    if (!open_cloexec_pipe(out_fd))
+        return 0;
+    fcntl(out_fd[0], F_SETFL, fcntl(out_fd[0], F_GETFL) | O_NONBLOCK);
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(out_fd[0]);
+        close(out_fd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        dup2(out_fd[1], STDOUT_FILENO);
+        close(out_fd[0]);
+        close(out_fd[1]);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    close(out_fd[1]);
+
+    char buf[PORT_CLIPBOARD_MAX];
+    unsigned long total = 0;
+    struct timespec deadline;
+    deadline_after(&deadline, PORT_CLIPBOARD_WAIT_MILLISECONDS);
+    while (total + 1u < sizeof(buf)) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long ms = (long)(deadline.tv_sec - now.tv_sec) * 1000L + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
+        if (ms <= 0)
+            break;
+        struct pollfd pfd;
+        pfd.fd = out_fd[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        const int r = poll(&pfd, 1, (int)ms);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r <= 0)
+            break;
+        ssize_t got = read(out_fd[0], buf + total, (sizeof(buf) - 1u) - total);
+        if (got > 0)
+            total += (unsigned long)got;
+        else if (got == 0 || (got < 0 && errno != EINTR && errno != EAGAIN))
+            break;
+    }
+    close(out_fd[0]);
+    if (!wait_child_bounded(pid, &deadline) || total == 0)
+        return 0;
+    buf[total] = 0;
+    utf8_copy(out, capacity, buf, total);
+    return out[0] != 0;
+}
+
 int port_clipboard_host_set(const char *text)
 {
+    if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND) {
+        if (port_window_wayland_clipboard_set(text))
+            return 1;
+        const char *wl_disp = getenv("WAYLAND_DISPLAY");
+        if (wl_disp != 0 && wl_disp[0] != 0) {
+            const char *const argv[] = { "wl-copy", "--type", "text/plain;charset=utf-8", 0 };
+            if (run_wl_copy(argv, text))
+                return 1;
+        }
+        const char *disp = getenv("DISPLAY");
+        if (disp == 0 || disp[0] == 0)
+            return 0;
+    }
     pthread_mutex_lock(&g_clip.lock);
     int result = 0;
     if (clipboard_running_locked()) {
@@ -538,6 +703,23 @@ int port_clipboard_host_set(const char *text)
 
 int port_clipboard_host_get(char *text, unsigned long capacity)
 {
+    if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND) {
+        const int wl = port_window_wayland_clipboard_get(text, capacity);
+        if (wl >= 0)
+            return wl;
+        const char *wl_disp = getenv("WAYLAND_DISPLAY");
+        if (wl_disp != 0 && wl_disp[0] != 0) {
+            const char *const argv_utf8[] = { "wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", 0 };
+            if (run_wl_paste(argv_utf8, text, capacity))
+                return 1;
+            const char *const argv_plain[] = { "wl-paste", "--no-newline", 0 };
+            if (run_wl_paste(argv_plain, text, capacity))
+                return 1;
+        }
+        const char *disp = getenv("DISPLAY");
+        if (disp == 0 || disp[0] == 0)
+            return 0;
+    }
     pthread_mutex_lock(&g_clip.lock);
     int result = 0;
     if (clipboard_running_locked()) {

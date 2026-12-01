@@ -3,6 +3,10 @@
 
 #include "multithreading/synchronization.h"
 #include "multithreading/synchronization_types.h"
+#ifdef HALO3_64BIT
+#include "networking/logic/storage/network_http_request_queue.h"
+#include "networking/tools/http_client.h"
+#endif
 
 struct s_start_request_queue;
 
@@ -76,12 +80,16 @@ struct s_start_request_queue
     s_start_request_item m_requests[32];
 };
 
+#ifdef HALO3_64BIT
+using s_http_client_request_queue = c_http_client;
+#else
 struct s_http_client_request_queue
 {
     char client_prefix_bytes[0x105c];
     int state;
     bool is_connected() const { return state == 2 || state == 3 || state == 4; }
 };
+#endif
 
 struct s_queue_item
 {
@@ -127,8 +135,42 @@ struct s_network_http_request_queue
     long request_count;
     s_queue_item items[32];
     long server_id;
+#ifdef HALO3_64BIT
+    alignas(long) char server_endpoint_bytes[sizeof(long) + sizeof(unsigned short)];
+#else
     char server_endpoint_bytes[8];
+#endif
     s_http_client_request_queue http_client;
 };
+
+#ifdef HALO3_64BIT
+namespace
+{
+    template<bool matches> struct http_request_queue_layout_check
+    {
+        static_assert(matches, "64-bit HTTP request queue mirror layout");
+    };
+
+    // Explicit instantiation can name the canonical class's private members.
+    template struct http_request_queue_layout_check<
+        sizeof(s_queue_item) == sizeof(c_network_http_request_item) &&
+        __builtin_offsetof(s_network_http_request_queue, queue_type) ==
+            __builtin_offsetof(c_network_http_request_queue, m_queue_type) &&
+        __builtin_offsetof(s_network_http_request_queue, next_request_id) ==
+            __builtin_offsetof(c_network_http_request_queue, m_next_cookie) &&
+        __builtin_offsetof(s_network_http_request_queue, request_count) ==
+            __builtin_offsetof(c_network_http_request_queue, m_request_count) &&
+        __builtin_offsetof(s_network_http_request_queue, items) ==
+            __builtin_offsetof(c_network_http_request_queue, m_requests) &&
+        __builtin_offsetof(s_network_http_request_queue, server_id) ==
+            __builtin_offsetof(c_network_http_request_queue, m_server_token) &&
+        __builtin_offsetof(s_network_http_request_queue, server_endpoint_bytes) ==
+            __builtin_offsetof(c_network_http_request_queue, m_server_address) &&
+        __builtin_offsetof(s_network_http_request_queue, server_endpoint_bytes) + sizeof(long) ==
+            __builtin_offsetof(c_network_http_request_queue, m_server_port) &&
+        __builtin_offsetof(s_network_http_request_queue, http_client) ==
+            __builtin_offsetof(c_network_http_request_queue, m_http_client)>;
+}
+#endif
 
 #endif // NETWORKING_LOGIC_STORAGE_NETWORK_HTTP_REQUEST_QUEUE_INTERNALS_H

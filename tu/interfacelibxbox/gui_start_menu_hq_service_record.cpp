@@ -1,4 +1,10 @@
 // interfacelibxbox/gui_start_menu_hq_service_record.obj: from the records 0x4ae1e0 0x4aea40 0x4aeb28 0x4aeb68 0x4aeba8 0x4aec80 0x4af090 0x4af688 0x4af700 0x4af738 0x4af7b0 0x4af810 0x4af870
+//
+// PC: the service record is the one a profile on Xbox LIVE has (its sidebar's Live entries,
+// Marketplace and Bungie Pro, are not disabled for being offline: the profiles of this build read as allowed on
+// LIVE here, and only here), and a profile's own record shows the rank chosen for it in the launcher
+// (port/sdk/online/xlive_offline.cpp: port_profile_rank), with the EXP and skill that rank takes, Xbox LIVE's ranks
+// being out of reach.
 // @flags /TP /O2 /Oc
 #include "networking/online/online_url_version.h"
 #include "cseries/cseries_unicode.h"
@@ -27,6 +33,7 @@
 #include "interface/experience_grade_types.h"
 #include "interface/ui_allocation_marker_types.h"
 #include "networking/tools/network_blf.h"
+#include "networking/tools/network_blf_payload.h"
 #include "interface/user_interface_allocation.h"
 #include "text/text_group.h"
 #include "interface/user_interface_controller.h"
@@ -344,10 +351,9 @@ void c_gui_start_menu_hq_service_record::update(unsigned long current_millisecon
                 long user_index = controller->get_controller_index();
                 s_player_marketplace_user *user = &g_player_marketplace_users[user_index];
                 user->controller_index = user_index;
-                if (!controller->is_signed_in_to_live() || !user->pending || user->consume_pending || user->offer_id == 0)
-                    datasource->set_disabled_element(0x29c, 0x10250);
-                if (!controller->is_signed_in_to_live())
-                    datasource->set_disabled_element(0x29c, 0x1021d);
+                // PC: the profile reads as allowed on Xbox LIVE here: Marketplace (0x1021d) and Bungie Pro (0x10250) stay
+                (void)controller;
+                (void)user;
             }
             break;
         }
@@ -357,6 +363,10 @@ void c_gui_start_menu_hq_service_record::update(unsigned long current_millisecon
 // @address 0x512a4 k_next_rank_experience_tag
 // @address 0x512d0 k_next_rank_skill_tag
 // @rdata 0x820512a4..0x820512f4
+#include "networking/network_configuration_types.h"
+extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // port/sdk/online/xlive_offline.cpp
+extern "C" unsigned long port_profile_skill(unsigned long user_index); // port/sdk/online/xlive_offline.cpp: the Playlist Rank
+
 extern "C" {
 const wchar_t k_next_rank_experience_tag[] = {
     '<', 'n', 'e', 'x', 't', '-', 'r', 'a', 'n', 'k', '-', 'e', 'x', 'p', 'e', 'r', 'i', 'e', 'n', 'c', 'e', 0
@@ -382,6 +392,26 @@ void c_gui_start_menu_hq_service_record_pane::initialize()
         s_service_record_identity identity;
         user_interface_controller_get_player_configuration(get_any_responding_controller(), 0, &player_configuration);
         service_record_identity_initialize_from_player(&identity, &player_configuration);
+        // PC: the launcher's rank for this profile, with the EXP and skill it takes (the network configuration's)
+        long rank = 0, grade = 0;
+        const e_controller_index controller = get_any_responding_controller();
+        if ((unsigned long)controller < 4 && port_profile_rank((unsigned long)controller, &rank, &grade) &&
+            g_experience_rank_icon_element_handles[rank][grade] != -1)
+        {
+            identity.rank = (e_experience_rank)rank;
+            identity.grade = (e_experience_grade)grade;
+            // the least EXP the rank and grade take, and the highest skill the launcher's Playlist Rank gives (else the
+            // least the rank takes, 1 at the lowest), as the launcher selects them
+            const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
+            long skill = g_network_configuration.rank_experience_thresholds[rank];
+            const unsigned long chosen = port_profile_skill((unsigned long)controller);
+            if (chosen >= 1 && chosen <= 50)
+                skill = (long)chosen;
+            identity.experience = experience > 0 ? experience : 0;
+            identity.highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+            if (identity.games_played < 1000)
+                identity.games_played = 1000;
+        }
         set_service_record_identity(&identity);
     }
 

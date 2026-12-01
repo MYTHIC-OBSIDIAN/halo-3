@@ -1,3 +1,7 @@
+// PC: maps converted from Halo 3 MCC by port/tools/mcc-convert carry no Bungie RSA
+// signature (they cannot); their header's signature[] begins with the converter's marker instead, and for them the
+// signature checks of the header and of the loaded tag sections are skipped, and a converted multiplayer map may be
+// as large as the slots cache_files_windows.cpp keeps for it. Retail maps are verified as on the 360.
 // blamlibxbox/cache_files.obj: from the records 0x82308 0x87af0 0xf17b8 0x1a0e60 0x1a1060 0x1a10b0 0x1a11d0 0x1a17e8 0x1a18d0 0x1a1948 0x1a19d0 0x1a1a30 0x1a1b68 0x1a1c60 0x1a1cf0 0x1f04d8 0x1f5de0 0x1f5e98 0x219bc0 0x2af458
 // @flags /TP /O2 /Oc
 #include "game/game_engine_waypoint_constants.h"
@@ -510,10 +514,26 @@ static __forceinline void cache_files_header_construct(s_cache_file_header *head
     header->ranges[5].start = 0;
     header->ranges[5].size = 0;
 }
+#if !defined(_XBOX) || defined(__clang__)
+// PC: "MCC->360 CONVERTED MAP (UNSIGNED)" at the start of signature[] (port/tools/mcc-convert/mapfile.py MARKER)
+extern "C" const unsigned long k_converted_map_slot_size; // cache_files_windows.cpp
+extern "C" void port_write_error(const char *text);         // the port's log (halo3.log)
+static bool cache_file_header_is_converted_map(const s_cache_file_header *header)
+{
+    static const char k_marker[] = "MCC->360 CONVERTED MAP (UNSIGNED)";
+    return memcmp(header->signature, k_marker, sizeof(k_marker) - 1) == 0;
+}
+#endif
+
 // @address 0x1a10b0 cache_file_header_verify_signature
 extern "C" unsigned char cache_file_header_verify_signature(const s_cache_file_header *header)
 {
     bool result = false;
+#if !defined(_XBOX) || defined(__clang__)
+    if (header->header_signature == k_cache_file_header_signature && header->footer_signature == k_cache_file_footer_signature &&
+        cache_file_header_is_converted_map(header))
+        return true;
+#endif
     if (header->header_signature == k_cache_file_header_signature && header->footer_signature == k_cache_file_footer_signature)
     {
         s_cache_file_header copy;
@@ -631,6 +651,11 @@ bool cache_file_header_verify(const s_cache_file_header *game_state_header, cons
                 if (game_state_header->scenario_type >= 0 && game_state_header->scenario_type < 5)
                 {
                     maximum_size = (long)cache_file_get_max_file_size(game_state_header->scenario_type);
+#if !defined(_XBOX) || defined(__clang__)
+                    // PC: a converted multiplayer map may fill the larger slots kept for it (cache_files_windows.cpp)
+                    if (game_state_header->scenario_type == _scenario_type_multiplayer && cache_file_header_is_converted_map(game_state_header))
+                        maximum_size = (long)k_converted_map_slot_size;
+#endif
                     if (game_state_header->file_size > maximum_size)
                         message.print("was too large for its scenario type (%d, should be within [0, %d])", game_state_header->file_size, maximum_size);
                     else if (strlen(game_state_header->name) >= 32)
@@ -649,6 +674,14 @@ bool cache_file_header_verify(const s_cache_file_header *game_state_header, cons
     }
     else
         message.print("tag memory size invalid (%d, should be within [0, %d]", tag_memory_size, g_cache_tag_memory_end - g_cache_tag_memory_base);
+#if !defined(_XBOX) || defined(__clang__)
+    if (!result) {
+        // PC: the reason a cache file is refused, in the log (the 360 kept it for its debug output)
+        c_static_string<256> line;
+        line.print("port: cache file %s %s\n", file_name ? file_name : "", message.get_string());
+        port_write_error(line.get_string());
+    }
+#endif
     return result;
 }
 
@@ -789,6 +822,11 @@ bool scenario_tags_load(const char *scenario_path)
                     memcpy(security->signature, cache_file_globals_get_header()->signature, sizeof(security->signature));
                     main_update_idle_tasks();
                     s_cache_file_security_globals *verified = cache_file_get_security_globals();
+#if !defined(_XBOX) || defined(__clang__)
+                    if (cache_file_header_is_converted_map(cache_file_globals_get_header()))
+                        success = true;   // PC: a converted map: no signature to check (its sections are hashed as usual)
+                    else
+#endif
                     success = security_verify_signature(&verified->hash, verified->signature);
                     if (success)
                         verified->valid = true;

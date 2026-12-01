@@ -7,6 +7,8 @@ struct s_game_results_statistic
 {
     union
     {
+        // flag is bit 0 and value the high 15 bits (game_results_encode_statistics: packed & 1, packed >> 1);
+        // MSB-first on the console, LSB-first on x86.
         struct
         {
             // flag is bit 0 and value the high 15 bits: MSB-first on the console, LSB-first on the PC.

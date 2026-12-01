@@ -403,6 +403,40 @@ int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STO
     return 1;
 }
 
+static port_dword port_storage_write_path(const char *xbox_path, const void *data, port_dword size, int atomic)
+{
+    if (size != 0 && data == 0)
+        return PORT_ERROR_INVALID_PARAMETER;
+    char path[PORT_STORAGE_PATH];
+    unsigned long error = 0;
+    if (!port_storage_path(xbox_path, PORT_STORAGE_WRITE, path, &error))
+        return (port_dword)error;
+    return atomic
+        ? (port_dword)port_host_write_file_atomic(path, data, size)
+        : (port_dword)port_host_write_file_durable(path, data, size);
+}
+
+port_dword PORT_MS_ABI port_storage_write_file_durable(const char *xbox_path, const void *data, port_dword size)
+{
+    return port_storage_write_path(xbox_path, data, size, 0);
+}
+
+port_dword PORT_MS_ABI port_storage_write_file_atomic(const char *xbox_path, const void *data, port_dword size)
+{
+    return port_storage_write_path(xbox_path, data, size, 1);
+}
+
+port_dword PORT_MS_ABI port_storage_rename_replace(const char *xbox_from, const char *xbox_to)
+{
+    char from_path[PORT_STORAGE_PATH];
+    char to_path[PORT_STORAGE_PATH];
+    unsigned long error = 0;
+    if (!port_storage_path(xbox_from, PORT_STORAGE_WRITE, from_path, &error) ||
+        !port_storage_path(xbox_to, PORT_STORAGE_WRITE, to_path, &error))
+        return (port_dword)error;
+    return (port_dword)port_host_rename_file(from_path, to_path);
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Xbox utility-drive and disc volume APIs.
 

@@ -102,6 +102,12 @@ public:
         transparent_sorted_order.set_count((unsigned short)m_total_transparent_count);
     }
 
+#ifdef HALO3_64BIT
+    static const long k_maximum_transparent_count = 2048;
+#else
+    static const long k_maximum_transparent_count = 1024;
+#endif
+
 private:
     friend long render_transparents_compute_side_votes(unsigned short index_a, unsigned short index_b);
     friend bool render_objects_add_transparent_element(const real_point3d *point, const real_plane3d *plane, float bias,
@@ -119,9 +125,9 @@ private:
 
     static long m_current_marker_index;
     static s_transparency_marker m_markers[6];
-    static c_static_array<s_transparent_types, 1024> transparents;
+    static c_static_array<s_transparent_types, k_maximum_transparent_count> transparents;
     static long m_total_transparent_count;
-    static c_sorter<s_transparent_types, 1024> transparent_sorted_order;
+    static c_sorter<s_transparent_types, k_maximum_transparent_count> transparent_sorted_order;
 };
 
 // The transparent sort mode: 2 orders a planar transparent against a non-planar one by which side of the plane

@@ -118,7 +118,7 @@ void complete_overlapped(PXOVERLAPPED overlapped, DWORD result, DWORD extended, 
 }
 
 // A message box answered: the button (XMB_CANCELID for B), then ERROR_SUCCESS / ERROR_CANCELLED.
-void message_box_done(guide_request *request, int result, unsigned long value)
+void message_box_done(guide_request *request, int result, unsigned int value)
 {
     s_pending *pending = (s_pending *)request->context;
     const bool chosen = result == GUIDE_RESULT_CHOSEN;
@@ -132,7 +132,7 @@ void message_box_done(guide_request *request, int result, unsigned long value)
 
 // A device chosen; backing out is XAM's ERROR_FUNCTION_FAILED whose extended error is ERROR_CANCELLED itself (what the
 // game's selector task tests for), the device id left alone.
-void device_selector_done(guide_request *request, int result, unsigned long value)
+void device_selector_done(guide_request *request, int result, unsigned int value)
 {
     s_pending *pending = (s_pending *)request->context;
     PXOVERLAPPED overlapped = pending->overlapped;

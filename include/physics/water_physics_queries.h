@@ -7,11 +7,9 @@ class phys_bvh_primitive_info;
 template<class T> class phys_array;
 
 extern "C" void phys_bvh_sphere_vm_query_sphere(const phys_bvh_bytecode *code, const phys_sphere &sphere, phys_array<phys_bvh_primitive_info> *hits);
-#if defined(_XBOX) && !defined(__clang__)
-extern "C" long object_get_water_properties_index(long object_index);
-#else
+// PC port: tu/objectslibxbox/objects.cpp defines this returning bool (1-byte %al on i686);
+// declaring it long left upper 24 bits of %eax dirty with object_index, breaking water physics.
 extern "C" bool object_get_water_properties_index(long object_index);
-#endif
 
 #include "game/game_time_types.h"
 #include "cache/restricted_address.h"

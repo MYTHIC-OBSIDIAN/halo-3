@@ -130,7 +130,7 @@ _Static_assert(sizeof(lan_xnqosinfo) == (sizeof(void *) == 8 ? 28 : PORT_LAN_XNQ
 
 // Limits: the XNetStartupParams the title passes, capped at what these tables hold.
 #define LAN_SOCKET_LIMIT 16
-#define LAN_INBOX_SLOTS 64
+#define LAN_INBOX_SLOTS 512
 #define LAN_KEY_LIMIT 16
 #define LAN_PEER_LIMIT 64
 #define LAN_ENDPOINT_LIMIT 64
@@ -203,7 +203,7 @@ typedef struct lan_relay {
     u16 port, token_size;
     u64 xuid, next_register_us;
     u8 token[RELAY_TOKEN_LIMIT], nonce[8];
-    int ready, awaiting_ack;
+    int ready, awaiting_ack, missed_acks;
 } lan_relay;
 
 // The broadcasts already taken from a console: a broadcast reaches a console once per path (255.255.255.255, each
@@ -1007,6 +1007,11 @@ static int relay_send(const u8 *wire, u32 size)
 static void relay_register(u64 now)
 {
     lan_relay *relay = &g_lan.relay;
+    if (relay->awaiting_ack) {
+        relay->missed_acks++;
+        if (relay->missed_acks >= 3)
+            relay->ready = 0;
+    }
     u8 wire[30 + RELAY_TOKEN_LIMIT];
     relay_header(wire, RELAY_REGISTER);
     put64(wire + 12, relay->xuid);
@@ -1760,6 +1765,7 @@ static void receive_datagram(const u8 *wire, u32 size, u32 address, u16 port, u6
         copy(g_lan.xnaddr + XNADDR_ONLINE, g_lan.mac, 6);
         relay->ready = 1;
         relay->awaiting_ack = 0;
+        relay->missed_acks = 0;
         touch();
         return;
     }
@@ -1806,6 +1812,8 @@ static void relay_tick(u64 now, u64 *next)
         *next = g_lan.relay.next_register_us;
     for (int i = 0; i < LAN_ENDPOINT_LIMIT; i++) {
         lan_endpoint *e = &g_lan.endpoints[i];
+        if (!e->used)
+            continue;
         if (e->pings_left != 0 && now >= e->next_ping_us) {
             relay_punch_direct(RELAY_PUNCH_PING, e->public_address, e->public_port);
             e->pings_left--;
@@ -1925,6 +1933,8 @@ int port_lan_startup(const unsigned char *params)
     // XNetStartupParams: zero fields take the Xbox's defaults
     g_lan.socket_limit = minimum(startup_value(params, 2, 8), LAN_SOCKET_LIMIT);
     g_lan.receive_buffer = startup_value(params, 4, 16) * 1024;
+    if (g_lan.receive_buffer < 512u * 1024u)
+        g_lan.receive_buffer = 512u * 1024u;
     g_lan.key_limit = minimum(startup_value(params, 6, 8), LAN_KEY_LIMIT);
     g_lan.peer_limit = minimum(startup_value(params, 7, 32), LAN_PEER_LIMIT);
     g_lan.qos_data_limit = minimum(startup_value(params, 8, 64) * 4, LAN_QOS_DATA_LIMIT);

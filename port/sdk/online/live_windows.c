@@ -668,26 +668,40 @@ void live_host_wake_all(void) { host_WakeAllConditionVariable(&g_live_condition)
 typedef struct {
     void (*entry)(void *);
     void *arg;
+    unsigned int in_use;
 } live_thread_start;
 
-static live_thread_start g_thread_slots[8];
-static unsigned int g_thread_slot_idx;
+#define LIVE_THREAD_SLOTS 32u
+static live_thread_start g_thread_slots[LIVE_THREAD_SLOTS];
 
 static unsigned long __stdcall live_thread_trampoline(void *p)
 {
     live_thread_start *s = (live_thread_start *)p;
-    s->entry(s->arg);
+    void (*entry)(void *) = s->entry;
+    void *arg = s->arg;
+    __atomic_store_n(&s->in_use, 0u, __ATOMIC_RELEASE);
+    entry(arg);
     return 0;
 }
 
 int live_host_thread_start(void (*entry)(void *), void *arg)
 {
-    unsigned int idx = __atomic_fetch_add(&g_thread_slot_idx, 1, __ATOMIC_RELAXED) & 7u;
-    g_thread_slots[idx].entry = entry;
-    g_thread_slots[idx].arg = arg;
-    void *h = host_CreateThread(0, 0, live_thread_trampoline, &g_thread_slots[idx], 0, 0);
-    if (h == 0)
+    live_thread_start *slot = 0;
+    for (unsigned int i = 0; i < LIVE_THREAD_SLOTS; i++) {
+        if (__atomic_exchange_n(&g_thread_slots[i].in_use, 1u, __ATOMIC_ACQ_REL) == 0u) {
+            slot = &g_thread_slots[i];
+            break;
+        }
+    }
+    if (slot == 0)
         return -1;
+    slot->entry = entry;
+    slot->arg = arg;
+    void *h = host_CreateThread(0, 0, live_thread_trampoline, slot, 0, 0);
+    if (h == 0) {
+        __atomic_store_n(&slot->in_use, 0u, __ATOMIC_RELEASE);
+        return -1;
+    }
     host_CloseHandle(h);
     return 0;
 }
@@ -698,31 +712,56 @@ void live_host_sleep_ms(unsigned int ms) { host_Sleep(ms); }
 
 int live_host_read_file(const char *path, char *buffer, unsigned int capacity)
 {
+    if (capacity == 0)
+        return -1;
     // Share reads and allow an atomic replacement while this handle still reads the previous record.
     void *h = host_CreateFileA(path, 0x80000000ul, 5ul, 0, 3ul, 0x80ul, 0);
     if (h == (void *)(int)-1)
         return -1;
-    unsigned long n = 0;
-    int ok = host_ReadFile(h, buffer, capacity - 1, &n, 0);
+    unsigned int total = 0;
+    int ok = 1;
+    while (total + 1 < capacity) {
+        unsigned long n = 0;
+        if (!host_ReadFile(h, buffer + total, capacity - 1 - total, &n, 0)) {
+            ok = 0;
+            break;
+        }
+        if (n == 0)
+            break;
+        total += (unsigned int)n;
+    }
     host_CloseHandle(h);
     if (!ok)
         return -1;
-    buffer[n] = 0;
-    return (int)n;
+    buffer[total] = 0;
+    return (int)total;
 }
+
+static unsigned int g_write_seq;
 
 int live_host_write_file(const char *path, const char *data, unsigned int size)
 {
     char temporary[1024];
     unsigned int len = 0;
-    while (path[len] != 0 && len + sizeof(".tmp") <= sizeof(temporary))
+    while (path[len] != 0 && len + 24u < sizeof(temporary))
         len++;
-    if (len == 0 || len + sizeof(".tmp") > sizeof(temporary))
+    if (len == 0 || path[len] != 0)
         return -1;
     __builtin_memcpy(temporary, path, len);
-    __builtin_memcpy(temporary + len, ".tmp", sizeof(".tmp"));
-    // CREATE_NEW, with the data directory's inherited ACL and a non-inheritable handle.
-    void *h = host_CreateFileA(temporary, 0x40000000ul, 0ul, 0, 1ul, 0x80ul, 0);
+    __builtin_memcpy(temporary + len, ".tmp.", 5);
+    len += 5;
+    unsigned int seq = __atomic_fetch_add(&g_write_seq, 1u, __ATOMIC_RELAXED);
+    char digits[12];
+    unsigned int dc = 0;
+    do {
+        digits[dc++] = (char)('0' + (seq % 10u));
+        seq /= 10u;
+    } while (seq != 0u);
+    while (dc > 0u)
+        temporary[len++] = digits[--dc];
+    temporary[len] = 0;
+    // CREATE_ALWAYS (2) with a unique per-write suffix so leftover .tmp files from a prior crash never wedge saves.
+    void *h = host_CreateFileA(temporary, 0x40000000ul, 0ul, 0, 2ul, 0x80ul, 0);
     if (h == (void *)(int)-1)
         return -1;
     unsigned int total = 0;

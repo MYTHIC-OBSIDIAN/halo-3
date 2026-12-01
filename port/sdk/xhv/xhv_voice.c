@@ -105,7 +105,7 @@ static int host_audio_allowed(void)
     if (backend == 0 || *backend == 0)
         return 1;
     return text_equals(backend, "pulse") || text_equals(backend, "alsa") || text_equals(backend, "pipe") ||
-           text_equals(backend, "winmm");
+           text_equals(backend, "wasapi") || text_equals(backend, "winmm") || text_equals(backend, "auto");
 }
 
 // ---- the test voice: a glottal pulse train through three formant resonators, syllables and pauses ------------------
@@ -387,6 +387,7 @@ static void capture_main(void)
             if (result < 0) {
                 xhv_host_log("xhv: the microphone failed; voice capture stops\n");
                 atomic_store(&g_local[0].talking, 0u);
+                atomic_store(&g_capture.headset_mask, 0u);
                 atomic_store(&g_capture.failed, 1u);
                 return;
             }
@@ -495,10 +496,11 @@ static void apply_source_locked(int initial)
     }
 
     if (g_capture.source != k_source_none) {
+        atomic_store(&g_capture.headset_mask, 1u);
         if (xhv_host_thread_start(capture_main)) {
             g_capture.running = 1;
-            atomic_store(&g_capture.headset_mask, 1u);
         } else {
+            atomic_store(&g_capture.headset_mask, 0u);
             xhv_host_log("xhv: no capture thread; voice off\n");
             if (g_capture.source == k_source_microphone)
                 xhv_host_capture_close();

@@ -652,9 +652,8 @@ static void guide_draw(guide_window *w)
     const int width = (w->width - 2 * GUIDE_MARGIN - (count - 1) * GUIDE_PAD) / count;
     for (int i = 0; i < w->view.pane_count; i++)
         guide_draw_pane(w, i, GUIDE_MARGIN + i * (width + GUIDE_PAD), width);
-    static const char k_keys[] = "Enter: Select   Esc: Back   Home: Close";
-    static const char k_keys_panes[] = "Enter: Select   Esc: Back   Tab: Next controller   Home: Close";
-    const char *keys = w->view.pane_count > 1 ? k_keys_panes : k_keys;
+    const int closes = w->view.pane_count > 0 && w->view.panes[0].depth == 0;
+    const char *keys = closes ? "Enter: Select   Esc: Close" : "Enter: Select   Esc: Back";
     g_xg.XSetForeground(w->display, w->gc, w->dim);
     guide_draw_text(w, GUIDE_MARGIN, w->height - GUIDE_MARGIN - w->font->descent, keys, strlen(keys));
     g_xg.XCopyArea(w->display, w->buffer, w->window, w->gc, 0, 0, (unsigned)w->width, (unsigned)w->height, 0, 0);
@@ -724,8 +723,8 @@ static int guide_window_open(guide_window *w)
                                       : GUIDE_SINGLE_WIDTH;
     w->height = GUIDE_HEIGHT;
 
-    // centred over the game window
-    const x_window game = (x_window)port_window_native_window();
+    // centred over the game window (when the game window itself is X11)
+    const x_window game = port_window_system() == PORT_WINDOW_SYSTEM_XLIB ? (x_window)port_window_native_window() : 0;
     int x = 0, y = 0;
     x_window ignored_root = 0, ignored_child = 0;
     int game_x = 0, game_y = 0;

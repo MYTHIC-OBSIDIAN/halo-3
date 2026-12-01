@@ -8,11 +8,15 @@
 enum
 {
 #ifdef HALO3_64BIT
-    k_startup_pool_size = 0x258a0,
-    k_runtime_pool_size = 0x385070,
-    k_overflow_pool_size = 0xc90,
-    k_2nd_overflow_pool_size = 0xc90,
+    k_startup_pool_memory_size = 0x4a000,
+    k_overflow_pool_default_memory_size = 0x190000,
+    k_startup_pool_size = 0x4b000,
+    k_runtime_pool_size = 0x802000,
+    k_overflow_pool_size = 0x1000,
+    k_2nd_overflow_pool_size = 0x1000,
 #else
+    k_startup_pool_memory_size = 0x24c00,
+    k_overflow_pool_default_memory_size = 0xc8000,
     k_startup_pool_size = 0x25680,
     k_runtime_pool_size = 0x384e10,
     k_overflow_pool_size = 0xa70,
@@ -34,7 +38,11 @@ struct s_havok_memory_globals
     phys_memory *second_overflow_pool;
     char *overflow_pool_memory;
     long overflow_pool_memory_size;
-    char overflow_pool_default_memory[0xc8000];
+#ifdef HALO3_64BIT
+    __declspec(align(16)) char overflow_pool_default_memory[k_overflow_pool_default_memory_size];
+#else
+    char overflow_pool_default_memory[k_overflow_pool_default_memory_size];
+#endif
 };
 
 typedef char havok_globals_startup_offset[(sizeof(void *) != 4 || ((offsetof(s_havok_memory_globals, startup_pool) == 0x3ab998))) ? 1 : -1];

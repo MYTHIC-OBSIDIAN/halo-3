@@ -152,6 +152,51 @@ static __forceinline bool material_effects_effect_type_is_looping(e_effect_type 
     return result;
 }
 
+// tmp/probe (material audio): HALO3_AUDIO_TRACE=1 logs every material effect lookup ("game: mfx") and dumps the
+// globals material table once ("game: matg").
+extern "C" int port_audio_trace_enabled(void);
+extern "C" unsigned port_audio_trace_time_ms(void);
+extern "C" void port_audio_log(const char *text);
+static int probe_mfx_enabled()
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        enabled = port_audio_trace_enabled();
+        if (enabled) {
+            for (long i = 0; i < global_game_globals->materials.count(); i++) {
+                s_global_material_definition *m = TAG_BLOCK_GET_ELEMENT(&global_game_globals->materials, i, s_global_material_definition);
+                char text[600];
+                long n = 0;
+                n += strlen(csnzprintf(text, sizeof(text), "game: matg %ld id=%08lx parent=%d flags=%x foot=%d snd=", i,
+                    (unsigned long)m->material_id, (int)m->parent_material_type.m_index, (unsigned)m->flags, (int)(m->material_effects.index & 0xffff)));
+                for (long s = 0; s < 17; s++)
+                    n += strlen(csnzprintf(text + n, sizeof(text) - n, "%d%s", m->sounds[s].index == NONE ? -1 : (int)(m->sounds[s].index & 0xffff), s < 16 ? "," : ""));
+                csnzprintf(text + n, sizeof(text) - n, " inherit=%lx\n", (unsigned long)m->sweetener_inheritance_flags);
+                port_audio_log(text);
+            }
+        }
+    }
+    return enabled;
+}
+static void probe_mfx_trace(bool skip, const real_point3d *point, long foot, c_global_material_type material_type,
+    c_global_material_type target, bool underwater, long effect_type, long sweetener_size, const long *out,
+    const s_material_effect_material *em, const s_material_effect_material *sm)
+{
+    if (!probe_mfx_enabled())
+        return;
+    char text[400];
+    csnzprintf(text, sizeof(text),
+        "game: mfx %u type=%ld sw=%ld foot=%d mat=%d target=%d uw=%d skip=%d pos=%.2f/%.2f/%.2f em=%d/%d sm=%d/%d out=%d,%d,%d,%d,%d,%d,%d\n",
+        port_audio_trace_time_ms(), effect_type, sweetener_size, foot == NONE ? -1 : (int)(foot & 0xffff), (int)material_type.m_index,
+        (int)target.m_index, (int)underwater, (int)skip, point->x, point->y, point->z,
+        em ? (int)em->global_material_type.m_index : -9, em ? (int)em->sweetener_mode : -9,
+        sm ? (int)sm->global_material_type.m_index : -9, sm ? (int)sm->sweetener_mode : -9,
+        (int)(out[0] == NONE ? -1 : out[0] & 0xffff), (int)(out[1] == NONE ? -1 : out[1] & 0xffff), (int)(out[2] == NONE ? -1 : out[2] & 0xffff),
+        (int)(out[3] == NONE ? -1 : out[3] & 0xffff), (int)(out[4] == NONE ? -1 : out[4] & 0xffff), (int)(out[5] == NONE ? -1 : out[5] & 0xffff),
+        (int)(out[6] == NONE ? -1 : out[6] & 0xffff));
+    port_audio_log(text);
+}
+
 // @address 0xf64d0 ?material_effect_find_effects@@YAX_NPBTreal_point3d@@JVc_global_material_type@@20W4e_effect_type@@W4e_sweetener_size@@PAJ@Z
 void material_effect_find_effects(bool skip_proximity_check, const real_point3d *point, long material_effects_index,
     c_global_material_type material_type, c_global_material_type target_material_type, bool underwater, e_effect_type effect_type,
@@ -269,4 +314,6 @@ void material_effect_find_effects(bool skip_proximity_check, const real_point3d 
     }
     if (material_definition && sweetener_size != NONE)
         out_values[6] = material_definition->default_sounds[sweetener_size].index;
+    probe_mfx_trace(skip_proximity_check, point, material_effects_index, material_type, target_material_type, underwater,
+        (long)effect_type, (long)sweetener_size, out_values, effect_material, sweetener_material);
 }

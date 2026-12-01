@@ -40,6 +40,8 @@
 #include "main/game_preferences.h"
 #include "saved_games/saved_film.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
+#include "interface/user_interface_clock.h"
 #include "game/map_variant.h"
 #include "saved_games/game_state.h"
 #include "interface/user_interface_error_manager.h"
@@ -502,26 +504,68 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
         long difficulty = -1;
         long primary_skulls = 0;
         long secondary_skulls = 0;
+        long metagame_scoring = 0;
         unsigned short insertion_point = 0;
         bool setup_valid = false;
-        if (user_interface_squad_get_player_count() == 1) {
-            for (long controller_index = 0; controller_index < 4; controller_index++) {
+        const long max_coop_players = saved_game_files_get_max_coop_players();
+        long target_players = 0;
+        if (user_interface_squad_exists()) {
+            long total = user_interface_squad_get_player_count();
+            if (total == 0) {
+                for (long i = 0; i < 4; ++i) {
+                    if (pregame_setup_controller_in_use(controller_get((e_controller_index)i)))
+                        ++target_players;
+                }
+            } else if (total >= 1 && total <= max_coop_players && user_interface_squad_get_local_player_count() == total) {
+                target_players = total;
+            }
+        } else {
+            for (long i = 0; i < 4; ++i) {
+                if (pregame_setup_controller_in_use(controller_get((e_controller_index)i)))
+                    ++target_players;
+            }
+        }
+        if (target_players >= 1 && target_players <= max_coop_players) {
+            long preferred = g_user_interface_globals.active_controller.peek();
+            if ((unsigned long)preferred < 4 &&
+                pregame_setup_controller_in_use(controller_get((e_controller_index)preferred)) &&
+                saved_game_files_controller_can_persist(preferred))
+            {
+                new (&options_buffer) game_options;
+                if (saved_game_files_read_game_options_for_player_count(
+                        (e_controller_index)preferred, target_players, (game_options *)&options_buffer))
+                {
+                    setup_valid = true;
+                    campaign_id = options_buffer.options().campaign_id;
+                    map_id = options_buffer.options().map_id;
+                    difficulty = options_buffer.options().campaign_difficulty;
+                    primary_skulls = options_buffer.options().primary_skulls;
+                    secondary_skulls = options_buffer.options().secondary_skulls;
+                    metagame_scoring = options_buffer.options().campaign_metagame_scoring;
+                    insertion_point = options_buffer.options().campaign_insertion_point;
+                }
+            }
+            for (long controller_index = 0; !setup_valid && controller_index < 4; controller_index++) {
+                if (controller_index == preferred)
+                    continue;
                 c_controller_interface *controller = controller_get((e_controller_index)controller_index);
-                if (pregame_setup_controller_in_use(controller)) {
+                if (pregame_setup_controller_in_use(controller) &&
+                    saved_game_files_controller_can_persist(controller_index))
+                {
                     new (&options_buffer) game_options;
-                    if (game_state_read_game_options_from_persistent_storage_blocking((e_controller_index)controller_index, (game_options *)&options_buffer)) {
+                    if (saved_game_files_read_game_options_for_player_count(
+                            (e_controller_index)controller_index, target_players, (game_options *)&options_buffer))
+                    {
                         setup_valid = true;
                         campaign_id = options_buffer.options().campaign_id;
                         map_id = options_buffer.options().map_id;
                         difficulty = options_buffer.options().campaign_difficulty;
                         primary_skulls = options_buffer.options().primary_skulls;
                         secondary_skulls = options_buffer.options().secondary_skulls;
+                        metagame_scoring = options_buffer.options().campaign_metagame_scoring;
                         insertion_point = options_buffer.options().campaign_insertion_point;
+                        break;
                     }
-                    else {
-                        saved_game_files_delete_personal_storage(controller_index);
-                    }
-                    break;
                 }
             }
         }
@@ -569,7 +613,7 @@ extern "C" void gui_pregame_setup_manager_apply_pending_setup(c_gui_pregame_setu
                 network_squad_session_set_map(_campaign_id_pre_game_fallback, _map_id_pre_game_fallback, map_name);
         }
         network_squad_session_set_campaign_difficulty((e_campaign_difficulty_level)difficulty);
-        network_squad_session_set_campaign_metagame_scoring(0);
+        network_squad_session_set_campaign_metagame_scoring(metagame_scoring);
         network_squad_session_set_primary_skulls(primary_skulls);
         network_squad_session_set_secondary_skulls(secondary_skulls);
         network_squad_session_set_campaign_insertion_point(insertion_point);

@@ -275,15 +275,9 @@ unsigned long port_host_read_file(const char *path, void *buffer, unsigned long 
     return PORT_ERROR_SUCCESS;
 }
 
-unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
+unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
 {
-    char temporary[PORT_STORAGE_PATH];
-    unsigned long len = port_w_strlen(path);
-    if (len + 5 > sizeof(temporary))
-        return PORT_ERROR_GEN_FAILURE;
-    __builtin_memcpy(temporary, path, len);
-    __builtin_memcpy(temporary + len, ".tmp", 5);
-    void *file = host_CreateFileA(temporary, PORT_GENERIC_WRITE, 0, 0, PORT_CREATE_ALWAYS, PORT_FILE_ATTRIBUTE_NORMAL, 0);
+    void *file = host_CreateFileA(path, PORT_GENERIC_WRITE, 0, 0, PORT_CREATE_ALWAYS, PORT_FILE_ATTRIBUTE_NORMAL, 0);
     if (file == PORT_INVALID_HANDLE)
         return port_last_error_or_failure();
     unsigned long err = PORT_ERROR_SUCCESS;
@@ -300,9 +294,23 @@ unsigned long port_host_write_file_atomic(const char *path, const void *data, un
         err = port_last_error_or_failure();
     if (!host_CloseHandle(file) && err == PORT_ERROR_SUCCESS)
         err = port_last_error_or_failure();
-    if (err == PORT_ERROR_SUCCESS &&
-        !host_MoveFileExA(temporary, path, PORT_MOVEFILE_REPLACE_EXISTING | PORT_MOVEFILE_WRITE_THROUGH))
-        err = port_last_error_or_failure();
+    if (err != PORT_ERROR_SUCCESS)
+        host_DeleteFileA(path);
+    return err;
+}
+
+unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
+{
+    char temporary[PORT_STORAGE_PATH];
+    unsigned long len = port_w_strlen(path);
+    if (len + 5 > sizeof(temporary))
+        return PORT_ERROR_GEN_FAILURE;
+    __builtin_memcpy(temporary, path, len);
+    __builtin_memcpy(temporary + len, ".tmp", 5);
+    unsigned long err = port_host_write_file_durable(temporary, data, size);
+    if (err != PORT_ERROR_SUCCESS)
+        return err;
+    err = port_host_rename_file(temporary, path);
     if (err != PORT_ERROR_SUCCESS)
         host_DeleteFileA(temporary);
     return err;

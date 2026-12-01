@@ -93,8 +93,8 @@ void network_bandwidth_notify_live_service_qos_measurement(const s_transport_qos
     history->qos_count++;
     ::network_bandwidth_update_estimate();
     if (network_bandwidth_globals.estimated &&
-        transport_qos_result->bandwidth_upstream_bps >
-            network_bandwidth_globals.bandwidth + network_bandwidth_globals.settings->dispute_margin)
+        (int64)transport_qos_result->bandwidth_upstream_bps >
+            (int64)network_bandwidth_globals.bandwidth + (int64)network_bandwidth_globals.settings->dispute_margin)
     {
       network_bandwidth_globals.history->disputes++;
       ::network_bandwidth_update_estimate();
@@ -104,6 +104,11 @@ void network_bandwidth_notify_live_service_qos_measurement(const s_transport_qos
 
 long network_bandwidth_compute_average(long sample_count, const long *samples)
 {
+    if (sample_count <= 0)
+        return 0;
+    if (sample_count > 128)
+        sample_count = 128;
+
     long sorted[128];
     long sorted_count;
     long trim_count = (long)((float)sample_count * network_bandwidth_globals.settings->trim_fraction);
@@ -120,16 +125,26 @@ long network_bandwidth_compute_average(long sample_count, const long *samples)
             }
             sorted_count++;
         }
+        if (trim_count * 2 >= sorted_count)
+            trim_count = (sorted_count - 1) / 2;
         sorted_count = sorted_count - trim_count * 2;
-        memmove(sorted, sorted + trim_count, sorted_count * 4);
+        if (trim_count > 0 && sorted_count > 0)
+            memmove(sorted, sorted + trim_count, sorted_count * 4);
     } else {
         memcpy(sorted, samples, sample_count * 4);
         sorted_count = sample_count;
     }
-    long sum = 0;
+    if (sorted_count <= 0)
+        return 0;
+    int64 sum = 0;
     for (long sorted_index = 0; sorted_index < sorted_count; sorted_index++)
-        sum += sorted[sorted_index];
-    return sum / sorted_count;
+        sum += (int64)sorted[sorted_index];
+    int64 avg = sum / (int64)sorted_count;
+    if (avg > 0x7fffffff)
+        return 0x7fffffff;
+    if (avg < 0)
+        return 0;
+    return (long)avg;
 }
 
 static __forceinline long network_bandwidth_system_time() {
@@ -159,7 +174,7 @@ void network_bandwidth_tracking_end(void)
   if (network_bandwidth_globals.tracking) {
     if (network_bandwidth_sample_get(network_bandwidth_globals.observer, &ratio, &first, &second) && network_bandwidth_globals.history) {
       long start = network_bandwidth_globals.last_time;
-      bool due = network_bandwidth_system_time() - start >= network_bandwidth_globals.settings->interval;
+      bool due = (long)((unsigned long)network_bandwidth_system_time() - (unsigned long)start) >= network_bandwidth_globals.settings->interval;
       bool low = ratio < network_bandwidth_globals.settings->ratio;
       if (due && !low && (first < network_bandwidth_globals.bandwidth || second < network_bandwidth_globals.bandwidth))
         due = false;
@@ -188,10 +203,10 @@ static __forceinline void network_bandwidth_set_estimated_bandwidth(c_network_ob
 {
   if (!observer->m_bandwidth_locked) {
     if (bandwidth == -1) {
-      observer->m_bandwidth_bps = 0x100000;
+      observer->m_bandwidth_bps = 0x1000000; // PC broadband: 16 Mbps default (was 1 Mbps)
       observer->m_stream_low_bandwidth = true;
     } else {
-      observer->m_bandwidth_bps = MIN(MAX(bandwidth, observer->m_configuration->stream_minimum_estimated_bandwidth_bps), 0x100000);
+      observer->m_bandwidth_bps = MIN(MAX(bandwidth, observer->m_configuration->stream_minimum_estimated_bandwidth_bps), 0x1000000);
       observer->m_stream_low_bandwidth = estimated;
     }
     observer->reset_bandwidth();
@@ -213,13 +228,15 @@ void network_bandwidth_update_estimate(void)
     if (network_bandwidth_globals.history->qos_count > 0)
       qos = network_bandwidth_compute_average(network_bandwidth_globals.history->qos_count, network_bandwidth_globals.history->qos);
     if (good > 0) {
-      bandwidth = (good <= unsafe - network_bandwidth_globals.settings->safety_margin ? good : unsafe - network_bandwidth_globals.settings->safety_margin);
+      int64 safe_unsafe = (int64)unsafe - (int64)network_bandwidth_globals.settings->safety_margin;
+      long safe_unsafe_bps = safe_unsafe > 0x7fffffff ? 0x7fffffff : (long)safe_unsafe;
+      bandwidth = (good <= safe_unsafe_bps ? good : safe_unsafe_bps);
       bandwidth = MAX(bandwidth, network_bandwidth_globals.settings->minimum_bandwidth);
       estimated = true;
       if (qos > bandwidth && network_bandwidth_globals.history->disputes > network_bandwidth_globals.settings->dispute_threshold) {
         long excess = network_bandwidth_globals.history->disputes - network_bandwidth_globals.settings->dispute_threshold;
-        long disputed = bandwidth + excess * network_bandwidth_globals.settings->dispute_increment;
-        disputed = (disputed <= qos ? disputed : qos);
+        int64 disputed_64 = (int64)bandwidth + (int64)excess * (int64)network_bandwidth_globals.settings->dispute_increment;
+        long disputed = disputed_64 > (int64)qos ? qos : (disputed_64 > 0x7fffffff ? 0x7fffffff : (long)disputed_64);
         bandwidth = disputed;
       }
     } else if (qos > 0) {

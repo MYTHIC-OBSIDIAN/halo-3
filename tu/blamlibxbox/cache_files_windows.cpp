@@ -1,3 +1,7 @@
+// PC: the last two multiplayer cache slots (cache011.map, cache012.map) are 400 MB rather
+// than 150 MB, so that maps converted from Halo 3 MCC by port/tools/mcc-convert, which are larger than any 360
+// multiplayer map, can be cached and played. Maps of a 360 map's size keep to the other eight multiplayer slots as
+// long as one is free, so stock maps are cached as on the 360.
 // blamlibxbox/cache_files_windows.obj: from the records 0x81ac8 0x81c70 0x81dc8 0x81e90 0x81f88 0x84310 0x1b3790 0x1f3018 0x1f31c0 0x1f3228 0x1f33e8 0x1f3500 0x1f36d8 0x1f3828 0x1f38b8 0x1f39b8 0x1f3a00 0x1f3b00 0x1f3bf8 0x1f3df8 0x1f43d0 0x1f4460 0x1f44c8 0x1f4530 0x1f4698 0x1f46e8 0x1f4778 0x1f5280 0x1f5390 0x1f54c8 0x1f5750 0x1f5828 0x1f5970 0x1f5aa0 0x1f5af0 0x1f5c40 0x1f5ca8 0x1f5d50 0x70b8c0 0x1f4848
 #include "cache/cache_files_windows_async.h"
 #include "cache/cache_file_byte_swap.h"
@@ -61,6 +65,14 @@
 // @address 0x1f5aa0 ?cached_map_file_get_size@@YAKW4e_map_file_index@@@Z
 
 enum e_map_file_index;
+
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the multiplayer slots kept for converted maps, and their size (cache_files.cpp allows such maps up to it)
+static const long k_converted_map_first_slot = 11;
+static const long k_converted_map_last_slot = 12;
+extern "C" const unsigned long k_converted_map_slot_size = 0x19000000;
+#endif
+
 
 
 // 0x1b3790
@@ -644,12 +656,25 @@ enum e_map_file_index cached_map_files_find_free_map(long size, short type)
     // match: 0x1f5828: without it the type switch gains cmplwi r11,4 / bgt to a default that spills first and last to the stack
     default: __assume(0);
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: a map of a 360 map's size takes one of the 150 MB multiplayer slots while one is free
+    long large_last = last;
+    if (type == _scenario_type_multiplayer && (unsigned long)size <= 0x9600000)
+        last = k_converted_map_first_slot - 1;
+    for (;;) {
+#endif
     for (long index = first; index <= last; ++index) {
         if (xenon_game_state_globals.active_file_index != index && xenon_game_state_globals.pending_file_index != index) {
             if (::cached_map_file_get_size((e_map_file_index)index) >= (unsigned long)size && new_slot_is_better_fit(best,
         index)) best = index;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (best != -1 || last == large_last) break;
+    first = last + 1;
+    last = large_last;
+    }
+#endif
     if (cache_files_windows_map_files_enabled()) cached_map_file_close(best);
     return (e_map_file_index)best;
 }
@@ -752,6 +777,10 @@ static __forceinline const cache_files_windows_range *cache_files_windows_range_
 
 unsigned long cached_map_file_get_size(enum e_map_file_index index)
 {
+#if !defined(_XBOX) || defined(__clang__)
+  if ((long)index >= k_converted_map_first_slot && (long)index <= k_converted_map_last_slot)
+    return k_converted_map_slot_size;
+#endif
   long result = 0;
   const cache_files_windows_range *range = cache_files_windows_range_find(((long)index));
   if (range)

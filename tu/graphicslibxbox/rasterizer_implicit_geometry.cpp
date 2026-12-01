@@ -39,13 +39,8 @@ __declspec(thread) void *g_rasterizer_implicit_geometry_data;
 // only in the layout index, the update callback and the thread-local pointer.
 
 #include "rasterizer/rasterizer_implicit_geometry_types.h"
-#include "bitmaps/bitmap_group_definitions.h"
-#include "rasterizer/rasterizer_vertex_definitions.h"
 #include "render_methods/render_method_definitions.h"
-#include "rasterizer/rasterizer_shader_definitions.h"
 #include "render_methods/render_method.h"
-#include "rasterizer/rasterizer_textures_cache.h"
-#include "rasterizer/rasterizer_global_definitions.h"
 #include "rasterizer/rasterizer.h"
 struct s_weighted_atmosphere_parameters;
 #include "sky_atm/atmosphere_fog_interface.h"
@@ -64,145 +59,67 @@ enum
     k_implicit_geometry_box_sides = 4
 };
 
+bool render_method_submit_bind_shaders(const c_render_method *render_method,
+    const rasterizer_implicit_geometry_template *shader_template, e_vertex_type vertex_type,
+    e_transfer_vector_vertex_types transfer_type, e_entry_point entry_point, bool force);
+void render_method_submit_apply_bindings(const s_render_method_postprocess_definition *postprocess,
+    const rasterizer_implicit_geometry_template *shader_template, long entry_point, long *last_sampler_textures);
+
 // @address 0x44e660 render_method_submit_set_shader_state
 extern "C" bool render_method_submit_set_shader_state(const c_render_method *render_method, int vertex_type, int transfer_type, int entry_point, bool force)
 {
-    bool result = false;
-    int boolean_constant;
-    if (render_method)
+    if (!render_method)
+        return false;
+
+    const auto *postprocess = render_method->get_postprocess_definition();
+    const long template_index = postprocess->template_reference.index;
+    if (template_index == NONE)
+        return false;
+
+    const auto *shader_template = (const rasterizer_implicit_geometry_template *)tag_get('rmt2', template_index);
+    if (!force && entry_point != 1 && entry_point != 10)
     {
-        const s_render_method_postprocess_definition *postprocess = render_method->get_postprocess_definition();
-        if (postprocess->template_reference.index != -1)
+        if (render_method->flags & 2)
+            render_player_view_set_atmosphere_index(render_method->atmosphere_index);
+        else if (render_method->flags & 1)
+            c_atmosphere_fog_interface::disable_atmosphere();
+        else if (atmosphere_constants_index != -2)
         {
-            const rasterizer_implicit_geometry_template *shader_template =
-                (const rasterizer_implicit_geometry_template *)tag_get('rmt2', postprocess->template_reference.index);
-            if (!force && entry_point != 1 && entry_point != 10)
-            {
-                if (render_method->flags & 2)
-                    render_player_view_set_atmosphere_index(render_method->atmosphere_index);
-                else if (render_method->flags & 1)
-                    c_atmosphere_fog_interface::disable_atmosphere();
-                else if (atmosphere_constants_index != -2)
-                {
-                    atmosphere_constants_index = -2;
-                    c_atmosphere_fog_interface::set_constant(&c_atmosphere_fog_interface::m_default_parameters, true, true);
-                }
-            }
-            if (shader_template->entry_point_mask & (1 << entry_point))
-            {
-                const s_render_method_texture *textures = (const s_render_method_texture *)postprocess->textures.address;
-                const real_vector4d *values = (const real_vector4d *)postprocess->real_constants.address;
-                unsigned long boolean_values = postprocess->boolean_values;
-                const long *integer_values = (const long *)postprocess->integer_values.address;
-                const rasterizer_implicit_geometry_binding *bindings = (const rasterizer_implicit_geometry_binding *)shader_template->bindings.address;
-                const rasterizer_implicit_geometry_entry *entry = &((const rasterizer_implicit_geometry_entry *)shader_template->entries
-                        .address)[((const unsigned short *)shader_template->entry_points.address)[entry_point] & 0x3ff];
-                if (shader_template->pixel_shader.index != -1 && shader_template->vertex_shader.index != -1)
-                {
-                    if (force)
-                    {
-                        const c_rasterizer_compiled_pixel_shader *shader = render_method->get_compiled_pixel_shader((e_entry_point)entry_point);
-                        if (shader)
-                        {
-                            D3DDevice_SetPixelShader(g_rasterizer_device, shader->get_d3d_shader());
-                            result = true;
-                        }
-                        else
-                            result = false;
-                    }
-                    else
-                        result = set_pixel_and_vertex_shaders(render_method, (e_vertex_type)vertex_type,
-                            (e_transfer_vector_vertex_types)transfer_type, (e_entry_point)entry_point);
-                    if (result)
-                    {
-                        if (entry_point == 9 || entry_point == 17)
-                        {
-                            if (c_rasterizer::g_current_alpha_blend_mode != c_rasterizer::_alpha_blend_additive)
-                            {
-                                c_rasterizer::g_current_alpha_blend_mode = c_rasterizer::_alpha_blend_additive;
-                                D3DDevice *device = g_rasterizer_device;
-                                D3DDevice_SetRenderState_AlphaBlendEnable(device, 1);
-                                D3DDevice_SetRenderState_BlendOp(device, 0);
-                                D3DDevice_SetRenderState_SrcBlend(device, 1);
-                                D3DDevice_SetRenderState_DestBlend(device, 1);
-                            }
-                        }
-                        else if (entry_point != 12 && !g_decorator_albedo_active)
-                        {
-                            long mode = postprocess->alpha_blend_mode;
-                            if (mode != c_rasterizer::g_current_alpha_blend_mode)
-                            {
-                                c_rasterizer::g_current_alpha_blend_mode = static_cast<c_rasterizer::e_alpha_blend_mode>(mode);
-                                rasterizer_set_device_alpha_blend_mode(g_rasterizer_device, mode);
-                            }
-                        }
-                        render_method_submit_update_externs(render_method, entry_point, 1, 0);
-                        for (long index = 0; index < (long)(entry->textures >> 10); ++index)
-                        {
-                            const rasterizer_implicit_geometry_binding *binding = &bindings[(entry->textures & 0x3ff) + index];
-                            long sampler = binding->destination;
-                            const s_render_method_texture *texture = &textures[binding->source];
-                            if (binding->flags & 1)
-                                sampler += 20;
-                            long address_mode = texture->address_mode & 15;
-                            c_rasterizer::set_sampler_address_mode(sampler, (c_rasterizer::e_sampler_address_mode)address_mode,
-                                (c_rasterizer::e_sampler_address_mode)(texture->address_mode >> 4),
-                                (c_rasterizer::e_sampler_address_mode)address_mode);
-                            c_rasterizer::set_sampler_filter_mode(sampler, static_cast<c_rasterizer::e_sampler_filter_mode>(texture->filter_mode));
-                            if (!render_method_submit_set_dynamic_texture(0, sampler, texture->type))
-                            {
-                                long bitmap_index = texture->bitmap.index;
-                                if (bitmap_index != -1)
-                                {
-                                    const bitmap_group *bitmap =
-                                        (const bitmap_group *)tag_get('bitm', bitmap_index);
-                                    long frame = texture->index > 0 ? texture->index : 0;
-                                    long maximum = bitmap->bitmaps.count - 1;
-                                    render_method_submit_set_texture(
-                                        sampler, bitmap_index, frame < maximum ? (texture->index > 0 ? texture->index : 0) : maximum);
-                                }
-                                else if (texture->type)
-                                {
-                                    long globals_index = global_game_globals->rasterizer_globals_ref.index;
-                                    const c_rasterizer_globals *globals = globals_index != -1
-                                        ? (const c_rasterizer_globals *)tag_get('rasg', globals_index)
-                                        : 0;
-                                    c_rasterizer::set_sampler_texture(sampler, globals->get_default_texture_rasterizer_texture_ref(0));
-                                }
-                            }
-                        }
-                        for (long index = 0; index < (long)(entry->pixel_constants >> 10); ++index)
-                        {
-                            const rasterizer_implicit_geometry_binding *binding = &bindings[(entry->pixel_constants & 0x3ff) + index];
-                            c_rasterizer::set_pixel_shader_constant(binding->destination, 1, &values[binding->source]);
-                        }
-                        for (long index = 0; index < (long)(entry->integer_constants >> 10); ++index)
-                        {
-                            const rasterizer_implicit_geometry_binding *binding = &bindings[(entry->integer_constants & 0x3ff) + index];
-                            int value[4];
-                            value[0] = integer_values[binding->source];
-                            value[1] = 0;
-                            value[2] = 1;
-                            value[3] = 0;
-                            D3DDevice_SetPixelShaderConstantI(g_rasterizer_device, binding->destination, value, 1);
-                        }
-                        for (long index = 0; index < (long)(entry->vertex_constants >> 10); ++index)
-                        {
-                            const rasterizer_implicit_geometry_binding *binding = &bindings[(entry->vertex_constants & 0x3ff) + index];
-                            c_rasterizer::set_vertex_shader_constant(binding->destination, 1, &values[binding->source]);
-                        }
-                        for (long index = 0; index < (long)(entry->boolean_constants >> 10); ++index)
-                        {
-                            const rasterizer_implicit_geometry_binding *binding = &bindings[(entry->boolean_constants & 0x3ff) + index];
-                            boolean_constant = (boolean_values & (1 << binding->source)) != 0;
-                            D3DDevice_SetPixelShaderConstantB(g_rasterizer_device, binding->destination, &boolean_constant, 1);
-                        }
-                    }
-                }
-            }
+            atmosphere_constants_index = -2;
+            c_atmosphere_fog_interface::set_constant(&c_atmosphere_fog_interface::m_default_parameters, true, true);
         }
     }
-    return result;
+    if (!(shader_template->entry_point_mask & (1 << entry_point)) ||
+        shader_template->pixel_shader.index == NONE || shader_template->vertex_shader.index == NONE)
+        return false;
+
+    if (!render_method_submit_bind_shaders(render_method, shader_template,
+        (e_vertex_type)vertex_type, (e_transfer_vector_vertex_types)transfer_type, (e_entry_point)entry_point, force))
+        return false;
+
+    if (entry_point == 9 || entry_point == 17)
+    {
+        if (c_rasterizer::g_current_alpha_blend_mode != c_rasterizer::_alpha_blend_additive)
+        {
+            c_rasterizer::g_current_alpha_blend_mode = c_rasterizer::_alpha_blend_additive;
+            D3DDevice *device = g_rasterizer_device;
+            D3DDevice_SetRenderState_AlphaBlendEnable(device, 1);
+            D3DDevice_SetRenderState_BlendOp(device, 0);
+            D3DDevice_SetRenderState_SrcBlend(device, 1);
+            D3DDevice_SetRenderState_DestBlend(device, 1);
+        }
+    }
+    else if (entry_point != 12 && !g_decorator_albedo_active)
+    {
+        long mode = postprocess->alpha_blend_mode;
+        if (mode != c_rasterizer::g_current_alpha_blend_mode)
+        {
+            c_rasterizer::g_current_alpha_blend_mode = static_cast<c_rasterizer::e_alpha_blend_mode>(mode);
+            rasterizer_set_device_alpha_blend_mode(g_rasterizer_device, mode);
+        }
+    }
+    render_method_submit_apply_bindings(postprocess, shader_template, entry_point, c_rasterizer::x_last_sampler_textures);
+    return true;
 }
 
 namespace {

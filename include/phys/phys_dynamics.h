@@ -1,7 +1,6 @@
 #ifndef INCLUDE_PHYS_DYNAMICS_H
 #define INCLUDE_PHYS_DYNAMICS_H
 
-#include <stddef.h>
 #include "phys/phys_collide.h"
 #include "phys/phys_step_info.h"
 #include "physics/property_set_types.h"
@@ -587,20 +586,12 @@ public:
     void set_body_mass(float m);
     void set_inv_mass(float inv_mass_arg);
 
-    // The concrete motion is constructed in place. Call through phys_motion so Clang uses its vtable.
 #if !defined(_XBOX) || defined(__clang__)
-    __forceinline void get_inertia_local(phys_mat3 &out_inertia) const {
-        get_rigid_motion()->get_inertia_local(out_inertia);
-    }
-    __forceinline void get_inertia_world(phys_mat3 &out_inertia) const {
-        get_rigid_motion()->get_inertia_world(out_inertia);
-    }
-    __forceinline void get_inv_inertia_local(phys_mat3 &inv_inertia) const {
-        get_rigid_motion()->get_inv_inertia_local(inv_inertia);
-    }
-    __forceinline void get_inv_inertia_world(phys_mat3 &out_inv_inertia) const {
-        get_rigid_motion()->get_inv_inertia_world(out_inv_inertia);
-    }
+    // F152: m_motion is placement-new'd to a dynamic motion subclass; clang devirtualizes dot calls on m_motion to phys_keyframed_motion.
+    __forceinline void get_inertia_local(phys_mat3 &out_inertia) const { get_rigid_motion()->get_inertia_local(out_inertia); }
+    __forceinline void get_inertia_world(phys_mat3 &out_inertia) const { get_rigid_motion()->get_inertia_world(out_inertia); }
+    __forceinline void get_inv_inertia_local(phys_mat3 &inv_inertia) const { get_rigid_motion()->get_inv_inertia_local(inv_inertia); }
+    __forceinline void get_inv_inertia_world(phys_mat3 &out_inv_inertia) const { get_rigid_motion()->get_inv_inertia_world(out_inv_inertia); }
 #else
     __forceinline void get_inertia_local(phys_mat3 &out_inertia) const { m_motion.get_inertia_local(out_inertia); }
     __forceinline void get_inertia_world(phys_mat3 &out_inertia) const { m_motion.get_inertia_world(out_inertia); }

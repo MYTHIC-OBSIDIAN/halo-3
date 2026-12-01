@@ -711,16 +711,17 @@ extern "C" bool gui_screen_take_screenshot_begin_capture(s_screenshot_capture_st
             storage->slot = saved_film_try_and_get_slot(&g_saved_film_slots, 1);
             if (storage->slot != 0)
             {
+                const s_saved_film_async_state *slot_state = (const s_saved_film_async_state *)storage->slot;
                 long texture_width = (width + 63) & ~63;
                 long texture_height = (height + 63) & ~63;
                 storage->texture_size = XGSetTextureHeader(texture_width, texture_height, 1, 4, 0x18280086, 1, 0, -1, 0, 0, 0, 0);
                 storage->rows_per_block = (short)(storage->texture_size / texture_height);
                 storage->aligned_texture_size = (storage->texture_size + 0xfff) & ~0xfff;
-                storage->slot_size = storage->slot[2];
+                uintptr_t slot_memory = (uintptr_t)slot_state->memory;
+                storage->slot_size = slot_state->memory_size;
                 storage->scratch_size = 0x96000;
-                storage->buffer = (storage->slot_size + 0xfff) & ~0xfff;
-                // slot[2] holds the film memory block base address; scratch starts one aligned texture past it.
-                storage->scratch_buffer = ((char **)storage->slot)[2] + storage->aligned_texture_size;
+                storage->buffer = (void *)((slot_memory + 0xfff) & ~(uintptr_t)0xfff);
+                storage->scratch_buffer = (char *)storage->buffer + storage->aligned_texture_size;
                 storage->secondary_size = 0xa00000;
                 storage->secondary_buffer = storage->scratch_buffer + storage->scratch_size;
                 __lwsync();

@@ -14,6 +14,8 @@
 #define RING_FRAMES PORT_AUDIO_RING_FRAMES
 #define MASTER_CHANNELS 6
 #define CHUNK_FRAMES 256
+#define UNDERRUN_FADE_FRAMES 32u
+#define REOPEN_MAX_ATTEMPTS 40u
 
 static float g_ring[RING_FRAMES * MASTER_CHANNELS];
 static unsigned g_ring_head; // frames written (monotonic; the engine thread only)
@@ -21,8 +23,18 @@ static unsigned g_ring_tail; // frames read (monotonic; the drain thread only)
 static volatile int g_state; // 0 closed, 1 opening, 2 open
 static volatile int g_stop;
 static port_audio_sink g_sink;
+static const char *g_sink_name = "closed";
+static char g_forced_backend[512];
+static unsigned g_requested_channels;
+static int g_allow_reopen;
 static unsigned g_underruns;
 static float g_limiter_envelope = 0.0f;
+static float g_last_out[MASTER_CHANNELS];
+static float g_fade_start[MASTER_CHANNELS];
+static float g_recover_from[MASTER_CHANNELS];
+static unsigned g_fade_out_pos;
+static unsigned g_fade_in_pos = UNDERRUN_FADE_FRAMES;
+static int g_in_underrun;
 
 int PORT_MS_ABI port_audio_disabled(void)
 {
@@ -158,6 +170,26 @@ int PORT_MS_ABI port_audio_overlay_play(void)
     return 1;
 }
 
+int PORT_MS_ABI port_audio_wait_writable(unsigned min_frames, unsigned timeout_ms)
+{
+    if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) != 2)
+        return 0;
+    if (port_audio_writable() >= min_frames)
+        return 1;
+    unsigned seq = port_audio_host_wake_seq();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (port_audio_writable() >= min_frames)
+        return 1;
+    port_audio_host_wake_wait(seq, timeout_ms);
+    return port_audio_writable() >= min_frames;
+}
+
+void PORT_MS_ABI port_audio_wake_writer(void)
+{
+    if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) == 2)
+        port_audio_host_wake_signal();
+}
+
 unsigned PORT_MS_ABI port_audio_write(const float *frames, unsigned count)
 {
     unsigned room = port_audio_writable();
@@ -190,7 +222,7 @@ static unsigned ring_available(void)
 static int finite(float x) { return x == x && x <= 3.0e38f && x >= -3.0e38f; }
 
 // Up to `count` ring frames converted for the sink into `out` (sink channels, interleaved). With `pad`, missing
-// frames are silence (and counted as an underrun) so a device that is waiting for data gets `count` frames.
+// frames fade smoothly to silence (and are counted as an underrun) so a device waiting for data gets `count` frames.
 static unsigned ring_read(float *out, unsigned count, int pad)
 {
     unsigned available = ring_available();
@@ -201,36 +233,72 @@ static unsigned ring_read(float *out, unsigned count, int pad)
     const float release = 0.999861f, ceiling = 0.977f;
     unsigned produced = pad ? count : take;
     for (unsigned i = 0; i < produced; i++) {
-        float m[MASTER_CHANNELS] = {0, 0, 0, 0, 0, 0};
         if (i < take) {
+            float m[MASTER_CHANNELS];
             const float *slot = &g_ring[((tail + i) % RING_FRAMES) * MASTER_CHANNELS];
             for (unsigned c = 0; c < MASTER_CHANNELS; c++)
                 m[c] = finite(slot[c]) ? slot[c] : 0.0f;
-        }
-        float o[MASTER_CHANNELS];
-        if (channels == 2) {
-            o[0] = m[0] + 0.70710678f * (m[2] + m[4]);
-            o[1] = m[1] + 0.70710678f * (m[2] + m[5]);
+            float o[MASTER_CHANNELS];
+            if (channels == 2) {
+                o[0] = m[0] + 0.70710678f * (m[2] + m[4]);
+                o[1] = m[1] + 0.70710678f * (m[2] + m[5]);
+            } else {
+                for (unsigned c = 0; c < MASTER_CHANNELS; c++)
+                    o[c] = m[c];
+            }
+            float peak = 0.0f;
+            for (unsigned c = 0; c < channels; c++) {
+                float a = o[c] < 0 ? -o[c] : o[c];
+                if (a > peak)
+                    peak = a;
+            }
+            g_limiter_envelope = peak > g_limiter_envelope ? peak : g_limiter_envelope * release;
+            float gain = g_limiter_envelope > ceiling ? ceiling / g_limiter_envelope : 1.0f;
+            if (g_in_underrun) {
+                g_in_underrun = 0;
+                g_fade_in_pos = 0;
+                for (unsigned c = 0; c < channels; c++)
+                    g_recover_from[c] = g_last_out[c];
+            }
+            float alpha = 1.0f;
+            int fading_in = g_fade_in_pos < UNDERRUN_FADE_FRAMES;
+            if (fading_in) {
+                alpha = (float)(g_fade_in_pos + 1u) / (float)UNDERRUN_FADE_FRAMES;
+                g_fade_in_pos++;
+            }
+            for (unsigned c = 0; c < channels; c++) {
+                float v = o[c] * gain;
+                v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+                if (fading_in)
+                    v = g_recover_from[c] * (1.0f - alpha) + v * alpha;
+                out[i * channels + c] = v;
+                g_last_out[c] = v;
+            }
         } else {
-            for (unsigned c = 0; c < MASTER_CHANNELS; c++)
-                o[c] = m[c];
-        }
-        float peak = 0.0f;
-        for (unsigned c = 0; c < channels; c++) {
-            float a = o[c] < 0 ? -o[c] : o[c];
-            if (a > peak)
-                peak = a;
-        }
-        g_limiter_envelope = peak > g_limiter_envelope ? peak : g_limiter_envelope * release;
-        float gain = g_limiter_envelope > ceiling ? ceiling / g_limiter_envelope : 1.0f;
-        for (unsigned c = 0; c < channels; c++) {
-            float v = o[c] * gain;
-            out[i * channels + c] = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+            g_limiter_envelope *= release;
+            if (!g_in_underrun) {
+                g_in_underrun = 1;
+                g_fade_out_pos = 0;
+                for (unsigned c = 0; c < channels; c++)
+                    g_fade_start[c] = g_last_out[c];
+            }
+            float frac = 0.0f;
+            if (g_fade_out_pos < UNDERRUN_FADE_FRAMES) {
+                frac = 1.0f - (float)(g_fade_out_pos + 1u) / (float)UNDERRUN_FADE_FRAMES;
+                g_fade_out_pos++;
+            }
+            for (unsigned c = 0; c < channels; c++) {
+                float v = g_fade_start[c] * frac;
+                out[i * channels + c] = v;
+                g_last_out[c] = v;
+            }
         }
     }
     __atomic_store_n(&g_ring_tail, tail + take, __ATOMIC_RELEASE);
+    if (take > 0)
+        port_audio_host_wake_signal();
     if (pad && take < count)
-        g_underruns++;
+        __atomic_add_fetch(&g_underruns, 1u, __ATOMIC_RELAXED);
     return produced;
 }
 
@@ -360,6 +428,10 @@ static int open_wav(port_audio_sink *sink, const char *path, unsigned channels, 
 static void drain_main(void)
 {
     static float buffer[CHUNK_FRAMES * MASTER_CHANNELS];
+    void *boost = g_sink.exact ? 0 : port_audio_thread_boost();
+    int recovering = 0;
+    unsigned reopen_attempts = 0;
+    unsigned long long next_reopen_us = 0;
     while (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) {
         if (g_sink.exact) {
             // a file takes exactly what was rendered
@@ -375,9 +447,39 @@ static void drain_main(void)
         // a device (or the clock) takes a chunk every 5.3 ms whether or not the engine kept up
         ring_read(buffer, CHUNK_FRAMES, 1);
         if (!g_sink.write(buffer, CHUNK_FRAMES)) {
-            port_audio_log("port: audio: the device stopped taking audio; continuing without sound\n");
             g_sink.close();
             open_null(&g_sink, g_sink.channels);
+            __atomic_store_n(&g_sink_name, g_sink.name, __ATOMIC_RELEASE);
+            if (g_allow_reopen) {
+                port_audio_log("port: audio: the device stopped taking audio; attempting recovery\n");
+                recovering = 1;
+                reopen_attempts = 0;
+                next_reopen_us = port_audio_host_time_us() + 150000ull;
+            } else {
+                port_audio_log("port: audio: the device stopped taking audio; continuing without sound\n");
+            }
+        } else if (recovering && port_audio_host_time_us() >= next_reopen_us) {
+            port_audio_sink recovered;
+            if (port_audio_host_open(g_forced_backend[0] ? g_forced_backend : 0, g_requested_channels, &recovered)) {
+                g_sink.close();
+                g_sink = recovered;
+                __atomic_store_n(&g_sink_name, g_sink.name, __ATOMIC_RELEASE);
+                recovering = 0;
+                reopen_attempts = 0;
+                port_audio_log("port: audio: output recovered (");
+                port_audio_log(g_sink.name);
+                port_audio_log(")\n");
+            } else {
+                clock_reset();
+                reopen_attempts++;
+                if (reopen_attempts >= REOPEN_MAX_ATTEMPTS) {
+                    recovering = 0;
+                    port_audio_log("port: audio: recovery timed out; continuing without sound\n");
+                } else {
+                    unsigned long long backoff_us = reopen_attempts < 8u ? 150000ull : 250000ull;
+                    next_reopen_us = port_audio_host_time_us() + backoff_us;
+                }
+            }
         }
     }
     if (g_sink.exact) {
@@ -387,6 +489,8 @@ static void drain_main(void)
             if (!g_sink.write(buffer, n))
                 break;
     }
+    if (!g_sink.exact)
+        port_audio_thread_unboost(boost);
 }
 
 unsigned PORT_MS_ABI port_audio_open(void)
@@ -406,6 +510,9 @@ unsigned PORT_MS_ABI port_audio_open(void)
     char backend[512];
     if (!port_audio_getenv("HALO3_AUDIO_BACKEND", backend, sizeof(backend)))
         backend[0] = 0;
+    g_forced_backend[0] = 0;
+    g_requested_channels = channels;
+    g_allow_reopen = 0;
     int opened = 0;
     if (port_audio_disabled()) {
         // HALO3_NO_AUDIO=1: no device; the clock still takes the frames of the voices the engine runs anyway
@@ -415,17 +522,37 @@ unsigned PORT_MS_ABI port_audio_open(void)
         opened = open_wav(&g_sink, backend + (realtime ? 6 : 4), channels, realtime);
         if (!opened)
             port_audio_log("port: audio: cannot create the WAV file; using the null sink\n");
-    } else if (!(backend[0] == 'n' && backend[1] == 'u' && backend[2] == 'l' && backend[3] == 'l')) {
-        opened = port_audio_host_open(backend[0] ? backend : 0, channels, &g_sink);
-        if (!opened)
+    } else if (!(backend[0] == 'n' && backend[1] == 'u' && backend[2] == 'l' && backend[3] == 'l' && backend[4] == 0)) {
+        int is_auto = backend[0] == 'a' && backend[1] == 'u' && backend[2] == 't' && backend[3] == 'o' &&
+                      backend[4] == 0;
+        if (!is_auto) {
+            for (unsigned i = 0; backend[i] != 0 && i + 1 < sizeof(g_forced_backend); i++) {
+                g_forced_backend[i] = backend[i];
+                g_forced_backend[i + 1] = 0;
+            }
+        }
+        opened = port_audio_host_open((backend[0] && !is_auto) ? backend : 0, channels, &g_sink);
+        if (opened)
+            g_allow_reopen = 1;
+        else
             port_audio_log("port: audio: no audio device; continuing without sound\n");
     }
     if (!opened)
         open_null(&g_sink, channels);
+    __atomic_store_n(&g_sink_name, g_sink.name, __ATOMIC_RELEASE);
     g_ring_head = g_ring_tail = 0;
-    g_underruns = 0;
+    __atomic_store_n(&g_underruns, 0u, __ATOMIC_RELAXED);
     g_limiter_envelope = 0.0f;
+    for (unsigned c = 0; c < MASTER_CHANNELS; c++) {
+        g_last_out[c] = 0.0f;
+        g_fade_start[c] = 0.0f;
+        g_recover_from[c] = 0.0f;
+    }
+    g_fade_out_pos = 0;
+    g_fade_in_pos = UNDERRUN_FADE_FRAMES;
+    g_in_underrun = 0;
     g_stop = 0;
+    port_audio_host_wake_init();
     port_audio_log("port: audio: output ");
     port_audio_log(g_sink.name);
     port_audio_log(g_sink.channels == 6 ? ", 5.1 at 48000 Hz\n" : ", stereo at 48000 Hz\n");
@@ -440,11 +567,17 @@ void PORT_MS_ABI port_audio_close(void)
     if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE) != 2)
         return;
     __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
+    port_audio_host_wake_signal();
     port_audio_host_thread_join();
     g_sink.close();
+    __atomic_store_n(&g_sink_name, "closed", __ATOMIC_RELEASE);
     __atomic_store_n(&g_state, 0, __ATOMIC_RELEASE);
+    port_audio_host_wake_close();
 }
 
-const char * PORT_MS_ABI port_audio_backend(void) { return g_state == 2 ? g_sink.name : "closed"; }
+const char * PORT_MS_ABI port_audio_backend(void)
+{
+    return __atomic_load_n(&g_state, __ATOMIC_ACQUIRE) == 2 ? __atomic_load_n(&g_sink_name, __ATOMIC_ACQUIRE) : "closed";
+}
 
-unsigned PORT_MS_ABI port_audio_underruns(void) { return g_underruns; }
+unsigned PORT_MS_ABI port_audio_underruns(void) { return __atomic_load_n(&g_underruns, __ATOMIC_RELAXED); }

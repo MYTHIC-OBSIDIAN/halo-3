@@ -318,6 +318,19 @@ static font_cache_swap_definition g_font_package_header_swap_definition =
 };
 #endif
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the font-header and kerning-pair swap definitions are retail data of this unit (0x745f44, 0x746040) that the
+// Xbox build reaches at fixed offsets before g_font_package_entry_swap_definition (adjacency, GAME-CHANGES F137).
+// On PC those bytes are whatever the linker put there, so one object holds them; the package entry and header are
+// reached by their own names and stay zero here.
+static s_font_byte_swap_storage g_font_byte_swap_storage =
+{
+    { { (void *)"s_font_header", sizeof(s_font_header), (void *)k_font_header_swap_codes }, 0x62797377, 0 },
+    {},
+    { { (void *)"s_kerning_pair", sizeof(s_kerning_pair), (void *)k_kerning_pair_swap_codes }, 0x62797377, 0 },
+};
+#endif
+
 static __forceinline s_font_byte_swap_storage *font_group_get_swap_storage()
 {
 #if !defined(_XBOX) || defined(__clang__)

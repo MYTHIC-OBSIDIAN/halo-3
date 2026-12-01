@@ -1413,11 +1413,16 @@ extern "C" void particle_block_frame_advance_all(float dt)
 }
 
 struct s_weighted_atmosphere_parameters;
+#include "effects/particle_system_globals.h" // tmp/probe (GAME-CHANGES F63): g_particle_render_model_vertex_shader (0x827be900)
 // @address 0x7c8728 g_particle_model_gpu_variant
 extern "C" {
 s_gpu_variant_data g_particle_model_gpu_variant =
 {
+#if !defined(_XBOX) || defined(__clang__)
+    (s_gpu_global_vertex_shader<c_particle_emitter_gpu::s_render_vertex_shader_constant_list> *)&g_particle_render_model_vertex_shader,
+#else
     (s_gpu_global_vertex_shader<c_particle_emitter_gpu::s_render_vertex_shader_constant_list> *)0x827be900,
+#endif
     _vertex_type_particle_model,
     true,
     c_rasterizer_index_buffer::_primitive_type_triangle_strip,

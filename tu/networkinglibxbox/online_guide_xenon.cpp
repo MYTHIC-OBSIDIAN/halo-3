@@ -1,3 +1,5 @@
+// PC: service_record_identity_initialize_from_player gives anyone's service record the
+// launcher's rank, grade and Playlist Rank, with the EXP and skill they take.
 // networkinglibxbox/online_guide_xenon.obj: from the records 0x95fc8 0x96160 0x96468 0x281d38 0x39da40 0x39da50 0x39da60 0x39da70 0x39dc80 0x39dce8 0x39dda0 0x39ddd8 0x39de70 0x39dec0 0x39df30 0x39e008 0x39e078 0x39e0e8 0x39e2a8 0x39e3d8 0x39e5d8 0x39e7b8 0x39e9c8 0x39eac0 0x39ebc8 0x39ed28 0x39edb8 0x39ee48 0x39eed8 0x39eee8 0x39f010 0x39f1c8 0x411088 0x46b168 0x4cfeb0
 // @flags /TP /O2
 #include <xtl.h>
@@ -729,6 +731,27 @@ extern "C" void service_record_identity_initialize_from_player(s_service_record_
     identity->rank = (e_experience_rank)configuration->host.calculated_statistics.experience_rank;
     identity->grade = (e_experience_grade)configuration->host.calculated_statistics.experience_grade;
     identity->games_played = configuration->client.displayed_statistics.unranked_completed + configuration->client.displayed_statistics.ranked_completed;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the launcher's rank, grade and Playlist Rank, which the player's configuration carries (bungienet_user bits
+    // 8..12 rank + 1, 13..14 grade, 16..21 the Playlist Rank: port/sdk/online/xlive_offline.cpp port_profile_rank_flags),
+    // for anyone's service record: the least EXP the rank and grade take, and the Playlist Rank as the highest skill
+    // (else the least skill the rank takes, at least 1)
+    const unsigned long flags = (unsigned long)configuration->client.bungienet_user;
+    const long rank = (long)((flags >> 8) & 0x1f) - 1, grade = (long)((flags >> 13) & 3);
+    if (rank >= 0 && rank < 14)
+    {
+        const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
+        long skill = (long)((flags >> 16) & 0x3f);
+        if (skill < 1 || skill > 50)
+            skill = g_network_configuration.rank_experience_thresholds[rank];
+        identity->rank = (e_experience_rank)rank;
+        identity->grade = (e_experience_grade)grade;
+        identity->experience = experience > 0 ? experience : 0;
+        identity->highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+        if (identity->games_played < 1000)
+            identity->games_played = 1000;
+    }
+#endif
 }
 
 

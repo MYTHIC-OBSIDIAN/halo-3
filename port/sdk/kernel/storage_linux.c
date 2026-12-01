@@ -270,15 +270,9 @@ static void port_sync_parent(const char *path)
     }
 }
 
-unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
+unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
 {
-    char temporary[PORT_STORAGE_PATH];
-    size_t len = strlen(path);
-    if (len + 5 > sizeof(temporary))
-        return PORT_ERROR_GEN_FAILURE;
-    memcpy(temporary, path, len);
-    memcpy(temporary + len, ".tmp", 5);
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0)
         return port_file_error(errno);
     unsigned long done = 0;
@@ -297,14 +291,29 @@ unsigned long port_host_write_file_atomic(const char *path, const void *data, un
         err = errno;
     if (close(fd) != 0 && err == 0)
         err = errno;
-    if (err == 0 && rename(temporary, path) != 0)
-        err = errno;
     if (err != 0) {
-        unlink(temporary);
+        unlink(path);
         return port_file_error(err);
     }
     port_sync_parent(path);
     return PORT_ERROR_SUCCESS;
+}
+
+unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
+{
+    char temporary[PORT_STORAGE_PATH];
+    size_t len = strlen(path);
+    if (len + 5 > sizeof(temporary))
+        return PORT_ERROR_GEN_FAILURE;
+    memcpy(temporary, path, len);
+    memcpy(temporary + len, ".tmp", 5);
+    unsigned long err = port_host_write_file_durable(temporary, data, size);
+    if (err != PORT_ERROR_SUCCESS)
+        return err;
+    err = port_host_rename_file(temporary, path);
+    if (err != PORT_ERROR_SUCCESS)
+        unlink(temporary);
+    return err;
 }
 
 unsigned long port_host_rename_file(const char *from, const char *to)

@@ -36,6 +36,8 @@ void port_xam_signin_changed(unsigned long changed);
 void port_xam_invite_accepted(unsigned long user_index);
 // The controller whose buttons changed last: the player who asked, for a call naming XUSER_INDEX_ANY.
 PORT_MS_ABI unsigned int port_xam_last_used_controller(void);
+// Whether a controller (gamepad, or keyboard for slot 0) is currently connected to slot `user` (0..3).
+int port_xam_controller_connected(unsigned long user);
 // Polls every controller for the guide (XamInputGetState, whose result goes nowhere): for a call that waits for the
 // guide on a thread that may be the one polling the controllers.
 PORT_MS_ABI void port_xam_guide_poll(void);

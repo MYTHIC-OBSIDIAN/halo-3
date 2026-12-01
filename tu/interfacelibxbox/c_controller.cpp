@@ -52,6 +52,7 @@
 #include "interface/c_controller.h"
 #include "networking/logic/logic_managed_user.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/achievement_globals_types.h"
 #include "networking/online/online_globals_types.h"
 #include "interface/controller_achievements_types.h"
@@ -217,6 +218,9 @@ bool c_controller_interface::is_guest() const
     bool result = false;
     if (get_user_index() >= 0 && get_user_index() < 4)
         result = online_xuid_is_guest_account(network_session_interface_get_local_user_xuid(get_user_index()));
+    const long controller_index = (long)(this - controller_globals().controllers);
+    if (!result && (unsigned long)controller_index < 4)
+        result = port_profile_user_is_guest((unsigned int)controller_index) != 0;
     return result;
 }
 
@@ -457,6 +461,7 @@ void c_controller_interface::sign_in_controller(const s_player_identifier *playe
     this->hash_bits = 0;
     c_datamine event(0, "controller-sign-in", 2, "ui", "controller");
     content_catalogue_controller_sign_in(controller_index);
+    ++g_saved_game_personal_storage_generation;
 }
 
 __forceinline void c_controller_interface::controller_reset_achievements()
@@ -469,6 +474,7 @@ __forceinline void c_controller_interface::controller_reset_achievements()
 void c_controller_interface::sign_out_controller(bool)
 {
     e_controller_index controller_index = get_controller_index();
+    saved_game_files_wait_for_async_autosave(controller_index);
     memset(&managed_user_globals.users[controller_index], 0, sizeof(managed_user_globals.users[controller_index]));
     short user_index = this->user_index;
     if (user_index != -1)
@@ -484,6 +490,7 @@ void c_controller_interface::sign_out_controller(bool)
     memset(&this->hash_bits, 0, sizeof(this->hash_bits));
     controller_reset_achievements();
     flags.set(_controller_state_storage_device_selected, false);
+    ++g_saved_game_personal_storage_generation;
 }
 
 static __forceinline void c_controller_copy_display_name(wchar_t *dest, const wchar_t *source, long size)

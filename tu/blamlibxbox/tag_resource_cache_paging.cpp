@@ -247,6 +247,32 @@ extern "C" void tag_resource_paging_controller_reset(
 
 
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+// PC: a failed page's handle, flags, file offset, sizes and source (a local page's codec index, or a shared map's
+// page index | 0x80000000) in the log
+static void tag_resource_page_log_failure(c_tag_resource_page_datum page_datum, unsigned long flags)
+{
+    s_tag_resource_page_location location;
+    memset(&location, 0, sizeof(location));
+    page_datum.m_datum_handler->get_page_location(page_datum.m_handle, &location);
+    const unsigned long values[6] = { (unsigned long)page_datum.m_handle, flags, location.offset, location.size,
+        location.uncompressed_size, (unsigned long)location.hash_source_index };
+    static const char *const k_names[6] = { "page ", " flags ", " offset ", " size ", " uncompressed ", " source " };
+    char line[160];
+    unsigned long n = 0;
+    const char *prefix = "port: resources: ";
+    while (*prefix) line[n++] = *prefix++;
+    for (int k = 0; k < 6; k++) {
+        for (const char *t = k_names[k]; *t; t++) line[n++] = *t;
+        for (int shift = 28; shift >= 0; shift -= 4) line[n++] = "0123456789abcdef"[(values[k] >> shift) & 15];
+    }
+    line[n++] = '\n';
+    line[n] = 0;
+    port_write_error(line);
+}
+#endif
+
 // @address 0x2ab290 tag_resource_page_handle_pending_flags
 extern "C" void tag_resource_page_handle_pending_flags(c_tag_resource_error_receiver *pending_flag_receiver, c_tag_resource_page_datum page_datum)
 {
@@ -255,6 +281,9 @@ extern "C" void tag_resource_page_handle_pending_flags(c_tag_resource_error_rece
   if (b1) {
    bool b2 = p->io_references >= 3;
    if (b2) {
+#if !defined(_XBOX) || defined(__clang__)
+    tag_resource_page_log_failure(page_datum, p->flags);   // PC: which page failed, in the log
+#endif
     pending_flag_receiver->report_page_failure();
     if ((p->flags & 2) != 0) {
       pending_flag_receiver->report_read_failure();
@@ -2463,9 +2492,33 @@ extern "C" void tag_resource_cache_paging_decoder_decode_huffman_window(tag_reso
         XMemCpy(dest, src, length);
     }
 }
+static __forceinline int tag_resource_cache_paging_decode_literal(const int *lookup, const int *nodes, unsigned int bits)
+{
+    int node = lookup[bits & 0x3ff];
+    bits >>= 10;
+    while (node < 0)
+    {
+        node = nodes[(int)(bits & 1) - node - 1];
+        bits >>= 1;
+    }
+    return node;
+}
+
 // @address 0x315b70 tag_resource_cache_paging_decoder_decode_huffman_output
 extern "C" void tag_resource_cache_paging_decoder_decode_huffman_output(tag_resource_cache_paging_decoder_state *state)
 {
+    // This block's fiber keeps the expanded root across input refills and yields.
+    int literal_lookup[1024];
+    for (int prefix = 0; prefix < 1024; ++prefix)
+    {
+        int node = state->literal_lookup[prefix & 0xff];
+        if (node < 0)
+            node = state->literal_long_lookup[((prefix >> 8) & 1) - node - 1];
+        if (node < 0)
+            node = state->literal_long_lookup[((prefix >> 9) & 1) - node - 1];
+        literal_lookup[prefix] = node;
+    }
+
     unsigned char *read_pointer = state->read_pointer;
     unsigned __int64 bits = state->bit_buffer;
     int bit_count = state->bit_count;
@@ -2488,16 +2541,7 @@ extern "C" void tag_resource_cache_paging_decoder_decode_huffman_output(tag_reso
         for (;;)
         {
             unsigned long next = (unsigned long)(bits >> extra);
-            int node = state->literal_lookup[bits & 0xff];
-            if (node < 0)
-            {
-                unsigned long rest = (unsigned long)(bits >> 8);
-                do
-                {
-                    node = state->literal_long_lookup[(int)(rest & 1) - node - 1];
-                    rest >>= 1;
-                } while (node < 0);
-            }
+            int node = tag_resource_cache_paging_decode_literal(literal_lookup, state->literal_long_lookup, (unsigned int)bits);
             sym = (unsigned short)node;
             unsigned int len = node >> 16;
             total_len = len;
@@ -2505,16 +2549,7 @@ extern "C" void tag_resource_cache_paging_decoder_decode_huffman_output(tag_reso
                 break;
             if (len != extra)
                 next = (unsigned long)(bits >> len);
-            int node2 = state->literal_lookup[next & 0xff];
-            if (node2 < 0)
-            {
-                unsigned long rest2 = next >> 8;
-                do
-                {
-                    node2 = state->literal_long_lookup[(int)(rest2 & 1) - node2 - 1];
-                    rest2 >>= 1;
-                } while (node2 < 0);
-            }
+            int node2 = tag_resource_cache_paging_decode_literal(literal_lookup, state->literal_long_lookup, next);
             int sym2 = (unsigned short)node2;
             extra = (unsigned int)(node2 >> 16);
             total_len = len + extra;
@@ -3382,7 +3417,10 @@ void c_tag_resource_page_table::lruv_move_tag_resource_page(long handle, unsigne
     if (page.get_state() >= 3)
         m_published_interface->prepare_for_move(handle);
     if (page.get_state() == 3)
+    {
         memmove(new_buffer.m_address, old_buffer.m_address, size);
+        cache_file_resource_page_moved(new_buffer.m_address, size);
+    }
     page.m_page->buffer = new_buffer;
 }
 

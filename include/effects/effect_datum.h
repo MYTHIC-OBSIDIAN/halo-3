@@ -54,8 +54,12 @@ struct effect_datum {
     s_damage_owner damage_owner;
     unsigned char damage_reporting_type;
     char first_person_user_flags;
+    // PC fix: first_person_users stores a 4-player bitmask (1 << user_index: 0x1, 0x2, 0x4, 0x8).
+    // Declaring the union alias as `bool first_person` causes Clang to emit `load i8, !range !{0, 2}`
+    // / `trunc i8 to i1`, truncating Player 2-4's bitmask (0x2, 0x4, 0x8) to 0 and hiding all
+    // first-person weapon effects (e.g. Assault Rifle muzzle flash) in splitscreen for Players 2-4.
     union {
-        bool first_person;
+        signed char first_person;
         signed char first_person_users;
     };
     signed char first_person_user_index;

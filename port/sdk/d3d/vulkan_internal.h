@@ -59,8 +59,8 @@ struct s_vulkan_pooled_buffer {
 
 /* Occlusion queries (vulkan_occlusion_*): one pool per frame slot; a game query is a record of the query slots its
  * draws ran in (a rendering split by a copy or a compute pass ends the slot and begins another). */
-#define VULKAN_OCCLUSION_SLOTS 1024u
-#define VULKAN_OCCLUSION_RECORDS 256u
+#define VULKAN_OCCLUSION_SLOTS 4096u
+#define VULKAN_OCCLUSION_RECORDS 1024u
 #define VULKAN_OCCLUSION_RECORD_SLOTS 8u
 struct s_vulkan_occlusion_record {
     uint32_t slots[VULKAN_OCCLUSION_RECORD_SLOTS];
@@ -241,6 +241,7 @@ struct s_vulkan_pipeline {
 /* The backend's compute passes over images (vulkan_backend.cpp image_pass), made on first use. */
 enum e_vulkan_image_pass {
     k_vulkan_image_pass_7e3,           /* vulkan_cmd_reinterpret_7e3 */
+    k_vulkan_image_pass_decode_7e3,    /* vulkan_cmd_decode_7e3 */
     k_vulkan_image_pass_display_gamma, /* vulkan_cmd_apply_display_gamma */
     k_vulkan_image_pass_resolve_scale, /* vulkan_cmd_scale_image_rect: R16G16B16A16_SFLOAT */
     k_vulkan_image_pass_resolve_scale_any, /* vulkan_cmd_scale_image_rect: the other float formats (no declared format) */

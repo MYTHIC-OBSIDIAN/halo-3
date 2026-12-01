@@ -13,6 +13,9 @@
 #include "networking/transport/transport_qos_types.h"
 
 // @address 0x80a2b8 transport_qos_shutdown_globals
+#if defined(PORT_ZERO_XDK)
+#define transport_qos_shutdown_globals transport_qos_globals
+#endif
 #include "xbox/xnet_services.h"
 // @address 0x609b40 XNetQosRelease
 #include "networking/network_configuration.h"

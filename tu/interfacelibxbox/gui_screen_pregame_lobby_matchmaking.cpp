@@ -353,9 +353,29 @@ void c_gui_screen_pregame_lobby_matchmaking::update_population()
     hopper_population_valid = (unsigned char)(statistics && statistics->hopper_population > 0);
 
     int no_hopper_visible = (unsigned char)hopper_loaded && !(unsigned char)hopper_population_valid;
-    gui_screen_pregame_lobby_matchmaking_set_child_visible((c_gui_widget *)this, _gui_text_widget, 0x10345, no_hopper_visible);
     int hopper_visible = (unsigned char)hopper_loaded && (unsigned char)hopper_population_valid;
+#if !defined(_XBOX) || defined(__clang__)
+    c_gui_widget *hopper_population_widget = this->get_child_widget(_gui_text_widget, 0x10301);
+    c_gui_widget *hopper_name_widget = this->get_child_widget(_gui_text_widget, 0x10345);
+    if (hopper_population_widget)
+    {
+        if (hopper_name_widget)
+            hopper_name_widget->set_visible(no_hopper_visible != 0);
+        hopper_population_widget->set_visible(hopper_visible != 0);
+    }
+    else if (hopper_name_widget)
+    {
+        // Retail pregame_lobby_matchmaking.scn3 only authors text widget 0x10345 ("hopper_name"),
+        // bound to string "matchmaking_hopper_population" ("<lobby-matchmaking-hopper/>, Population:
+        // <lobby-matchmaking-hopper-population/>"), and omits widget 0x10301 ("hopper_population").
+        // Keep 0x10345 visible whenever the hopper is loaded so the population line does not vanish
+        // when hopper_population > 0.
+        hopper_name_widget->set_visible(hopper_loaded != 0);
+    }
+#else
+    gui_screen_pregame_lobby_matchmaking_set_child_visible((c_gui_widget *)this, _gui_text_widget, 0x10345, no_hopper_visible);
     gui_screen_pregame_lobby_matchmaking_set_child_visible((c_gui_widget *)this, _gui_text_widget, 0x10301, hopper_visible);
+#endif
     gui_screen_pregame_lobby_matchmaking_set_child_visible((c_gui_widget *)this, _gui_text_widget, 0x10302, total_population_valid);
 }
 

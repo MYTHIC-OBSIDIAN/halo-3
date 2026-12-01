@@ -11,6 +11,9 @@
 #include "shell/shell.h"
 #include "game/map_variant.h"
 #include "cseries/crt_xdk.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "cseries/byte_swapping.h"
+#endif
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -750,6 +753,13 @@ const utf8 *multiplayer_game_hopper_get_description(unsigned short hopper_identi
   return description;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static __forceinline unsigned __int64 multiplayer_game_hopper_swap_time(unsigned __int64 value)
+{
+  return ((unsigned __int64)byte_swap_long((unsigned long)value) << 32) | byte_swap_long((unsigned long)(value >> 32));
+}
+#endif
+
 // @address 0x57cf88 ?multiplayer_game_hopper_decode@@YA_NPAVc_bitstream@@PAUs_hopper_configuration_table@@@Z
 bool multiplayer_game_hopper_decode(c_bitstream *stream, s_hopper_configuration_table *table)
 {
@@ -1356,7 +1366,9 @@ e_session_game_start_error multiplayer_game_is_playable(unsigned short hopper_id
     long error = 0;
     unsigned short player_error_mask = 0;
     const c_hopper_configuration *configuration = multiplayer_game_hoppers_get_hopper_configuration(hopper_identifier);
-    if (check_hopper && !is_matchmaking)
+    // PC: no profile here is on Xbox LIVE, and none is refused for it: the checks that the local profiles are online
+    // enabled (silver or gold) and signed in to LIVE ("profile not allowed on Xbox LIVE") are skipped
+    if (false && check_hopper && !is_matchmaking)
     {
         if (!online_local_xuid_is_online_enabled())
         {
@@ -1403,7 +1415,7 @@ e_session_game_start_error multiplayer_game_is_playable(unsigned short hopper_id
         error = multiplayer_game_hopper_compute_start_error(check_hopper, (0xffff - hopper_identifier) != 0);
     if (error == 0 && check_hopper && (hopper_identifier == 0xffff || configuration == NULL))
         error = _session_game_start_error_invalid_hopper;
-    if (error == 0 && is_matchmaking)
+    if (false && error == 0 && is_matchmaking) // PC: as above
     {
         for (long player_index = (membership)->get_first_player(); player_index != -1;
             player_index = (membership)->get_next_player(player_index))

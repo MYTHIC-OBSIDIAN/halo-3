@@ -484,11 +484,35 @@ c_rasterizer::e_surface c_screen_postprocess::blur_display(float sigma_x, float 
                 surface = view_surface;
         }
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)surface, 0, 0, 0, 0);
+#if !defined(_XBOX) || defined(__clang__)
+        // On Xbox 360, 2_10_10_10_FLOAT's 2-bit UNORM alpha is not scaled by resolve_exp_bias (-5),
+        // whereas our float16 resolve_scale scales all 4 channels by 2^-5 (crushing UI alpha to ~6/255).
+        // Seed surface 51's alpha to 1.0 and mask alpha writes during the initial downsample so every
+        // subsequent normalized gaussian_blur pass preserves alpha=1.0 on both Vulkan and D3D12.
+        c_rasterizer::set_render_target(0, (c_rasterizer::e_surface)51);
+        c_rasterizer::get_device()->Clear(0, 0, D3DCLEAR_TARGET, 0xffffffff, 1.0f, 0);
+        DWORD saved_cwe = 0xf;
+        c_rasterizer::get_device()->GetRenderState(D3DRS_COLORWRITEENABLE, &saved_cwe);
+        c_rasterizer::get_device()->SetRenderState(D3DRS_COLORWRITEENABLE, 0x7);
+#endif
         c_screen_postprocess::copy(39, (c_rasterizer::e_surface)(surface), (c_rasterizer::e_surface)(51),
             (c_rasterizer::e_sampler_filter_mode)(2), (c_rasterizer::e_sampler_address_mode)(1), 1.0f, 1.0f, 1.0f, 1.0f, 0);
+#if !defined(_XBOX) || defined(__clang__)
+        c_rasterizer::get_device()->SetRenderState(D3DRS_COLORWRITEENABLE, saved_cwe);
+#endif
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
         c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)51, (c_rasterizer::e_surface)51, sigma_x, sigma_y);
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
+#if !defined(_XBOX) || defined(__clang__)
+        // Custom resolutions enlarge surface 51 (480x270 at 1080p, 960x540 at 4K vs 288x160 native);
+        // extra kernel_5 passes keep the screen-space blur radius matching retail Xbox 360.
+        const long w51 = get_surface_width_inline((c_rasterizer::e_surface)51);
+        const long extra_passes = w51 >= 800 ? 2 : (w51 >= 440 ? 1 : 0);
+        for (long p = 0; p < extra_passes; ++p) {
+            c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)51, (c_rasterizer::e_surface)51, sigma_x, sigma_y);
+            c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
+        }
+#endif
     }
     return (c_rasterizer::e_surface)51;
 }
@@ -1039,6 +1063,10 @@ static __forceinline XMMATRIX XMMatrixMultiply(XMMATRIX M1, XMMATRIX M2)
 // @address 0x7374f8 g_motion_blur_max_view_count
 // @address 0x73a180 g_distortion_occlusion_context
 // @address 0x81da28 g_rasterizer_viewport_bounds
+#if defined(__clang__)
+#include "rasterizer/rasterizer_viewport_state.h"
+#define g_rasterizer_viewport_bounds (g_rasterizer_last_rectangles.viewport)
+#endif
 
 static __forceinline bool cinematic_in_progress_inline()
 {

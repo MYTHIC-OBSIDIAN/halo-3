@@ -1255,21 +1255,35 @@ float get_awareness_delta(long actor_index, long prop_ref_index, short perceptio
 }
 
 
+#if defined(_XBOX) && !defined(__clang__)
+#define k_actor_perception_real_one AI_PERCEPTION_REAL_CONSTANTS[0]
+#define k_actor_perception_real_zero AI_PERCEPTION_REAL_CONSTANTS[200]
+#define k_actor_perception_real_0_8 AI_PERCEPTION_REAL_CONSTANTS[197]
+#define k_actor_perception_real_0_6 AI_PERCEPTION_REAL_CONSTANTS[198]
+#define k_actor_perception_real_0_3 AI_PERCEPTION_REAL_CONSTANTS[199]
+#else
+#define k_actor_perception_real_one 1.0f
+#define k_actor_perception_real_zero 0.0f
+#define k_actor_perception_real_0_8 0.8f
+#define k_actor_perception_real_0_6 0.6f
+#define k_actor_perception_real_0_3 0.3f
+#endif
+
 void calculate_awareness(prop_ref_datum *ref, prop_view *view) {
  if ((*datum_get_typed<prop_datum>(prop_data, ref->prop_index)).active && !prop_state_get(ref)->inactive) {
-  float one=AI_PERCEPTION_REAL_CONSTANTS[0];
+  float one=k_actor_perception_real_one;
   if(view->vitality > one) view->vitality=one;
   float awareness;
   if(ref->stimulus_type == 3) awareness=one;
   else if(ref->awareness >= 2) {
-   if(view->category == 4) awareness=AI_PERCEPTION_REAL_CONSTANTS[200];
-   else if(view->category == 3) awareness=AI_PERCEPTION_REAL_CONSTANTS[199];
-   else if(view->category == 2) awareness=AI_PERCEPTION_REAL_CONSTANTS[198];
-   else awareness=AI_PERCEPTION_REAL_CONSTANTS[197];
-  } else awareness=AI_PERCEPTION_REAL_CONSTANTS[200];
+   if(view->category == 4) awareness=k_actor_perception_real_zero;
+   else if(view->category == 3) awareness=k_actor_perception_real_0_3;
+   else if(view->category == 2) awareness=k_actor_perception_real_0_6;
+   else awareness=k_actor_perception_real_0_8;
+  } else awareness=k_actor_perception_real_zero;
   if(awareness >= view->vitality) view->vitality=awareness;
   else view->vitality=0.995f*view->vitality+0.004999995f*awareness;
- } else view->vitality=AI_PERCEPTION_REAL_CONSTANTS[200];
+ } else view->vitality=k_actor_perception_real_zero;
 }
 
 
@@ -1448,7 +1462,7 @@ static __forceinline long scariness_inventory_get_weapon(unit_datum *unit, signe
 // @address 0xae250 ?actor_get_inherent_scariness@@YAMJ@Z
 float actor_get_inherent_scariness(long unit_index)
 {
-    float scariness = AI_PERCEPTION_REAL_CONSTANTS[200];
+    float scariness = k_actor_perception_real_zero;
     if (unit_index != -1) {
         unit_datum *unit = scariness_object_get(unit_index);
         s_game_globals *game_globals = (s_game_globals *)global_game_globals;
@@ -1502,18 +1516,24 @@ float actor_get_inherent_scariness(long unit_index)
                     float fraction = equipment_active_fraction(equipment_index);
                     unit_datum *equipment = scariness_object_get(equipment_index);
                     s_equipment_definition *definition = (s_equipment_definition *)scariness_tag_get(equipment->object.definition_index);
-                    if (fraction > AI_PERCEPTION_REAL_CONSTANTS[200] &&
-                        (AI_PERCEPTION_REAL_CONSTANTS[0] - fraction) * definition->duration > definition->activation_delay
+                    if (fraction > k_actor_perception_real_zero &&
+                        (k_actor_perception_real_one - fraction) * definition->duration > definition->activation_delay
                         && definition->equipment_types[7].count != 0)
                         scariness += ai_globals->equipment_scariness;
                 }
             }
         } else {
-            scariness = AI_PERCEPTION_REAL_CONSTANTS[200];
+            scariness = k_actor_perception_real_zero;
         }
     }
     return scariness;
 }
+
+#undef k_actor_perception_real_one
+#undef k_actor_perception_real_zero
+#undef k_actor_perception_real_0_8
+#undef k_actor_perception_real_0_6
+#undef k_actor_perception_real_0_3
 
 static __forceinline unsigned long *actor_perception_random_seed_address()
 {

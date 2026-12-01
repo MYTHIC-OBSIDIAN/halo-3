@@ -1879,6 +1879,19 @@ void actor_combat_update(long actor_index)
    if (!looking)
     { should_fire = false; goto fire_decided; }
   }
+#if !defined(_XBOX) || defined(__clang__)
+  // Mounted turrets inherit the driver's perception. Check the gun's path to the
+  // aim point even during a burst, while the driver can still be tracking the target.
+  if (actor->type == 15 && actor->root_vehicle_index != NONE && actor->firing_type == 1 &&
+      !actor->allow_unseen_target_fire && !TEST_BIT(actor->flags, 19))
+  {
+   long target_root = actor_combat_update_ultimate_parent(actor_combat_prop_ref_get(actor->target_prop_ref_index)->object_index);
+   collision_result hit;
+   if (collision_test_line(k_ai_line_of_sight_default_flags, &gun_position, &target_position,
+                           actor->root_vehicle_index, target_root, &hit))
+    { should_fire = false; goto fire_decided; }
+  }
+#endif
   if (actor->combat_aim_mode == 2)
   {
    should_fire = true;

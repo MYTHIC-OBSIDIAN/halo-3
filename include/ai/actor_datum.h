@@ -19,7 +19,7 @@
 
 // Six-byte remembered firing-position entry; actor_flush_position_indices visits four entries.
 struct actor_firing_position_entry {
-    union { short ticks; struct { bool temporary; char unused; }; };
+    union { short ticks; struct { unsigned char temporary; char unused; }; };
     firing_position_ref reference;
 };
 
@@ -166,7 +166,7 @@ struct actor_datum {
         bool active;
         bool squadless;
         bool force_active;
-        union { bool disposable; unsigned char spawn_flags; };
+        union { unsigned char disposable; unsigned char spawn_flags; };
         bool deleted;
         bool perception_timeslice;
         float weight;
@@ -229,6 +229,8 @@ struct actor_datum {
     bool berserking;
     union {
         signed char cover_flags;
+        // covered is the low two bits (actor_set_covered: cover_flags |= 1, &= ~2; retail 0x825308e0 rlwimi r6,r7,0,30,31);
+        // the console allocates bit-fields from the most significant bit, x86 from the least.
         struct {
 #if defined(_XBOX) && !defined(__clang__)
             signed char rest : 6;
@@ -307,7 +309,7 @@ struct actor_datum {
         short target_ticks;                        // No target uses the signed -1 sentinel.
     };
     // perception: salience of an unowned prop when encounter_index is set; actors clears it
-    union { bool unowned_target_salient; unsigned char unowned_target_salient_raw; };
+    union { unsigned char unowned_target_salient; unsigned char unowned_target_salient_raw; };
     actor_danger_zone danger_zone;
     short surprise_level;
     long surprise_prop_index;

@@ -3,17 +3,14 @@
 
 #include "memory/data_types.h"
 
-// The cortana effect's state is 16 bytes of game state (chud_initialize reserves 16), on the PC as on the console: its
-// first word is never a pointer of the PC's size (with one, the state took 24 bytes there and its last word, the
-// effect's end, lay past its reservation, so the next state member zeroed it and every effect stopped one tick in).
-#if defined(_XBOX) && !defined(__clang__)
-#define CHUD_DISPOSE_STATE_ADDRESS void *address
-#else
-#define CHUD_DISPOSE_STATE_ADDRESS long address
-#endif
+// PC 64-bit fix: `address` in the first union was only ever assigned 0 before setting `index = -1`
+// (chud.cpp:2108), never a real pointer. Having `void *address` in the union grew it from 4 to 8 bytes
+// on 64-bit, shifting `end_ticks`/`definition_value` to offset 0x10 — past the 16-byte gamestate
+// allocation in chud_initialize() — so the adjacent gamestate allocation overwrote `end_ticks` with 0
+// and game_sound_update_timeline() killed every Cortana/Gravemind screen effect on tick 1.
 struct chud_dispose_state
 {
-    union { long index; long definition_index; long tag; CHUD_DISPOSE_STATE_ADDRESS; };
+    union { long index; long definition_index; long tag; long address; };
     long start_time;
     union { long ticks; long last_ticks; long frame; };
     union { long definition_value; long end_ticks; };

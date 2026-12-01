@@ -58,6 +58,9 @@ struct phys_memory_stats;
 #include "physics/havok_environment_surface_shape.h"
 #include "physics/havok_memory_globals.h"
 #include "physics/havok_memory_class.h"
+#ifdef HALO3_64BIT
+#include "physics/havok_memory_pool.h"
+#endif
 
 // The by-value wrapper keeps getChildShape's return-register flow identical.
 struct c_child_shape_result
@@ -278,6 +281,16 @@ void c_havok_memory::free_chunk_batch(void **blocks, int count, int size)
     if (count > 0 && size > 0)
     {
         phys_memory *heap = g_havok_memory_globals.runtime_pool;
+#ifdef HALO3_64BIT
+        if (static_cast<c_runtime_pool *>(heap)->contains(blocks[0]))
+        {
+            heap->free_chunk_batch(blocks, count, size);
+            return;
+        }
+        heap = g_havok_memory_globals.startup_pool;
+        if (static_cast<c_havok_memory_pool *>(heap)->contains(blocks[0]))
+            heap->free_chunk_batch(blocks, count, size);
+#else
         if (havok_runtime_pool_block_in_range(heap, blocks[0], 0xd50, 0x384d50))
         {
             heap->free_chunk_batch(blocks, count, size);
@@ -286,6 +299,7 @@ void c_havok_memory::free_chunk_batch(void **blocks, int count, int size)
         heap = g_havok_memory_globals.startup_pool;
         if (havok_runtime_pool_block_in_range(heap, blocks[0], 0xa70, 0x25670))
             heap->free_chunk_batch(blocks, count, size);
+#endif
     }
 }
 
@@ -317,6 +331,9 @@ namespace
         else if (size <= 2048) return 14;
         else if (size <= 4096) return 15;
         else if (size <= 8192) return 16;
+#ifdef HALO3_64BIT
+        else if (size <= 16384) return 17;
+#endif
         else return -1;
     }
 }
@@ -326,7 +343,7 @@ namespace
 void *c_runtime_pool::allocate_chunk_internal(int size, phys_memory_class memory_class)
 {
     void *block = 0;
-    if (size <= 8192)
+    if (size <= k_runtime_pool_max_chunk_size)
     {
         int row = get_row(size);
         m_allocations_in_use[row].allocations_in_use++;
@@ -387,7 +404,7 @@ c_runtime_pool::c_runtime_pool() : m_critical_section(4000)
     m_large_page_count = 0;
     memset(m_chopped_count, 0, sizeof(m_chopped_count));
     memset(m_free_count, 0, sizeof(m_free_count));
-    for (int row = 16; row >= 0; row--)
+    for (int row = k_runtime_pool_row_count - 1; row >= 0; row--)
         m_free_lists[row] = 0;
     for (int size = 0; size <= 512; size++)
     {
@@ -395,7 +412,7 @@ c_runtime_pool::c_runtime_pool() : m_critical_section(4000)
         m_small_rows[size] = (signed char)row;
         m_row_sizes[row] = size;
     }
-    for (int index = 0; index < 8; index++)
+    for (int index = 0; index < k_runtime_pool_large_row_count; index++)
     {
         int size = (index + 1) << 10;
         int row = havok_runtime_pool_const_size_to_row(size);
@@ -406,7 +423,7 @@ c_runtime_pool::c_runtime_pool() : m_critical_section(4000)
     m_system_allocation_count = 0;
     m_system_allocation_size = 0;
     m_peak_system_allocation_size = 0;
-    m_page_size = 8192;
+    m_page_size = k_runtime_pool_page_size;
     m_page_overhead = 64;
 }
 

@@ -2427,8 +2427,13 @@ s_collision_test_flags k_unit_enter_seat_collision_flags = collision_test_flags_
 // @address 0x708960 ??__Ek_flying_vehicle_collision_flags@@YAXXZ
 s_collision_test_flags k_flying_vehicle_collision_flags = collision_test_flags_new(0x1889, 0x985);
 // @address 0x708980 ??__Ek_ai_line_of_sight_default_flags@@YAXXZ
+#if !defined(_XBOX) || defined(__clang__)
+// ai.cpp derives k_ai_alternate_collision_flags during startup, so the default must be constant-initialized.
+s_collision_test_flags k_ai_line_of_sight_default_flags = { 0xd80b, 0x2985 | 0x11 };
+#else
 s_collision_test_flags k_ai_line_of_sight_default_flags
     = collision_test_flags_new(k_collision_test_objects.collision_flags | 0xd80b, k_collision_test_objects.object_flags | 0x11);
+#endif
 // @address 0x7089e0 ??__Ek_collision_test_structure_without_objects@@YAXXZ
 s_collision_test_flags k_collision_test_structure_without_objects = collision_test_flags_new(0x13801, 0);
 // @address 0x708a08 ??__Ek_collision_test_structure_first_person@@YAXXZ

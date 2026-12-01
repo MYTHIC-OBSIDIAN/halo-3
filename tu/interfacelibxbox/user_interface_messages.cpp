@@ -297,9 +297,29 @@ static __forceinline void user_interface_messages_content_changed(c_window_manag
     if (screen)
         screen->transition_out_with_transition_type(0, _screen_transition_normal);
 }
+// PC (port/GAME-CHANGES.md, "Game invites and lobby codes"): the console's XAM delivers invites only to Xbox Live
+// sessions (an online peer XNKID), which the invite joins as Xbox Live; the port's lobby codes also carry System Link
+// lobbies (a System Link XNKID, XNetXnKidIsSystemLink), which join as System Link, the class the game browser joins
+// them with (port/sdk/online/invite.h).
+static e_network_session_class user_interface_messages_invite_session_class(const XINVITE_INFO *invite)
+{
+    return XNetXnKidIsSystemLink(&invite->hostInfo.sessionID) ? _network_session_class_system_link
+                                                              : _network_session_class_xbox_live;
+}
+
+// PC (port/GAME-CHANGES.md, "Game invites and lobby codes"): the squad session's lobby, reported to the port's invites
+// once per UI update (port/probe/extra/invite_lobby.cpp): what a lobby code or a Live invite names.
+extern "C" void invite_lobby_update(void);
+
+// PC (port/GAME-CHANGES.md, "The Guide's menu sounds and hold-to-repeat"): the Guide's menu sounds played and its
+// repeat timing read, once per UI update (port/probe/extra/guide_menu.cpp), after the game's own menus' input.
+extern "C" void guide_menu_update(void);
+
 // @address 0x482ce8 ?update_xenon_messages@@YAXXZ
 void update_xenon_messages()
 {
+    invite_lobby_update();
+    guide_menu_update();
     c_window_manager *window_manager = &g_window_manager;
     c_message_globals *globals = message_globals_get();
     void *notification = globals->notification_handle;
@@ -364,7 +384,8 @@ void update_xenon_messages()
                 {
                     XINVITE_INFO invite = {0};
                     if (XInviteGetAcceptedInfo(parameter, &invite) == ERROR_SUCCESS)
-                        user_interface_join_remote_session(!invite.fFromGameInvite, _network_session_class_xbox_live,
+                        user_interface_join_remote_session(!invite.fFromGameInvite,
+                            user_interface_messages_invite_session_class(&invite),
                             (const s_transport_secure_identifier *)&invite.hostInfo.sessionID,
                             (const s_transport_secure_address *)&invite.hostInfo.hostAddress,
                             (const s_transport_secure_key *)&invite.hostInfo.keyExchangeKey);

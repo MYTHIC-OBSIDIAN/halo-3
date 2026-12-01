@@ -16,6 +16,7 @@ char *getenv(const char *name);
 
 #include "guide_ingame.h"
 #include "../input/pointer_viewport.h"
+#include "../input/port_input.h"
 #include "../online/invite.h"
 #include "../runtime/port_runtime.h"
 #include "../audio/port_audio.h"
@@ -102,7 +103,7 @@ static void sample_copy(char *to, unsigned long capacity, const char *text)
     to[i] = 0;
 }
 
-static PORT_MS_ABI void sample_done(guide_request *request, int result, unsigned long value)
+static PORT_MS_ABI void sample_done(guide_request *request, int result, unsigned int value)
 {
     char line[96] = "guide: sample ended: ";
     unsigned long length = 21;
@@ -152,8 +153,13 @@ static void sample_log(const char *a, const char *b, unsigned long number)
         while (count > 0)
             line[n++] = digits[--count];
     }
-    line[n++] = '\n';
-    line[n] = 0;
+    if (n + 2 <= sizeof(line)) {
+        line[n++] = '\n';
+        line[n] = 0;
+    } else {
+        line[sizeof(line) - 2] = '\n';
+        line[sizeof(line) - 1] = 0;
+    }
     port_write_error(line);
 }
 
@@ -291,25 +297,28 @@ static void samples_run(void)
     }
 }
 
-// The game draws this view's body with its own font above the editable field. Keep one line per keyboard row,
-// including in four-pane sign-in, and mark the exact key that A will press.
-static void ingame_keyboard(guide_view_pane *pane, const char *grid, int selected, int columns, int narrow)
+static struct {
+    char grid[GUIDE_PANES][64];
+    int selected[GUIDE_PANES];
+    int columns;
+    int has[GUIDE_PANES];
+} g_ingame_osk;
+
+PORT_MS_ABI int guide_ingame_osk(int pane, char *grid_out, int *selected_out, int *columns_out)
 {
-    char *out = pane->body;
-    const char *end = out + sizeof(pane->body) - 1;
-    for (int i = 0; grid[i]; i++) {
-        char literal[2];
-        const char *label = guide_osk_label(grid[i], narrow, literal);
-        if (i && out < end)
-            *out++ = i % columns == 0 ? '\n' : ' ';
-        if (out < end && (i == selected || !narrow))
-            *out++ = i == selected ? '[' : ' ';
-        while (*label && out < end)
-            *out++ = *label++;
-        if (out < end && (i == selected || !narrow))
-            *out++ = i == selected ? ']' : ' ';
+    if (pane < 0 || pane >= GUIDE_PANES || !g_ingame_osk.has[pane])
+        return 0;
+    if (grid_out) {
+        int i = 0;
+        for (; i < 63 && g_ingame_osk.grid[pane][i] != 0; i++)
+            grid_out[i] = g_ingame_osk.grid[pane][i];
+        grid_out[i] = 0;
     }
-    *out = 0;
+    if (selected_out)
+        *selected_out = g_ingame_osk.selected[pane];
+    if (columns_out)
+        *columns_out = g_ingame_osk.columns;
+    return 1;
 }
 
 PORT_MS_ABI int guide_ingame_frame(guide_view *view, int drawable)
@@ -323,12 +332,21 @@ PORT_MS_ABI int guide_ingame_frame(guide_view *view, int drawable)
         return 0;
     // the view the renderer keeps is rebuilt only when something shown changed
     if (!(view->open && view->session == session && view->revision == guide_revision())) {
-        const char *grids[GUIDE_PANES];
-        int selected[GUIDE_PANES];
+        const char *grids[GUIDE_PANES] = { 0 };
+        int selected[GUIDE_PANES] = { 0 };
         const int columns = guide_view_get_osk(view, grids, selected);
-        for (int i = 0; i < view->pane_count; i++)
-            if (grids[i])
-                ingame_keyboard(&view->panes[i], grids[i], selected[i], columns, view->pane_count > 1);
+        g_ingame_osk.columns = columns;
+        for (int i = 0; i < GUIDE_PANES; i++) {
+            g_ingame_osk.has[i] = i < view->pane_count && grids[i] != 0;
+            g_ingame_osk.selected[i] = selected[i];
+            g_ingame_osk.grid[i][0] = 0;
+            if (g_ingame_osk.has[i]) {
+                int k = 0;
+                for (; k < 63 && grids[i][k] != 0; k++)
+                    g_ingame_osk.grid[i][k] = grids[i][k];
+                g_ingame_osk.grid[i][k] = 0;
+            }
+        }
     }
     return view->open && view->session == session;
 }
@@ -369,8 +387,11 @@ int guide_ingame_input(void) { return showing_session() != 0; }
 void guide_ingame_key_action(int key, unsigned long character, int action)
 {
     // a release always goes (a key pressed before the guide closed, let go after, holds nothing over)
-    if (action == GUIDE_KEY_RELEASED || guide_ingame_input())
+    if (action == GUIDE_KEY_RELEASED || guide_ingame_input()) {
+        if (action == GUIDE_KEY_PRESSED)
+            port_input_note_kbm_activity();
         guide_key_action(key, character, action);
+    }
 }
 
 void guide_ingame_key(int key, unsigned long character) { guide_ingame_key_action(key, character, GUIDE_KEY_PRESSED); }
@@ -448,6 +469,7 @@ void guide_ingame_pointer(int event, int button, int x, int y, int width, int he
         }
         break;
     case GUIDE_POINTER_PRESS:
+        port_input_note_kbm_activity();
         if (button == 3) { // right: back, in the pane under the pointer
             if (pane >= 0)
                 guide_click(pane, -1, 0);
@@ -573,7 +595,7 @@ PORT_MS_ABI unsigned int guide_toast_posted_count(guide_toast *last_out)
     return count;
 }
 
-PORT_MS_ABI int guide_ingame_toast_frame(unsigned long now, int drawable, guide_toast *toast)
+PORT_MS_ABI int guide_ingame_toast_frame(unsigned int now, int drawable, guide_toast *toast)
 {
     int showing = 0;
     toast_lock();

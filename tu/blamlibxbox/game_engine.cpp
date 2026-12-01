@@ -794,13 +794,18 @@ bool game_engine_should_end_round(long *winner, bool *all_dead, long *condition)
 
 /* natural 0x207780: no March name or pairing is available. */
 
+static __forceinline bool game_engine_use_final_scores(void)
+{
+    return game_is_finished() && game_engine_get_statborg() && game_engine_get_statborg()->m_finalized;
+}
+
 // @address 0x207780 game_engine_get_winning_team
 long game_engine_get_winning_team(void)
 {
     long result = 8;
     for (long index = 0; index < 8; index++)
     {
-        if (game_engine_scoring_get_team_compound_rank(index, game_globals->game_finished_state != 0) == 0)
+        if (game_engine_scoring_get_team_compound_rank(index, game_engine_use_final_scores()) == 0)
         {
             result = index;
             break;
@@ -819,7 +824,7 @@ long game_engine_get_winning_player(void)
     iterator.begin();
     while (iterator.next())
     {
-        if (game_engine_scoring_get_player_compound_rank(iterator.get_index(), game_globals->game_finished_state != 0) == 0)
+        if (game_engine_scoring_get_player_compound_rank(iterator.get_index(), game_engine_use_final_scores()) == 0)
         {
             result = iterator.get_index();
             break;
@@ -830,7 +835,7 @@ long game_engine_get_winning_player(void)
 
 long game_engine_get_player_place(long player_index)
 {
-    long place = game_engine_scoring_get_player_compound_rank(player_index, game_globals->game_finished_state != 0);
+    long place = game_engine_scoring_get_player_compound_rank(player_index, game_engine_use_final_scores());
     if (place == -1)
         return place;
     return place / 2;
@@ -838,7 +843,7 @@ long game_engine_get_player_place(long player_index)
 
 static __forceinline long game_engine_are_players_tied_place(long player_index)
 {
-    long place = game_engine_scoring_get_player_compound_rank(player_index, game_globals->game_finished_state != 0);
+    long place = game_engine_scoring_get_player_compound_rank(player_index, game_engine_use_final_scores());
     if (place == -1)
         return place;
     return place / 2;
@@ -848,7 +853,7 @@ static __forceinline long game_engine_are_players_tied_place(long player_index)
 // @address 0x2078f8 game_engine_find_team_place
 long game_engine_find_team_place(long team)
 {
-    long place = game_engine_scoring_get_team_compound_rank(team, game_globals->game_finished_state != 0);
+    long place = game_engine_scoring_get_team_compound_rank(team, game_engine_use_final_scores());
     if (place == -1)
         return place;
     return place / 2;
@@ -857,7 +862,7 @@ long game_engine_find_team_place(long team)
 /* game_engine_get_team_place (0x2078f8), inlined into game_engine_are_teams_tied */
 static __forceinline long game_engine_get_team_place_inline(long team)
 {
-    long mode = game_globals->game_finished_state != 0;
+    long mode = game_engine_use_final_scores();
     long place = game_engine_scoring_get_team_compound_rank(team, mode);
     if (place == -1)
         return place;

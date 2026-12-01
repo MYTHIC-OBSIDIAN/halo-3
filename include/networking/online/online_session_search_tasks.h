@@ -18,6 +18,7 @@ public:
     virtual const char *get_context_string() const;
     virtual unsigned long start(void *overlapped);
     void initialize(const s_online_search_query_internal *parameters);
+    const void *get_results_buffer() const { return m_results_buffer; }
 private:
     unsigned char m_results_buffer[0x11000];
     unsigned long m_results_size;
@@ -35,6 +36,7 @@ public:
     __forceinline c_session_search_by_id_overlapped_task(const char *file, long line) : c_overlapped_task(file, line) {}
     virtual const char *get_context_string() const;
     virtual unsigned long start(void *overlapped);
+    const void *get_results_buffer() const { return m_results_buffer; }
     // March initialize: release members retain the same order after the 8-byte base.
     __forceinline void initialize(const s_transport_secure_identifier *session_id, e_controller_index controller_index)
     {

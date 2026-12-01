@@ -43,9 +43,51 @@ int QueryPerformanceFrequency(long long *frequency)
     return 1;
 }
 
+static long long g_qpc_base;
+static long long g_qpc_freq;
+static unsigned long long g_last_tick_ms;
+
+static int __stdcall port_tick_init_callback(void **once, void *parameter, void **context)
+{
+    (void)once;
+    (void)parameter;
+    (void)context;
+    long long f = port_qpf();
+    long long base = 0;
+    if (f > 0 && host_QueryPerformanceCounter(&base)) {
+        __atomic_store_n(&g_qpc_base, base, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_qpc_freq, f, __ATOMIC_RELEASE);
+    }
+    return 1;
+}
+
 unsigned long GetTickCount(void)
 {
-    return host_GetTickCount();
+    static void *once;
+    long long freq = __atomic_load_n(&g_qpc_freq, __ATOMIC_ACQUIRE);
+    if (freq == 0) {
+        host_InitOnceExecuteOnce(&once, port_tick_init_callback, 0, 0);
+        freq = __atomic_load_n(&g_qpc_freq, __ATOMIC_ACQUIRE);
+    }
+    long long count = 0;
+    if (freq <= 0 || !host_QueryPerformanceCounter(&count))
+        return host_GetTickCount();
+    long long base = __atomic_load_n(&g_qpc_base, __ATOMIC_RELAXED);
+    long long delta = count - base;
+    if (delta < 0)
+        delta = 0;
+    unsigned long long udelta = (unsigned long long)delta;
+    unsigned long long ufreq = (unsigned long long)freq;
+    // Start at +10000 ms so zero-initialized sentinel timestamps never collide with initial GetTickCount().
+    unsigned long long ms = 10000ull + (udelta / ufreq) * 1000ull + ((udelta % ufreq) * 1000ull) / ufreq;
+    unsigned long long last = __atomic_load_n(&g_last_tick_ms, __ATOMIC_RELAXED);
+    while (ms > last) {
+        if (__atomic_compare_exchange_n(&g_last_tick_ms, &last, ms, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            break;
+    }
+    if (ms < last)
+        ms = last;
+    return (unsigned long)ms;
 }
 
 // mftb: the Xbox 360 time base runs at 50 MHz; scale the host counter to it.

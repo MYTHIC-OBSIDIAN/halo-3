@@ -1,3 +1,5 @@
+// PC: add_member reports any restricted-region member that runs past its section
+// or the member table (x64 struct growth), which the 360 code never checks.
 // blamlibxbox/restricted_memory.obj: from the records 0x142210 0x142338 0x1d5488 0x1d54e8 0x1d5600 0x1d5708 0x1d5888 0x1d5a08 0x1d5b30 0x1d5be0 0x1d5cf0 0x1d5d50 0x1d6d48
 // @flags /TP /O2 /J /Oc
 #include "multithreading/synchronization_types.h"
@@ -184,6 +186,26 @@ void c_restricted_memory::internal_unlock_mirror(bool clear)
     m_mirrors[mirror_index].section->unlock();
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+char *csnzprintf(char *buffer, unsigned int size, const char *format, ...);
+
+// PC: the 360 code never checks a member against its section. Structs that hold pointers are larger on
+// x64, so report any member that ends past its region or past the member table instead of letting it
+// overwrite the next section silently.
+static void restricted_memory_check_member(long region_index, const char *name, unsigned int offset,
+    unsigned int size, unsigned int reserved_size, unsigned int section_size, unsigned long member_count)
+{
+    if (reserved_size <= section_size && member_count <= 128)
+        return;
+    char line[256];
+    csnzprintf(line, sizeof(line),
+        "port: restricted region %ld overflow: member '%s' at 0x%x size 0x%x ends at 0x%x, section 0x%x, members %lu/128\n",
+        region_index, name ? name : "", offset, size, reserved_size, section_size, member_count);
+    port_write_error(line);
+}
+#endif
+
 // Appends a field aligned to 1 << alignment_bits bytes and returns its index.
 // @address 0x1d5be0 ?add_member@c_restricted_memory@@QAAJPBD0IJP6AXPAX@Z22@Z
 long c_restricted_memory::add_member(const char *name, const char *type, unsigned int size, long alignment_bits,
@@ -206,6 +228,10 @@ long c_restricted_memory::add_member(const char *name, const char *type, unsigne
   m_registered_members[index].pre_overwrite = pre_overwrite;
   m_registered_members[index].unaligned_offset = unaligned_offset;
   m_registered_member_count++;
+#if !defined(_XBOX) || defined(__clang__)
+  restricted_memory_check_member(m_region_index, name, offset, allocated_size, m_reserved_size, m_subsection_size,
+      m_registered_member_count);
+#endif
   if (m_callbacks) {
     m_callbacks->handle_allocation(this, name, type, index, (unsigned char *)m_primary_section->get_address() + offset, size);
   }

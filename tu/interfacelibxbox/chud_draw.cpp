@@ -2766,9 +2766,14 @@ static __forceinline float chud_draw_curve_average(const real_point2d *curve, fl
 // @address 0x2588c k_widescreen_aspect_ratio
 static __forceinline float chud_draw_aspect_ratio()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): the display's (as chud_draw_loading_setup_view's projection)
+    return rasterizer_main_get_video_aspect_ratio();
+#else
     if (rasterizer_main_get_video_mode()->fIsWideScreen != 0)
         return k_widescreen_aspect_ratio;
     return k_observer_default_aspect_ratio;
+#endif
 }
 
 static const real_vector3d k_chud_draw_projection_up = { 0.0f, 1.0f, 0.0f };

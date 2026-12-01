@@ -35,6 +35,8 @@ struct prop_ref_datum {
     signed char maximum_awareness;                // (prop_perceive, actor_prop_refresh_status)
     union {
         signed char flags_1e;
+        // awareness is the high nibble (actor_type_scarab.cpp, actor_type_flood.cpp: flags_1e << 24 & 0xf0000000),
+        // visibility_type the low one (ai_player.cpp: flags_1e << 28); MSB-first on the console, LSB-first on x86.
         struct {
 #if defined(_XBOX) && !defined(__clang__)
             signed char awareness : 4;

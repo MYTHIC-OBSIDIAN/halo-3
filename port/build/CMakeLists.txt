@@ -1,11 +1,11 @@
-# Host build of the game source (tu/) for 32-bit PC, against the Xbox SDK API that port/sdk implements.
+# Host build of the game source (tu/ and include/) for PC, against the Xbox SDK API that port/sdk implements.
 #
-#   cmake -S port/build -B build-pc/windows -G Ninja --toolchain port/build/toolchains/i686-windows-msvc.cmake
-#   cmake -S port/build -B build-pc/linux   -G Ninja --toolchain port/build/toolchains/i686-linux-gnu.cmake
+#   cmake -S port/build -B build-pc/windows -G Ninja --toolchain port/build/toolchains/x86_64-windows-msvc.cmake
+#   cmake -S port/build -B build-pc/linux   -G Ninja --toolchain port/build/toolchains/x86_64-linux-gnu.cmake
 #   ninja -C build-pc/windows -k 0
 #
-# Stage 1 (plan §5): every unit compiles; the SDK is declared by the port's clean-room headers (port/sdk/xbox-api/include:
-# no XDK on the build machine), with port/sdk overrides ahead of them; implementations and stubs come next.
+# Stage 1: every unit in tu/ compiles directly against include/; the SDK is declared by the port's clean-room headers
+# (port/sdk/xbox-api/include: no XDK on the build machine), with port/sdk overrides ahead of them.
 # -DHALO3_XDK_HEADERS=ON compiles against an XDK install (XDK_DIR) instead, only to A/B the objects.
 cmake_minimum_required(VERSION 3.24)
 # The game is a retail (NDEBUG) build: the release DLL runtime, so no _DEBUG (which would turn on the SDK's debug-only
@@ -86,7 +86,9 @@ set(halo3_flags
     # Xbox moves vector data with lvx / stvx, which never fault, and the code reaches vectors through
     # pointers to storage the PC build does not lay out 16-aligned (float arrays, 12-byte points, pooled objects);
     # assuming the type's 16 made those accesses movaps, which faults (GAME-CHANGES F92).
-    -fmax-type-align=4)
+    -fmax-type-align=4
+    # Neutralize Xbox 360 MSVC decompilation hints (__assume(0) on switch defaults) so Clang keeps switch bounds checks.
+    "SHELL:-include ${HALO3_PORT}/sdk/include/port_game_compat.h")
 if(HALO3_PORT_ARCH STREQUAL "x86_64")
   list(APPEND halo3_defines HALO3_64BIT=1)
   if(NOT HALO3_PORT_TARGET STREQUAL "linux")
@@ -101,9 +103,9 @@ if(HALO3_PORT_TARGET STREQUAL "linux")
   # while the port runtime stays <arch>-linux-gnu. The later --target wins over the toolchain's.
   # SEH (__try) has no Linux runtime: port/sdk/include/port_seh.h maps it to plain blocks.
   if(HALO3_PORT_ARCH STREQUAL "x86_64")
-    list(APPEND halo3_flags --target=x86_64-pc-windows-msvc-elf -include "${HALO3_PORT}/sdk/include/port_seh.h")
+    list(APPEND halo3_flags --target=x86_64-pc-windows-msvc-elf "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
   else()
-    list(APPEND halo3_flags --target=i686-pc-windows-msvc-elf -include "${HALO3_PORT}/sdk/include/port_seh.h")
+    list(APPEND halo3_flags --target=i686-pc-windows-msvc-elf "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
   endif()
 endif()
 
@@ -198,6 +200,7 @@ file(GLOB halo3_data_sources CONFIGURE_DEPENDS "${HALO3_PORT}/data/*.cpp")
 add_library(halo3_data OBJECT ${halo3_data_sources})
 if(HALO3_PORT_ARCH STREQUAL "x86_64")
   target_compile_definitions(halo3_data PRIVATE HALO3_64BIT=1)
+  target_compile_options(halo3_data PRIVATE -Wall -Wextra -Werror)
 endif()
 target_compile_options(halo3_data PRIVATE -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
 if(HALO3_PORT_TARGET STREQUAL "linux")

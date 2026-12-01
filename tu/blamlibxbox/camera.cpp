@@ -12,7 +12,11 @@
 
 static __forceinline long camera_responding_gate_field_64(c_gui_screen_widget *screen)
 {
+#ifdef HALO3_64BIT
+    return screen->get_name();
+#else
     return *reinterpret_cast<long *>(reinterpret_cast<char *>(screen) + 64);
+#endif
 }
 
 

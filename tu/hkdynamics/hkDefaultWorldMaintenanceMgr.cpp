@@ -20,6 +20,10 @@
 // @address 0xafc k_world_time_inv_numerator
 #include "phys/phys_world_agent_util.h"
 #include "phys/phys_default_maintenance_manager.h"
+#if !defined(_XBOX) || defined(__clang__)
+// Xbox matching references __real@3f800000 externally; PC builds define the constant directly.
+extern "C" const float k_world_time_inv_numerator[1] = { 1.0f };
+#endif
 
 phys_default_maintenance_manager::phys_default_maintenance_manager()
 {

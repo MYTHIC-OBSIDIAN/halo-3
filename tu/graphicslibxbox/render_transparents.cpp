@@ -25,8 +25,8 @@ s_transparency_marker c_transparency_renderer::m_markers[6];
 
 // The sorter holds a link-time pointer to the transparent records, so it stays an
 // aggregate with no constructor call.
-c_static_array<s_transparent_types, 1024> c_transparency_renderer::transparents;
-c_sorter<s_transparent_types, 1024> c_transparency_renderer::transparent_sorted_order = { { 0 }, 0, transparents.m_storage };
+c_static_array<s_transparent_types, c_transparency_renderer::k_maximum_transparent_count> c_transparency_renderer::transparents;
+c_sorter<s_transparent_types, c_transparency_renderer::k_maximum_transparent_count> c_transparency_renderer::transparent_sorted_order = { { 0 }, 0, transparents.m_storage };
 
 struct s_transparent_side_vote { float value; };
 

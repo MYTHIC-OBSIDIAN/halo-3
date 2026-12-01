@@ -1,5 +1,6 @@
 // blamlibxbox/shell.obj: from the records 0x1980f0
 // @flags /TP /O2 /Oc
+// PC: ODST Disc 2's main menu build is accepted too (shell_build_string_is_compatible).
 
 #include <string.h>
 
@@ -30,5 +31,9 @@ extern "C" unsigned char shell_build_string_is_compatible(const char *name)
       break;
     }
   }
+  // PC: ODST Disc 2's mainmenu.map (the launcher's Main Menu choice) was built by the title update's build; its tags
+  // are laid out as the disc's (the same tag memory, and the DLC maps of that time carry the disc's build string)
+  if (!result && strcmp(name, "12065.08.08.26.0819.halo3_ship") == 0)
+    result = true;
   return result;
 }

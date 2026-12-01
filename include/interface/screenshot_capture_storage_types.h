@@ -10,7 +10,7 @@ struct s_screenshot_capture_storage
     __forceinline ~s_screenshot_capture_storage() {}
 
     long *slot;
-    long buffer;
+    void *buffer;
     long texture_size;
     long slot_size;
     long aligned_texture_size;

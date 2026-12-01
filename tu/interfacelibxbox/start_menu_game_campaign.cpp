@@ -19,6 +19,7 @@
 #include "interface/user_interface_networking.h"
 #include "interface/user_interface.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/gui_screens/start_menu/panes/settings/start_menu_settings.h"
 #include "interface/user_interface_messages.h"
 #include "interface/gui_screens/scoreboard/gui_screen_scoreboard.h"
@@ -52,9 +53,7 @@ class c_gui_list_item_widget;
 #include "networking/logic/network_life_cycle.h"
 #include "game/game.h"
 #include "game/game_globals_storage.h"
-#ifdef HALO3_64BIT
 #include "game/game_simulation_types.h"
-#endif
 #include "game/game_time_types.h"
 #include "memory/tls_globals.h"
 #include "saved_games/content_catalogue_types.h"
@@ -183,13 +182,9 @@ void c_start_menu_game_campaign::initialize_datasource()
                 if (item != 0)
                 {
                     item->clear_disabled_elements();
-#ifdef HALO3_64BIT
                     // Directly launched offline Campaign has no hosted squad.
                     const bool local_campaign = tls_game_globals()->options.game_simulation == _game_simulation_local;
                     if (!local_campaign && !network_life_cycle_is_squad_host())
-#else
-                    if (!network_life_cycle_is_squad_host())
-#endif
                     {
                         item->set_disabled_element(0x29c, 0x11f);
                         item->set_disabled_element(0x29c, 0x120);
@@ -201,7 +196,12 @@ void c_start_menu_game_campaign::initialize_datasource()
                             (((unsigned int)(globals->options.game_mode == 1 ? globals->options.primary_skulls : 0) & 1u) != 0))
                             item->set_disabled_element(0x29c, 0x11f);
                     }
-                    if (user_interface_squad_exists() && user_interface_squad_get_player_count() != 1)
+                    const long max_coop_players = saved_game_files_get_max_coop_players();
+                    const long total_players = user_interface_squad_exists() ? user_interface_squad_get_player_count() : 1;
+                    const long local_players = user_interface_squad_exists() ? user_interface_squad_get_local_player_count() : 1;
+                    const bool allow_save_and_quit = !user_interface_squad_exists()
+                        || (total_players >= 1 && total_players <= max_coop_players && local_players == total_players);
+                    if (!allow_save_and_quit)
                         item->set_disabled_element(0x29c, 0x121);
                     else
                         item->set_disabled_element(0x29c, 0x106);

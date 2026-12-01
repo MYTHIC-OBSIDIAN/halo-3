@@ -12,7 +12,7 @@
 #include "interface/user_interface_objectives.h"
 #include "game/players.h"
 #include "rasterizer/rasterizer_video_mode_types.h"
-#include "interface/view_config_types.h"
+#include "../../port/probe/splitscreen_view.h"
 #include "math/real_math.h"
 #include "rasterizer/rasterizer.h"
 #include "rasterizer/rasterizer_render_globals_types.h"
@@ -131,9 +131,11 @@ void interface_splitscreen_render(void)
         }
         }
 
-        if (rasterizer_main_get_video_mode()->fIsWideScreen)
+        if (rasterizer_main_get_video_mode()->fIsWideScreen && (player_count == 2 || player_count == 3))
         {
-            const view_config *bounds = &k_interface_splitscreen_view_configs[1][1][0];
+            const view_config *bounds = &splitscreen_view_config(true, player_count, 0);
+            if (bounds->x0 == 0.0f)
+                return;
             if (player_count == 2)
             {
                 interface_splitscreen_draw_rectangle(-1, -1, height, (short)(width * bounds->x0));

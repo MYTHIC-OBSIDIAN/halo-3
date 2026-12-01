@@ -1657,3 +1657,9 @@ bool biped_ground_update(long object_index, s_animation_control_data *animation_
     motor_animation_update_analog_blending(object_index);
     return result;
 }
+
+// tmp/probe (GAME-CHANGES F52): external names for the retail motor program tables (tmp/probe/fill/motor.spec `name`
+// lines) that point at this unit's static submit functions (retail 0x3825a0, 0x3826f8, 0x382850).
+e_motor_result probe_ground_bunker_close_submit(long object_index, const c_motor_request *request) { return biped_bunker_close_submit(object_index, request); }
+e_motor_result probe_ground_bunker_open_submit(long object_index, const c_motor_request *request) { return biped_bunker_open_submit(object_index, request); }
+e_motor_result probe_ground_animation_task_submit(long object_index, const c_motor_request *request) { return animation_task_submit(object_index, request); }

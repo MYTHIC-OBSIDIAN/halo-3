@@ -5,6 +5,18 @@
 
 struct phys_memory_stats;
 
+#ifdef HALO3_64BIT
+enum
+{
+    k_havok_stack_area_size = 0x64000,
+};
+#else
+enum
+{
+    k_havok_stack_area_size = 0x32000,
+};
+#endif
+
 class c_havok_memory : public phys_memory
 {
 public:
@@ -21,8 +33,13 @@ public:
     virtual void release_runtime_blocks();
     virtual void print_memory_stats(phys_out_stream *stream);
     virtual void getStatSynopsis(phys_memory_stats *statistics);
+    __forceinline char *get_stack_area_buffer() { return m_memory_data; }
 private:
+#ifdef HALO3_64BIT
+    __declspec(align(16)) char m_memory_data[k_havok_stack_area_size + 0x20];
+#else
     char m_memory_data[0x32a40 - 0xa30];
+#endif
 };
 extern c_havok_memory g_havok_memory;
 

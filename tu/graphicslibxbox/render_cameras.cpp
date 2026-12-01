@@ -17,7 +17,8 @@
 #include "rasterizer/rasterizer_main.h"
 #include "render/render_cameras.h"
 #include "render/render_first_person_model_types.h"
-#include "interface/view_config_types.h"
+#include "../../port/probe/splitscreen_view.h"
+#include "../../port/sdk/runtime/port_config.h"
 #include "rasterizer/rasterizer_render_globals_types.h"
 #include "models/render_model_definitions.h"
 #include "objects/object_definitions.h"
@@ -167,22 +168,65 @@ static __forceinline void render_cameras_calculate_safe_bounds(const rectangle2d
     if (bounds->y0 < safe->y0) clipped->y0 = safe->y0;
     if (bounds->y1 > safe->y1) clipped->y1 = safe->y1;
 }
+extern "C" unsigned int port_vk_render_resolution_scale(void);
+
+const view_config &splitscreen_view_config(bool widescreen, long count, long screen)
+{
+    if (widescreen && ((count == 2 && screen < 2) || (count == 3 && screen == 0)) &&
+        (c_rasterizer::render_globals.width != 1152 || c_rasterizer::render_globals.height != 640 ||
+            port_vk_render_resolution_scale() > 1))
+    {
+        // The standard-aspect row also selects the full-width, half-height intermediate render target.
+        return k_interface_splitscreen_view_configs[0][count - 1][screen];
+    }
+    return k_interface_splitscreen_view_configs[widescreen][count - 1][screen];
+}
+
 // @address 0x148608 ?render_view_compute_window_bounds@@YAXJJPATrectangle2d@@0@Z
 void render_view_compute_window_bounds(long screen, long arrangement, rectangle2d *bounds, rectangle2d *clipped)
 {
     rectangle2d fullscreen_bounds;
     get_fullscreen_render_pixel_bounds(&fullscreen_bounds);
-    rectangle2d safe_bounds;
-    ::c_rasterizer::get_fullscreen_render_title_safe_pixel_bounds(&safe_bounds);
     bool widescreen = rasterizer_main_get_video_mode()->fIsWideScreen != 0;
-    const view_config *view = &k_interface_splitscreen_view_configs[widescreen][arrangement - 1][screen];
+    const view_config *view = &splitscreen_view_config(widescreen, arrangement, screen);
     long width = fullscreen_bounds.x1 - fullscreen_bounds.x0;
     long height = fullscreen_bounds.y1 - fullscreen_bounds.y0;
     bounds->x0 = (short)(view->x0 * width);
     bounds->x1 = (short)(view->x1 * width);
     bounds->y0 = (short)(view->y0 * height);
     bounds->y1 = (short)(view->y1 * height);
+    // PC: a full-width view in place of the 360's widescreen one (splitscreen_view_config) is a third wider than the
+    // view the HUD's split-screen layout was made for, and the HUD fills the view's title-safe bounds, so it came out
+    // stretched. The world still fills the full-width view; the title-safe bounds (what the HUD and the view's
+    // interface fill) keep the 360 view's horizontal span, so the HUD has the 360's proportions.
+    rectangle2d hud_span = *bounds;
+    if (arrangement > 1 && widescreen)
+    {
+        const view_config *retail = &k_interface_splitscreen_view_configs[1][arrangement - 1][screen];
+        if (retail != view)
+        {
+            hud_span.x0 = (short)(retail->x0 * width);
+            hud_span.x1 = (short)(retail->x1 * width);
+        }
+    }
+    if (arrangement > 1 && port_config_splitscreen_symmetric_hud())
+    {
+        // Round 2.5% of the viewport width and 3.5% of its height once for each pair of edges.
+        const int dx = ((hud_span.x1 - hud_span.x0) + 20) / 40;
+        const int dy = (7 * (bounds->y1 - bounds->y0) + 100) / 200;
+        clipped->x0 = hud_span.x0 + dx;
+        clipped->x1 = hud_span.x1 - dx;
+        clipped->y0 = bounds->y0 + dy;
+        clipped->y1 = bounds->y1 - dy;
+        return;
+    }
+    rectangle2d safe_bounds;
+    rasterizer_get_view_title_safe_pixel_bounds(&safe_bounds, widescreen && view->extra == 1);
     render_cameras_calculate_safe_bounds(bounds, &safe_bounds, clipped);
+    if (clipped->x0 < hud_span.x0)
+        clipped->x0 = hud_span.x0;
+    if (clipped->x1 > hud_span.x1)
+        clipped->x1 = hud_span.x1;
 }
 
 // @address 0x8977a0 g_chud_draw_globals

@@ -174,11 +174,23 @@ unsigned char g_rasterizer_tiling_enabled;
 
 inline const s_rasterizer_tiling_settings *c_rasterizer::get_tiling_settings(long screen_resolution, long tiling_configuration)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): the one table at the render size, rasterizer_render_targets.cpp's
+    return rasterizer_xenon_main_get_tiling_settings(screen_resolution, tiling_configuration);
+#else
     return &k_rasterizer_tiling_settings[screen_resolution][tiling_configuration];
+#endif
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+static void rasterizer_xenon_main_check_live_resolution(D3DDevice *device);
+#endif
 
 bool c_rasterizer::begin_frame()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    rasterizer_xenon_main_check_live_resolution(g_device);
+#endif
     // Keep the trilinear threshold addressable by the external globals table.
     (void)&g_trilinear_threshold;
     g_device->SetRenderState(D3DRS_PRESENTIMMEDIATETHRESHOLD, g_rasterizer_present_immediate_threshold);
@@ -310,6 +322,11 @@ static __forceinline void rasterizer_xenon_main_reset_gprs()
     }
 }
 
+// PC (port/GAME-CHANGES.md, "In-game Xbox Guide"): the Xbox Guide, drawn over the finished frame the way the
+// console's system UI is composited over the title's (port/probe/extra/guide_ingame_ui.cpp,
+// port/sdk/xam/guide_ingame.h). Nothing when it is closed.
+extern "C" void guide_ingame_ui_render(void);
+
 // @address 0x192880 ?end_frame@c_rasterizer@@SA_NXZ
 bool c_rasterizer::end_frame()
 {
@@ -318,6 +335,7 @@ bool c_rasterizer::end_frame()
         e_surface surface = _surface_display;
         c_render_surface *render_surface = rasterizer_xenon_main_get_render_surface(surface);
         D3DTexture *front_buffer = rasterizer_xenon_main_get_d3d_texture(render_surface);
+        guide_ingame_ui_render();
         g_device->SynchronizeToPresentationInterval();
         resolve_surface(surface, 0, NULL, 0, 0);
         rasterizer_xenon_main_reset_gprs();
@@ -459,10 +477,91 @@ extern "C" float rasterizer_xenon_decode_10bit_float(unsigned short index)
     return (float)pow((double)(float)linear, k_rasterizer_gamma_decode_exponent);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/GAME-CHANGES.md, "Custom resolutions"): the size the game renders at. The 360 renders its own 1152x640 for
+// every display (the video scaler fits it to the TV); a custom resolution ([display] resolution = WxH, halo3.ini or
+// HALO3_RESOLUTION) renders at the display's size instead, in square pixels (XGetVideoMode reports that display), so the
+// back buffer (cinematic_get_letterbox_coverage), every screen-sized surface (rasterizer_render_targets.cpp) and the
+// views follow c_rasterizer::render_globals.
+extern "C" int port_config_resolution(unsigned long *width, unsigned long *height);
+extern "C" unsigned int __cdecl port_config_shadow_resolution(void);
+extern "C" unsigned int port_vk_config_revision(void);
+extern "C" void rasterizer_render_targets_update_tiling_settings(void);
+extern "C" void rasterizer_main_release_surfaces_for_resize(void);
+extern "C" void rasterizer_main_recreate_surfaces_for_resize(void);
+extern "C" void port_write_error(const char *text);
+
+// Returns whether the size is a custom resolution's.
+static bool rasterizer_xenon_main_get_screen_size(long *width, long *height)
+{
+    unsigned long custom_width, custom_height;
+    if (port_config_resolution(&custom_width, &custom_height))
+    {
+        *width = (long)custom_width;
+        *height = (long)custom_height;
+        return true;
+    }
+    *width = 1152;
+    *height = 640;
+    return false;
+}
+
+static void rasterizer_xenon_main_initialize_screen_size(void)
+{
+    const bool custom =
+        rasterizer_xenon_main_get_screen_size(&c_rasterizer::render_globals.width, &c_rasterizer::render_globals.height);
+    unsigned int shadow_res = port_config_shadow_resolution();
+    if (shadow_res != 512u && shadow_res != 1024u && shadow_res != 2048u)
+        shadow_res = 512u;
+    c_rasterizer::render_globals.shadow_size = (long)shadow_res;
+    rasterizer_render_targets_update_tiling_settings();
+    char text[96];
+    csnzprintf(text, sizeof(text), "port: rasterizer: rendering at %ldx%ld%s\n", c_rasterizer::render_globals.width,
+        c_rasterizer::render_globals.height, custom ? " (custom resolution)" : " (native)");
+    port_write_error(text);
+}
+
+static void rasterizer_xenon_main_check_live_resolution(D3DDevice *device)
+{
+    if (device == NULL)
+        return;
+    static unsigned int s_last_res_revision = 0;
+    const unsigned int revision = port_vk_config_revision();
+    if (revision == s_last_res_revision)
+        return;
+    s_last_res_revision = revision;
+    long new_w = 0, new_h = 0;
+    const bool custom = rasterizer_xenon_main_get_screen_size(&new_w, &new_h);
+    if (new_w == c_rasterizer::render_globals.width && new_h == c_rasterizer::render_globals.height)
+        return;
+    rasterizer_main_release_surfaces_for_resize();
+    c_rasterizer::render_globals.width = new_w;
+    c_rasterizer::render_globals.height = new_h;
+    rasterizer_render_targets_update_tiling_settings();
+    D3DPRESENT_PARAMETERS parameters;
+    cinematic_get_letterbox_coverage((presentation_parameters *)&parameters);
+    parameters.BackBufferWidth = new_w;
+    parameters.BackBufferHeight = new_h;
+    parameters.VideoScalerParameters.ScalerSourceRect.x2 = new_w;
+    parameters.VideoScalerParameters.ScalerSourceRect.y2 = new_h;
+    device->Reset(&parameters);
+    rasterizer_main_recreate_surfaces_for_resize();
+    g_rasterizer_xenon_memory.reset();
+    g_rasterizer_lut_current.m_brightness = 0.0f;
+    char text[96];
+    csnzprintf(text, sizeof(text), "port: rasterizer: rendering at %ldx%ld%s\n", c_rasterizer::render_globals.width,
+        c_rasterizer::render_globals.height, custom ? " (custom resolution)" : " (native)");
+    port_write_error(text);
+}
+#endif
+
 // @address 0x447fe0 ?initialize_device@c_rasterizer@@CA_N_N0@Z
 bool c_rasterizer::initialize_device(bool, bool)
 {
     bool success = false;
+#if !defined(_XBOX) || defined(__clang__)
+    rasterizer_xenon_main_initialize_screen_size();
+#endif
     g_rasterizer_direct3d = Direct3DCreate9(D3D_SDK_VERSION);
     rasterizer_globals.presentation_interval = 0;
     D3DPRESENT_PARAMETERS parameters;
@@ -978,18 +1077,55 @@ void c_rasterizer::update_tiling_configuration()
         cinematic_get_letterbox_coverage((presentation_parameters *)&parameters);
         if (c_rasterizer::g_screen_resolution == 0)
         {
+#if !defined(_XBOX) || defined(__clang__)
+            // PC: screen resolution 0 is the size initialize_device chose (1152x640, or a custom resolution's)
+            long width, height;
+            rasterizer_xenon_main_get_screen_size(&width, &height);
+            parameters.BackBufferWidth = width;
+            parameters.BackBufferHeight = height;
+            parameters.VideoScalerParameters.ScalerSourceRect.x2 = width;
+            parameters.VideoScalerParameters.ScalerSourceRect.y2 = height;
+            c_rasterizer::render_globals.width = width;
+            c_rasterizer::render_globals.height = height;
+#else
             parameters.BackBufferWidth = 1152;
             parameters.BackBufferHeight = 640;
             parameters.VideoScalerParameters.ScalerSourceRect.x2 = 1152;
             parameters.VideoScalerParameters.ScalerSourceRect.y2 = 640;
             c_rasterizer::render_globals.width = 1152;
             c_rasterizer::render_globals.height = 640;
+#endif
         }
         g_device->Reset(&parameters);
         g_rasterizer_lut_current.m_brightness = 0.0f;
     }
 }
 
+
+#ifdef HALO3_64BIT
+extern "C" int port_d3d_tag_shell_bracket();
+extern "C" void port_d3d_shell_surface(unsigned int role, D3DSurface *surface, D3DBaseTexture *resolve);
+
+static void rasterizer_tag_shell_surfaces()
+{
+    if (!port_d3d_tag_shell_bracket())
+        return;
+    // Capture all four accumulator views. The title can change HDR and alpha-blend modes inside the bracket.
+    const int roles[] = { 2, 3, 8, 13, 14, 17, 18, 19 };
+    for (int role : roles) {
+        c_render_surface_group &group = g_rasterizer_surface_groups[role];
+        if (!group.surfaces || !group.count)
+            continue;
+        c_render_surface *view = group.get_specialized_surface((c_rasterizer::e_surface)role);
+        const int views = (group.description.flags & 8) ? 4 : 1;
+        view -= (view - group.surfaces) % views;
+        if (view < group.surfaces || view - group.surfaces + views > group.count)
+            continue;
+        for (int i = 0; i < views; ++i)
+            port_d3d_shell_surface(role, view[i].surface, (D3DBaseTexture *)&view[i].texture);
+    }
+}
+#endif
 
 // @address 0x16cec0 ?begin_tiling@c_rasterizer@@SAXXZ
 // match: 0x16cec0: use the CRT memset call for the shader constant clear.
@@ -1004,6 +1140,10 @@ void c_rasterizer::begin_tiling()
         const D3DRECT *rects = rasterizer_xenon_main_get_tiling_settings(c_rasterizer::g_screen_resolution,
         c_rasterizer::g_tiling_configuration)->tile_rects;
         c_rasterizer::g_device->BeginTiling(1, tile_count, rects, &clear_color, 1.0f, 0);
+#ifdef HALO3_64BIT
+        if (g_rasterizer_in_ui_shell && g_tiling_configuration == 2 && tile_count == 4)
+            rasterizer_tag_shell_surfaces();
+#endif
         real_vector4d scale;
         scale.x = 1.0f / (rects[0].x2 - rects[0].x1);
         scale.y = 1.0f / (rects[0].y2 - rects[0].y1);

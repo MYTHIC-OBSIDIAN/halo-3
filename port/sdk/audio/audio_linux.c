@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -47,6 +48,70 @@ void PORT_MS_ABI port_audio_log(const char *text) { port_write_error(text); }
 
 static pthread_t g_drain_thread;
 static void (*g_drain_main)(void);
+
+void * PORT_MS_ABI port_audio_thread_boost(void)
+{
+    if (setpriority(PRIO_PROCESS, 0, -10) != 0) {
+        // Best-effort: unprivileged processes without CAP_SYS_NICE / RLIMIT_NICE ignore this safely.
+    }
+    return 0;
+}
+
+void PORT_MS_ABI port_audio_thread_unboost(void *token) { (void)token; }
+
+static pthread_mutex_t g_wake_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_wake_cv;
+static pthread_once_t g_wake_once = PTHREAD_ONCE_INIT;
+static unsigned g_wake_seq;
+
+static void wake_init_once(void)
+{
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_wake_cv, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+void port_audio_host_wake_init(void)
+{
+    pthread_once(&g_wake_once, wake_init_once);
+    pthread_mutex_lock(&g_wake_mu);
+    __atomic_store_n(&g_wake_seq, 0u, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_wake_mu);
+}
+
+void port_audio_host_wake_close(void) {}
+
+unsigned port_audio_host_wake_seq(void) { return __atomic_load_n(&g_wake_seq, __ATOMIC_ACQUIRE); }
+
+void port_audio_host_wake_signal(void)
+{
+    pthread_once(&g_wake_once, wake_init_once);
+    pthread_mutex_lock(&g_wake_mu);
+    __atomic_add_fetch(&g_wake_seq, 1u, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&g_wake_cv);
+    pthread_mutex_unlock(&g_wake_mu);
+}
+
+void port_audio_host_wake_wait(unsigned seq, unsigned timeout_ms)
+{
+    pthread_once(&g_wake_once, wake_init_once);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += (time_t)(timeout_ms / 1000u);
+    ts.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&g_wake_mu);
+    while (__atomic_load_n(&g_wake_seq, __ATOMIC_ACQUIRE) == seq) {
+        if (pthread_cond_timedwait(&g_wake_cv, &g_wake_mu, &ts) == ETIMEDOUT)
+            break;
+    }
+    pthread_mutex_unlock(&g_wake_mu);
+}
 
 static void *drain_entry(void *parameter)
 {
@@ -134,8 +199,10 @@ static int pulse_write(const float *frames, unsigned count)
 
 static void pulse_close(void)
 {
-    g_pulse.simple_free(g_pulse.stream);
-    g_pulse.stream = 0;
+    if (g_pulse.stream != 0) {
+        g_pulse.simple_free(g_pulse.stream);
+        g_pulse.stream = 0;
+    }
 }
 
 static int open_pulse(unsigned channels, port_audio_sink *sink)
@@ -152,10 +219,10 @@ static int open_pulse(unsigned channels, port_audio_sink *sink)
     pa_sample_spec_t spec = {PA_SAMPLE_FLOAT32LE, PORT_AUDIO_RATE, (unsigned char)channels};
     // FL FR FC LFE RL RR (pa_channel_position_t)
     pa_channel_map_t map = {6, {1, 2, 3, 7, 5, 6}};
-    // 30 ms in the server, written 5.3 ms at a time
+    // 60 ms in the server, 10.67 ms minimum request so PipeWire isn't forced into a tiny quantum
     unsigned frame_bytes = channels * 4;
-    pa_buffer_attr_t attr = {(unsigned)-1, PORT_AUDIO_RATE * 30 / 1000 * frame_bytes, (unsigned)-1,
-        256 * frame_bytes, (unsigned)-1};
+    pa_buffer_attr_t attr = {(unsigned)-1, PORT_AUDIO_RATE * 60 / 1000 * frame_bytes, (unsigned)-1,
+        512 * frame_bytes, (unsigned)-1};
     int error = 0;
     g_pulse.stream = g_pulse.simple_new(0, "Halo 3", PA_STREAM_PLAYBACK, 0, "game audio", &spec,
         channels == 6 ? &map : 0, &attr, &error);
@@ -196,6 +263,8 @@ static int alsa_write(const float *frames, unsigned count)
                 return 0;
             continue;
         }
+        if (n == 0)
+            return 0;
         frames += (unsigned long)n * g_alsa.channels;
         count -= (unsigned)n;
     }
@@ -204,8 +273,10 @@ static int alsa_write(const float *frames, unsigned count)
 
 static void alsa_close(void)
 {
-    g_alsa.pcm_close(g_alsa.pcm);
-    g_alsa.pcm = 0;
+    if (g_alsa.pcm != 0) {
+        g_alsa.pcm_close(g_alsa.pcm);
+        g_alsa.pcm = 0;
+    }
 }
 
 static int open_alsa(unsigned channels, port_audio_sink *sink)
@@ -223,9 +294,9 @@ static int open_alsa(unsigned channels, port_audio_sink *sink)
         return 0;
     if (g_alsa.pcm_open(&g_alsa.pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0)
         return 0;
-    // resampling allowed, 40 ms latency
+    // resampling allowed, 60 ms latency
     if (g_alsa.pcm_set_params(g_alsa.pcm, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED, channels,
-            PORT_AUDIO_RATE, 1, 40000) < 0) {
+            PORT_AUDIO_RATE, 1, 60000) < 0) {
         g_alsa.pcm_close(g_alsa.pcm);
         g_alsa.pcm = 0;
         return 0;
@@ -277,14 +348,19 @@ static int pipe_write(const float *frames, unsigned count)
 
 static void pipe_close(void)
 {
-    close(g_pipe.fd);
-    g_pipe.fd = -1;
-    int status;
-    for (int i = 0; i < 100 && waitpid(g_pipe.child, &status, WNOHANG) == 0; i++)
-        port_audio_host_sleep_us(10000);
-    if (waitpid(g_pipe.child, &status, WNOHANG) == 0) {
-        kill(g_pipe.child, SIGTERM);
-        waitpid(g_pipe.child, &status, 0);
+    if (g_pipe.fd >= 0) {
+        close(g_pipe.fd);
+        g_pipe.fd = -1;
+    }
+    if (g_pipe.child > 0) {
+        int status;
+        for (int i = 0; i < 100 && waitpid(g_pipe.child, &status, WNOHANG) == 0; i++)
+            port_audio_host_sleep_us(10000);
+        if (waitpid(g_pipe.child, &status, WNOHANG) == 0) {
+            kill(g_pipe.child, SIGTERM);
+            waitpid(g_pipe.child, &status, 0);
+        }
+        g_pipe.child = 0;
     }
 }
 
@@ -306,10 +382,10 @@ static int open_pipe(unsigned channels, port_audio_sink *sink)
     snprintf(rate_option, sizeof(rate_option), "--rate=%u", PORT_AUDIO_RATE);
     int is_pw = strstr(player, "pw-cat") != 0;
     char *pw_args[] = {(char *)"pw-cat", (char *)"--playback", (char *)"--raw", (char *)"--rate", rate_text,
-        (char *)"--channels", channel_text, (char *)"--format", (char *)"f32", (char *)"--latency", (char *)"30ms",
+        (char *)"--channels", channel_text, (char *)"--format", (char *)"f32", (char *)"--latency", (char *)"60ms",
         (char *)"--media-role", (char *)"Game", (char *)"-", 0};
     char *pa_args[] = {(char *)"pacat", (char *)"--playback", (char *)"--raw", rate_option, channel_option,
-        (char *)"--format=float32le", (char *)"--latency-msec=30", (char *)"--client-name=Halo 3", 0};
+        (char *)"--format=float32le", (char *)"--latency-msec=60", (char *)"--client-name=Halo 3", 0};
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0)
         return 0;
@@ -324,7 +400,7 @@ static int open_pipe(unsigned channels, port_audio_sink *sink)
         close(fds[1]);
         return 0;
     }
-    fcntl(fds[1], F_SETPIPE_SZ, 16384); // ~21 ms of stereo in the pipe
+    fcntl(fds[1], F_SETPIPE_SZ, channels == 6 ? 65536 : 32768);
     fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL) | O_NONBLOCK);
     g_pipe.fd = fds[1];
     g_pipe.child = child;
@@ -333,6 +409,7 @@ static int open_pipe(unsigned channels, port_audio_sink *sink)
     if (!pipe_child_alive()) {
         close(g_pipe.fd);
         g_pipe.fd = -1;
+        g_pipe.child = 0;
         return 0;
     }
     sink->name = "pipe";

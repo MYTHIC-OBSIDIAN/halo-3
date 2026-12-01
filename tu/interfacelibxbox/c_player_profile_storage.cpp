@@ -288,7 +288,13 @@ void c_profile_write_overlapped_task::failure(unsigned long, unsigned long, unsi
 void c_profile_write_overlapped_task::complete()
 {
     c_player_profile_interface *profile = controller_get((e_controller_index)controller_index)->get_player_profile_interface();
+#if !defined(_XBOX) || defined(__clang__)
+    // Clear only async_io_busy (0x100), not dirty (0x20) or pending-read (0x40), so any profile mutations
+    // made after write_storage was snapshotted in write_player_profile_interface_to_xenon_profile are flushed.
+    profile->set_async_io_busy(false);
+#else
     profile->synchronization_with_storage_complete();
+#endif
     profile->propagate_settings();
 }
 
@@ -508,8 +514,15 @@ void write_player_profile_interface_to_xenon_profile(e_controller_index controll
     c_profile_write_overlapped_task *write_task = profile_io_storage(controller_index).write_overlapped_task;
     write_task->controller_index = controller_index;
     write_task->settings = request;
+#if !defined(_XBOX) || defined(__clang__)
+    if (overlapped_task_start_internal(profile_io_storage(controller_index).write_overlapped_task, "..\\interface\\c_player_profile_storage.cpp", 1404))
+        profile->flags &= ~0x20ul;
+    else
+        profile->set_async_io_busy(false);
+#else
     if (!overlapped_task_start_internal(profile_io_storage(controller_index).write_overlapped_task, "..\\interface\\c_player_profile_storage.cpp", 1404))
         profile->set_async_io_busy(false);
+#endif
 }
 
 // @address 0x4a57b8 initialize_interface_with_xenon_global_gamercard_settings

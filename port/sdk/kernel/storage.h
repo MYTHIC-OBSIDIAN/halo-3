@@ -18,6 +18,12 @@ enum { PORT_STORAGE_READ, PORT_STORAGE_WRITE };
 // (ERROR_PATH_NOT_FOUND), writing to the disc (ERROR_WRITE_PROTECT) or to a read-only drive (ERROR_ACCESS_DENIED), a
 // ".." component (ERROR_INVALID_NAME), too long (ERROR_FILENAME_EXCED_RANGE).
 int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STORAGE_PATH], unsigned long *error);
+// Durable and atomic file operations on writable Xbox paths (e.g. an opened XContent container). Return 0
+// (ERROR_SUCCESS) or a Win32 error. Durable writes flush file contents to the device before closing; rename_replace
+// atomically replaces an existing destination without deleting it first.
+unsigned int PORT_MS_ABI port_storage_write_file_durable(const char *xbox_path, const void *data, unsigned int size);
+unsigned int PORT_MS_ABI port_storage_write_file_atomic(const char *xbox_path, const void *data, unsigned int size);
+unsigned int PORT_MS_ABI port_storage_rename_replace(const char *xbox_from, const char *xbox_to);
 // The host path of `name` in the port's own data directory (HALO3_DATA, else the host's user data directory: the parent
 // of the cache0 / cache1 drives, which the game may format), the directory created. For files the port keeps for
 // itself, such as the renderer's pipeline cache. A name may hold directories ("profiles/<xuid>/achievements.bin"), which

@@ -25,6 +25,7 @@
 #include "cseries/async.h"
 #include "saved_games/content_item.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/controller_inline.h"
 #include "interface/user_interface_error_manager.h"
 #include "saved_games/content_synchronization_globals_types.h"
@@ -287,6 +288,7 @@ void c_content_catalogue::dispose()
 {
     if (m_flags.test(4))
         return;
+    saved_game_files_wait_for_async_autosave(m_controller_index);
     m_flags.set(4, true);
     bool bit2 = m_flags.test(2);
     bool bit3 = m_flags.test(3);
@@ -313,6 +315,7 @@ void c_content_catalogue::dispose()
     m_flags.value = 0;
     m_flags.set(2, bit2);
     m_flags.set(3, bit3);
+    ++g_saved_game_personal_storage_generation;
 }
 
 static __forceinline long content_catalogue_enumeration_range(long index, long normal_count, long total_count)
@@ -362,6 +365,7 @@ void c_content_catalogue::content_enumeration_success(_XCONTENT_DATA *content_da
         if (m_data != 0)
             ::data_connect(m_data, 151, (void *)(m_items));
     }
+    ++g_saved_game_personal_storage_generation;
 }
 
 static __forceinline unsigned long content_catalogue_storage_device_id(long controller_index)
@@ -460,6 +464,7 @@ extern "C" void content_catalogue_dispose_all_on_content_change()
         state_flags->set(_controller_state_storage_device_selected, false);
         catalogue->dispose();
     }
+    ++g_saved_game_personal_storage_generation;
 }
 
 

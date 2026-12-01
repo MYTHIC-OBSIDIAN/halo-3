@@ -359,6 +359,8 @@ union u_unit_dialogue_state
 
 union s_melee_damage_reporting_info
 {
+    // type is the high six bits and modifier the low two (damage_reporting_info_get_type: reporting_info >> 2;
+    // damage.cpp: reporting_info & ~3 | 1); MSB-first on the console, LSB-first on x86.
     struct
     {
 #if defined(_XBOX) && !defined(__clang__)

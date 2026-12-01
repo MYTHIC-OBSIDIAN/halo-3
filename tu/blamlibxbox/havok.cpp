@@ -41,6 +41,9 @@
 #include "tag_files/tag_index.h"
 #include "cache/restricted_memory_layout.h"
 #include "phys/phys_memory.h"
+#ifdef HALO3_64BIT
+#include "physics/havok_memory_class.h"
+#endif
 #include "phys/phys_volume_overlap_listener.h"
 #include "physics/havok_runtime_pool_cache_entry_types.h"
 #include "physics/havok_runtime_pool_cache_data_types.h"
@@ -944,10 +947,17 @@ __forceinline void c_havok_entity_iterator::end()
         g_num_entity_iterators_in_use--;
     }
 // match: noalias declaration preserves caller live registers
+#ifdef HALO3_64BIT
+static __forceinline long havok_display_stats_runtime_pool_size() { return k_runtime_pool_size; }
+static __forceinline long havok_display_stats_startup_pool_size() { return k_startup_pool_size; }
+static __forceinline long havok_display_stats_overflow_pool_size() { return (long)sizeof(c_havok_memory_pool); }
+static __forceinline long havok_display_stats_2nd_overflow_pool_size() { return (long)sizeof(c_havok_memory_pool); }
+#else
 static __forceinline long havok_display_stats_runtime_pool_size() { return 0x384e10; }
 static __forceinline long havok_display_stats_startup_pool_size() { return 0x25680; }
 static __forceinline long havok_display_stats_overflow_pool_size() { return 2672; }
 static __forceinline long havok_display_stats_2nd_overflow_pool_size() { return 2672; }
+#endif
 static __forceinline unsigned long havok_display_stats_get_maximum_memory_allocated()
 {
     return havok_display_stats_runtime_pool_size() + havok_display_stats_startup_pool_size() +
@@ -2019,7 +2029,11 @@ void havok_initialize_for_new_structure_bsp(unsigned long /*structure_bsp_mask*/
     new (&g_havok_monitor_globals.base_system_object) phys_thread_memory((phys_memory *)&g_havok_memory, 0);
     phys_system::init((phys_memory *)&g_havok_memory, (phys_thread_memory *)&g_havok_monitor_globals.base_system_object, havok_error_stub, 0);
     phys_thread_memory *thread_memory = (phys_thread_memory *)TlsGetValue(phys_thread_memory::s_threadMemoryInstance.m_slot);
+#ifdef HALO3_64BIT
+    thread_memory->set_stack_area(g_havok_memory.get_stack_area_buffer(), k_havok_stack_area_size);
+#else
     thread_memory->set_stack_area((char *)&g_havok_memory + 2608, 0x32000);
+#endif
     phys_singleton<phys_error>::replace_singleton_instance((phys_error *)&g_hk_error);
     g_havok_monitor_globals.structure_bsp_state = 0;
     c_entity_listener *entity_listener = new (g_entity_listener_storage) c_entity_listener;

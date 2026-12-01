@@ -1883,15 +1883,29 @@ const float k_game_time_july_seventh = 0.625f;
 // @rdata 0x827c6054
 static const float k_game_time_cinco_de_mayo = 0.375f;
 
+#if defined(_XBOX) && !defined(__clang__)
+#define k_game_holiday_zero game_holiday_real_constants()[200]
+#define k_game_holiday_eighth game_holiday_real_constants()[7836]
+#define k_game_holiday_half game_holiday_real_constants()[753]
+#define k_game_holiday_three_quarters game_holiday_real_constants()[582]
+#define k_game_holiday_one game_holiday_real_constants()[0]
+#else
+#define k_game_holiday_zero 0.0f
+#define k_game_holiday_eighth 0.125f
+#define k_game_holiday_half 0.5f
+#define k_game_holiday_three_quarters 0.75f
+#define k_game_holiday_one 1.0f
+#endif
+
 // @address 0x31d7f8 game_time_get_holiday
 extern "C" float game_time_get_holiday(void)
 {
-    float result = game_holiday_real_constants()[200];
+    float result = k_game_holiday_zero;
     e_game_time_holiday holiday = game_time_compute_holiday();
     switch (holiday - 1)
     {
     case 0:
-        result = game_holiday_real_constants()[7836];
+        result = k_game_holiday_eighth;
         break;
     case 1:
         result = 0.25f;
@@ -1900,19 +1914,19 @@ extern "C" float game_time_get_holiday(void)
         result = k_game_time_cinco_de_mayo;
         break;
     case 3:
-        result = game_holiday_real_constants()[753];
+        result = k_game_holiday_half;
         break;
     case 4:
         result = k_game_time_july_seventh;
         break;
     case 5:
-        result = game_holiday_real_constants()[582];
+        result = k_game_holiday_three_quarters;
         break;
     case 6:
         result = 0.875f;
         break;
     case 8:
-        result = game_holiday_real_constants()[0];
+        result = k_game_holiday_one;
         break;
     }
     return result;

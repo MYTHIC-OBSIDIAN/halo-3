@@ -50,16 +50,16 @@ extern "C" {
 // ---- users ----
 
 // Whether `user_index` (0..3) is signed in (a profile or a guest).
-PORT_MS_ABI int port_profile_signed_in(unsigned long user_index);
+PORT_MS_ABI int port_profile_signed_in(unsigned int user_index);
 // A bit per signed-in user: XN_SYS_SIGNINCHANGED's dwValid.
 unsigned long port_profile_signed_in_mask(void);
 // Copies user `user_index`'s sign-in. Returns 0 (info->kind PORT_SIGNIN_NONE, the rest zero) when nobody is signed in.
 int port_profile_user(unsigned long user_index, port_profile_user_info *info);
 // Whether the user is signed in as a guest.
-PORT_MS_ABI int port_profile_user_is_guest(unsigned long user_index);
+PORT_MS_ABI int port_profile_user_is_guest(unsigned int user_index);
 // port_profile_user's xuid and serial: 0 when the user is not signed in.
-PORT_MS_ABI unsigned long long port_profile_user_xuid(unsigned long user_index);
-PORT_MS_ABI unsigned long port_profile_user_serial(unsigned long user_index);
+PORT_MS_ABI unsigned long long port_profile_user_xuid(unsigned int user_index);
+PORT_MS_ABI unsigned int port_profile_user_serial(unsigned int user_index);
 // Whether `xuid` names user `user_index`: the key of its data (port_profile_user_xuid) or, for user 0 signed in to Xbox
 // Live, the account's XUID (what XUserGetXUID reports then). Implemented by xam.c, which knows Xbox Live.
 PORT_MS_ABI int port_profile_user_owns_xuid(unsigned int user_index, unsigned long long xuid);

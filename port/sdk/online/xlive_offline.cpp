@@ -299,14 +299,18 @@ extern "C" {
 
 DWORD XGetOverlappedResult(PXOVERLAPPED pOverlapped, LPDWORD pdwResult, BOOL bWait)
 {
-    if (pOverlapped->InternalLow == ERROR_IO_PENDING) {
+    if (pOverlapped == 0)
+        return ERROR_INVALID_PARAMETER;
+    DWORD status = (DWORD)__atomic_load_n(&pOverlapped->InternalLow, __ATOMIC_ACQUIRE);
+    if (status == ERROR_IO_PENDING) {
         if (!bWait || pOverlapped->hEvent == 0)
             return ERROR_IO_INCOMPLETE;
         WaitForSingleObject(pOverlapped->hEvent, INFINITE);
+        status = (DWORD)__atomic_load_n(&pOverlapped->InternalLow, __ATOMIC_ACQUIRE);
     }
     if (pdwResult != 0)
         *pdwResult = (DWORD)pOverlapped->InternalHigh;
-    return (DWORD)pOverlapped->InternalLow;
+    return status;
 }
 
 DWORD XGetOverlappedExtendedError(PXOVERLAPPED pOverlapped)
@@ -1989,7 +1993,7 @@ DWORD XUserCreateAchievementEnumerator(DWORD dwTitleId, DWORD dwUserIndex, XUID 
 // The guide's achievements page (port/sdk/xam/guide.h): every achievement of the title's SPA, earned or not by the
 // user's profile (a guest earns none), with its gamerscore, label and description; a secret one not earned shows its
 // "unachieved" text instead (the SPA's XACHIEVEMENT_DETAILS_SHOWUNACHIEVED, 0x8, clear), as the console's viewer does.
-unsigned long port_guide_achievements(unsigned long user_index, guide_achievement *out, unsigned long capacity)
+unsigned int port_guide_achievements(unsigned int user_index, guide_achievement *out, unsigned int capacity)
 {
     if (user_index >= XUSER_MAX_COUNT || out == 0 || !port_profile_signed_in(user_index))
         return 0;
@@ -2163,8 +2167,18 @@ DWORD XInviteSend(DWORD dwUserIndex, DWORD cInvitees, const XUID *pXuidInvitees,
 DWORD XStringVerify(DWORD dwFlags, const CHAR *szLocale, DWORD dwNumStrings, const STRING_DATA *pStringData,
     DWORD cbResults, STRING_VERIFY_RESPONSE *pResults, XOVERLAPPED *pXOverlapped)
 {
-    (void)dwFlags; (void)szLocale; (void)dwNumStrings; (void)pStringData; (void)cbResults; (void)pResults;
-    return complete(pXOverlapped, ERROR_NOT_LOGGED_ON);
+    (void)dwFlags; (void)szLocale; (void)pStringData;
+    if (pResults != 0 && dwNumStrings > 0) {
+        const DWORD header_size = (DWORD)sizeof(STRING_VERIFY_RESPONSE);
+        const DWORD max_strings = cbResults > header_size ? (cbResults - header_size) / (DWORD)sizeof(HRESULT) : 0;
+        const DWORD count = dwNumStrings < max_strings ? dwNumStrings : max_strings;
+        HRESULT *results = (HRESULT *)((BYTE *)pResults + header_size);
+        pResults->wNumStrings = (WORD)count;
+        pResults->pStringResult = results;
+        for (DWORD i = 0; i < count; i++)
+            results[i] = S_OK;
+    }
+    return complete(pXOverlapped, ERROR_SUCCESS);
 }
 
 // ---- custom gamercard actions (the guide's player menu) ----
@@ -2375,6 +2389,15 @@ s_session *session_of(HANDLE handle)
     return 0;
 }
 
+bool session_kid_in_use_locked(const XNKID &kid)
+{
+    for (DWORD i = 0; i < k_session_capacity; i++)
+        if (g_sessions[i].handle != 0 && g_sessions[i].state != XSESSION_STATE_DELETED &&
+            memcmp(g_sessions[i].info.sessionID.ab, kid.ab, sizeof(kid.ab)) == 0)
+            return true;
+    return false;
+}
+
 void random_bytes(void *buffer, DWORD size) { XNetRandom((BYTE *)buffer, size); }
 
 DWORD members_in(const s_session *session, BOOL private_slots)
@@ -2469,7 +2492,7 @@ s_live_call live_call(const char *name, PXOVERLAPPED overlapped, DWORD result)
 // The job is done: the XOVERLAPPED, if any, completes with result.
 void live_call_finish(const s_live_call &call, DWORD result, DWORD count = 0)
 {
-    port_live_trace_end(call.name, "completed", call.traced);
+    port_live_trace_end(call.name, result == ERROR_SUCCESS ? "completed" : "failed", call.traced);
     if (call.overlapped != 0)
         complete_with(call.overlapped, result, count, result == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(result),
             call.thread);
@@ -2519,9 +2542,14 @@ void session_create_job(const void *data)
     const s_session_create_job &job = *(const s_session_create_job *)data;
     if (!port_live_signed_in())
         port_live_startup();
-    port_live_session_create(job.xnkid, job.flags, job.user_index, port_live_xuid(), (const unsigned char *)&job.host,
-        job.key.ab, job.max_public, job.max_private);
-    live_call_finish(job.call, job.call.result);
+    DWORD result = job.call.result;
+    if (port_live_signed_in()) {
+        const int rc = port_live_session_create(job.xnkid, job.flags, job.user_index, port_live_xuid(),
+            (const unsigned char *)&job.host, job.key.ab, job.max_public, job.max_private);
+        if (rc != 0 && result == ERROR_SUCCESS)
+            result = ERROR_FUNCTION_FAILED;
+    }
+    live_call_finish(job.call, result);
 }
 
 // The calls on a session that tell the server one thing (delete, start, end, modify).
@@ -2537,21 +2565,30 @@ struct s_session_notify_job {
 void session_notify_job(const void *data)
 {
     const s_session_notify_job &job = *(const s_session_notify_job *)data;
+    DWORD result = job.call.result;
+    const int signed_in = port_live_signed_in();
+    int rc = 0;
     switch (job.kind) {
     case _session_notify_delete:
-        port_live_session_delete(job.xnkid);
+        rc = port_live_session_delete(job.xnkid);
         break;
     case _session_notify_start:
-        port_live_session_start(job.xnkid);
+        rc = port_live_session_start(job.xnkid);
+        if (signed_in && rc != 0 && result == ERROR_SUCCESS)
+            result = ERROR_FUNCTION_FAILED;
         break;
     case _session_notify_end:
-        port_live_session_end(job.xnkid);
+        rc = port_live_session_end(job.xnkid);
         break;
     case _session_notify_modify:
-        port_live_session_modify(job.xnkid, job.flags, job.max_public, job.max_private);
+        rc = port_live_session_modify(job.xnkid, job.flags, job.max_public, job.max_private);
+        if (signed_in && rc != 0 && result == ERROR_SUCCESS)
+            result = ERROR_FUNCTION_FAILED;
         break;
     }
-    live_call_finish(job.call, job.call.result);
+    if (signed_in && rc != 0 && result == ERROR_SUCCESS)
+        port_live_trace_end(job.call.name, "server-failed", job.call.traced);
+    live_call_finish(job.call, result);
 }
 
 struct s_session_members_job {
@@ -2566,11 +2603,18 @@ struct s_session_members_job {
 void session_members_job(const void *data)
 {
     const s_session_members_job &job = *(const s_session_members_job *)data;
-    if (job.join)
-        port_live_session_join(job.xnkid, job.xuids, job.private_slots, job.count);
-    else
-        port_live_session_leave(job.xnkid, job.xuids, job.count);
-    live_call_finish(job.call, job.call.result);
+    DWORD result = job.call.result;
+    const int signed_in = port_live_signed_in();
+    if (job.join) {
+        const int rc = port_live_session_join(job.xnkid, job.xuids, job.private_slots, job.count);
+        if (signed_in && rc != 0 && result == ERROR_SUCCESS)
+            result = rc == 1 ? (DWORD)XONLINE_E_SESSION_FULL : ERROR_FUNCTION_FAILED;
+    } else {
+        const int rc = port_live_session_leave(job.xnkid, job.xuids, job.count);
+        if (signed_in && rc != 0)
+            port_live_trace_end(job.call.name, "server-failed", job.call.traced);
+    }
+    live_call_finish(job.call, result);
 }
 
 struct s_session_migrate_job {
@@ -2584,9 +2628,14 @@ struct s_session_migrate_job {
 void session_migrate_job(const void *data)
 {
     const s_session_migrate_job &job = *(const s_session_migrate_job *)data;
-    port_live_session_migrate(job.xnkid, job.user_index, port_live_xuid(), (const unsigned char *)&job.host,
-        job.key.ab);
-    live_call_finish(job.call, job.call.result);
+    DWORD result = job.call.result;
+    if (port_live_signed_in()) {
+        const int rc = port_live_session_migrate(job.xnkid, job.user_index, port_live_xuid(),
+            (const unsigned char *)&job.host, job.key.ab);
+        if (rc != 0 && result == ERROR_SUCCESS)
+            result = ERROR_FUNCTION_FAILED;
+    }
+    live_call_finish(job.call, result);
 }
 
 // The results of a search or arbitration: the caller's buffer and its size in bytes, as the call found it; the size
@@ -2815,8 +2864,23 @@ DWORD XSessionCreate(DWORD dwFlags, DWORD dwUserIndex, DWORD dwMaxPublicSlots, D
     port_invite_presence_session((unsigned long)*ph, (const unsigned char *)&info_copy, dwFlags,
         (dwFlags & XSESSION_CREATE_HOST) != 0);
 
-    if (port_live_enabled())
-        XNetRegisterKey(&info_copy.sessionID, &info_copy.keyExchangeKey);
+    if (port_live_enabled()) {
+        const int reg_err = XNetRegisterKey(&info_copy.sessionID, &info_copy.keyExchangeKey);
+        if (reg_err != 0 && reg_err != 10037 /* WSAEALREADY */) {
+            HANDLE created_handle = *ph;
+            session_lock();
+            s_session *created = session_of(created_handle);
+            if (created != 0) {
+                created->state = XSESSION_STATE_DELETED;
+                created->handle = 0;
+            }
+            session_unlock();
+            port_invite_presence_session_deleted((unsigned long)created_handle);
+            CloseHandle(created_handle);
+            *ph = 0;
+            return complete(pXOverlapped, ERROR_NOT_ENOUGH_MEMORY);
+        }
+    }
 
     if (port_live_enabled() && (dwFlags & XSESSION_CREATE_HOST) != 0) {
         s_session_create_job job;
@@ -2838,18 +2902,29 @@ DWORD XSessionDelete(HANDLE hSession, PXOVERLAPPED pXOverlapped)
 {
     s_live_trace trace(pXOverlapped != 0 ? "XSessionDelete (overlapped)" : "XSessionDelete");
     bool notify_live = false;
+    bool unregister_key = false;
+    XNKID deleted_kid;
+    memset(&deleted_kid, 0, sizeof(deleted_kid));
     unsigned char xnkid[8];
     session_lock();
     s_session *session = session_of(hSession);
     if (session != 0) {
-        if (port_live_enabled() && (session->flags & XSESSION_CREATE_HOST) != 0) {
-            notify_live = true;
-            memcpy(xnkid, session->info.sessionID.ab, 8);
+        if (port_live_enabled()) {
+            deleted_kid = session->info.sessionID;
+            unregister_key = true;
+            if ((session->flags & XSESSION_CREATE_HOST) != 0) {
+                notify_live = true;
+                memcpy(xnkid, session->info.sessionID.ab, 8);
+            }
         }
         session->state = XSESSION_STATE_DELETED;
         session->handle = 0; // the caller closes the handle
+        if (unregister_key && session_kid_in_use_locked(deleted_kid))
+            unregister_key = false;
     }
     session_unlock();
+    if (unregister_key)
+        XNetUnregisterKey(&deleted_kid);
     port_invite_presence_session_deleted((unsigned long)hSession);
     if (notify_live) {
         s_session_notify_job job;
@@ -3030,6 +3105,10 @@ DWORD XSessionMigrateHost(HANDLE hSession, DWORD dwUserIndex, XSESSION_INFO *pSe
 {
     s_live_trace trace(pXOverlapped != 0 ? "XSessionMigrateHost (overlapped)" : "XSessionMigrateHost");
     bool notify_live = false;
+    bool sync_live_key = false;
+    bool unregister_old_key = false;
+    XNKID old_kid;
+    memset(&old_kid, 0, sizeof(old_kid));
     XSESSION_INFO info_copy;
     memset(&info_copy, 0, sizeof(info_copy));
     XSESSION_INFO presence = {};
@@ -3038,14 +3117,15 @@ DWORD XSessionMigrateHost(HANDLE hSession, DWORD dwUserIndex, XSESSION_INFO *pSe
     session_lock();
     s_session *session = session_of(hSession);
     if (session != 0 && pSessionInfo != 0) {
+        old_kid = session->info.sessionID;
         if (dwUserIndex != XUSER_INDEX_NONE) {
-            // this console becomes the host: a new session id and key
+            // this console becomes the host: rotate the key; on Live keep sessionID so /sessions/:id/migrate matches
             session->user_index = dwUserIndex;
             session->flags |= XSESSION_CREATE_HOST;
-            XNetCreateKey(&session->info.sessionID, &session->info.keyExchangeKey);
             if (port_live_enabled()) {
-                session->info.sessionID.ab[0] =
-                    (BYTE)((session->info.sessionID.ab[0] & ~XNET_XNKID_MASK) | XNET_XNKID_ONLINE_PEER);
+                XNetRandom(session->info.keyExchangeKey.ab, sizeof(session->info.keyExchangeKey.ab));
+            } else {
+                XNetCreateKey(&session->info.sessionID, &session->info.keyExchangeKey);
             }
             XNetGetTitleXnAddr(&session->info.hostAddress);
             *pSessionInfo = session->info;
@@ -3059,8 +3139,28 @@ DWORD XSessionMigrateHost(HANDLE hSession, DWORD dwUserIndex, XSESSION_INFO *pSe
         }
         presence = session->info;
         presence_flags = session->flags;
+        if (port_live_enabled()) {
+            sync_live_key = true;
+            // Unregister old_kid if it changed or if no other active handle shares it (so keyExchangeKey refreshes cleanly)
+            const bool kid_changed = memcmp(old_kid.ab, presence.sessionID.ab, sizeof(old_kid.ab)) != 0;
+            unregister_old_key = !session_kid_in_use_locked(old_kid) || !kid_changed;
+            if (!kid_changed) {
+                // Only unregister before re-registering if no *other* active session shares old_kid.
+                int refs = 0;
+                for (DWORD i = 0; i < k_session_capacity; i++)
+                    if (g_sessions[i].handle != 0 && g_sessions[i].state != XSESSION_STATE_DELETED &&
+                        memcmp(g_sessions[i].info.sessionID.ab, old_kid.ab, sizeof(old_kid.ab)) == 0)
+                        refs++;
+                unregister_old_key = (refs <= 1);
+            }
+        }
     }
     session_unlock();
+    if (sync_live_key) {
+        if (unregister_old_key)
+            XNetUnregisterKey(&old_kid);
+        XNetRegisterKey(&presence.sessionID, &presence.keyExchangeKey);
+    }
     if (session != 0 && pSessionInfo != 0) // the new host's session is what invites name now
         port_invite_presence_session((unsigned long)hSession, (const unsigned char *)&presence, presence_flags,
             (presence_flags & XSESSION_CREATE_HOST) != 0);

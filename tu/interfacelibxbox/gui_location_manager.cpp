@@ -151,6 +151,12 @@ void c_gui_location_manager::change_location(long screen_name)
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (input_abstraction.cpp, GAME-CHANGES "High-Hz UI location changes"): the console's 60 Hz frame clock. Every
+// main-loop pass is one of its frames up to HALO3_FPS=60; above that the passes come at the frame rate.
+bool input_abstraction_input_frame_advanced();
+#endif
+
 // @address 0x8c028 ?update@c_gui_location_manager@@QAAXXZ
 void c_gui_location_manager::update()
 {
@@ -161,7 +167,15 @@ void c_gui_location_manager::update()
     if (m_last_update_time != time)
     {
         long timer = m_change_location_timer;
+#if !defined(_XBOX) || defined(__clang__)
+        // tmp/probe (GAME-CHANGES "High-Hz UI location changes"): change_location waits 30 of the console's 60 Hz
+        // frames (500 ms, 15 game ticks) between two location screens. Counted per pass, at 240 Hz it waited 125 ms
+        // (3-4 ticks), and the main menu's camera script started inside the previous screen's sleep_ui: the two
+        // mainmenu.hsc camera scripts then stopped each other and the menu camera froze. Count the console's frames.
+        if (timer < 30 && input_abstraction_input_frame_advanced())
+#else
         if (timer < 30)
+#endif
             m_change_location_timer = timer + 1;
     }
     m_last_update_time = time;

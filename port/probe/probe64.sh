@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # port/probe/probe64.sh: native 64-bit (x86_64) Linux probe link -> tmp/probe64/halo3_probe.
-# Reads sources from port/probe/{tu,include,extra,fill,retailfill} and base objects from build-pc/lin64,
-# keeping 32-bit tmp/probe and play/halo3_probe untouched.
+# Reads stage-1 tu/ + include/ objects from build-pc/lin64 and adds port/probe/extra.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 psrc=$repo/port/probe
@@ -9,139 +8,164 @@ build=${PROBE64_BUILD:-$repo/build-pc/lin64}
 probe=${PROBE64_OUT:-$repo/tmp/probe64}
 out=$probe/stage1
 ms_map=$repo/port/sdk/runtime/ms_libc_linux64.map
-retail=$(sed -n 's/^HALO3_RETAIL_PE:[A-Z]*=//p' "$build/CMakeCache.txt")
-mkdir -p "$out" "$probe/obj" "$probe/elf" "$probe/fill"
+jobs=${PROBE64_JOBS:-8}
+mkdir -p "$out" "$probe/obj" "$probe/elf"
 cd "$build"
-rel_inc=$(realpath --relative-to="$build" "$repo/include")
 
-# 1. Override objects (from port/probe/tu and port/probe/include).
+# The IPC hooks share the original tick, string ID loading and frame dump paths.
+has_ipc=0
+if [ -f "$psrc/extra/h3_test_ipc.cpp" ] && [ -f "$psrc/ipc/hooks.cmake" ]; then
+  has_ipc=1
+  ipc_src=$probe/ipc
+  mkdir -p "$ipc_src"
+  cmake -Drepo="$repo" -Dout="$ipc_src" -P "$psrc/ipc/hooks.cmake"
+fi
+
+# 1. IPC hook wrappers + optional -O0 bisection overrides (PROBE_O0_UNITS=<extended regex over tu/-relative paths>).
+#    Normal builds use stage-1's tu/ and include/ objects directly without recompiling overrides.
 : > "$out/subst.txt"
-(cd "$psrc/include" && find . -name '*.h' | sed 's|^\./||' | sort) > "$out/header-overrides.txt"
-{ printf "{ 'version': 0, 'case-sensitive': 'true', 'roots': [\n"
-  sep=
-  while IFS= read -r h; do
-    printf "%s  { 'type': 'file', 'name': '%s', 'external-contents': '%s' }" "$sep" "$repo/include/$h" "$psrc/include/$h"
-    sep=", "
-  done < "$out/header-overrides.txt"
-  printf "\n] }\n"; } > "$out/header-overlay.yaml"
-ninja -t deps 2>/dev/null | awk -v repo="$repo" -v rel_inc="$rel_inc" -v probe="$psrc/include" '
-  FNR == NR { h[repo "/include/" $0] = $0; h[rel_inc "/" $0] = $0; next }
-  /^[^ ].*: #deps/ { obj = $1; sub(/:$/, "", obj); next }
-  /^    / { d = $1; if (d in h && obj ~ /^CMakeFiles\/halo3_game\.dir/) {
-      rel = obj; sub("^CMakeFiles/halo3_game.dir" repo "/tu/", "", rel); sub(/\.o$/, "", rel)
-      print rel "\t" probe "/" h[d] } }' "$out/header-overrides.txt" - | sort -u > "$out/header-units.tsv"
 o0=${PROBE_O0_UNITS:-}
-{ (cd "$psrc/tu" && find . -name '*.cpp' | sed 's|^\./||'); cut -f1 "$out/header-units.tsv"
+{ if [ "$has_ipc" = 1 ]; then echo blamlibxbox/game.cpp; echo blamlibxbox/cache_files.cpp; fi
   [ -z "$o0" ] || grep -o "^build CMakeFiles/halo3_game.dir$repo/tu/[^:]*\.cpp\.o:" build.ninja \
     | sed "s|^build CMakeFiles/halo3_game.dir$repo/tu/||; s|\.o:\$||" | grep -E "$o0" || true; } | sort -u > "$out/units.txt"
 while IFS= read -r rel <&3; do
   orig=$repo/tu/$rel
   src=$orig
-  [ -f "$psrc/tu/$rel" ] && src=$psrc/tu/$rel
+  if [ "$has_ipc" = 1 ]; then
+    case $rel in
+      blamlibxbox/game.cpp) src=$ipc_src/game.cpp ;;
+      blamlibxbox/cache_files.cpp) src=$ipc_src/cache_files.cpp ;;
+    esac
+  fi
   objrel=CMakeFiles/halo3_game.dir$repo/tu/$rel.o
   block=$(awk -v key="build $objrel:" 'index($0, key) == 1 { on = 1; next } on && /^build / { exit } on { print }' build.ninja)
   [ -n "$block" ] || { echo "probe64: no build block for $rel" >&2; exit 1; }
   get() { printf '%s\n' "$block" | sed -n "s/^  $1 = //p"; }
-  forced=$(awk -F'\t' -v rel="$rel" -v overlay="$out/header-overlay.yaml" '$1 == rel { printf " -ivfsoverlay %s", overlay; exit }' "$out/header-units.tsv")
   obj=$probe/obj/$rel.o elf=$probe/elf/$rel.o optimize=
   if [ -n "$o0" ] && printf '%s\n' "$rel" | grep -qE "$o0"; then obj=$probe/obj-O0/$rel.o elf=$probe/elf-O0/$rel.o optimize=" -O0"; fi
-  mkdir -p "$(dirname "$obj")"
-  recipe="$src$forced$optimize $(get FLAGS)"
+  mkdir -p "$(dirname "$obj")" "$(dirname "$elf")"
+  recipe="$src$optimize $(get FLAGS)"
   if [ ! "$obj" -nt "$src" ] || [ "$(cat "$obj.recipe" 2>/dev/null)" != "$recipe" ] ||
-     [ "$(find "$repo/include" "$psrc/include" "$repo/port/sdk/include" "$repo/port/sdk/xbox-api/include" -newer "$obj" -name '*.h' | head -1)" ]; then
-    echo "probe64: compile $rel${forced:+ (header overrides)}"
-    eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) -iquote $(dirname "$orig") -I$psrc/include$forced $(get INCLUDES) $(get FLAGS)$optimize -c '$src' -o '$obj'"
+     [[ ($rel == blamlibxbox/game.cpp || $rel == blamlibxbox/cache_files.cpp) && $psrc/ipc/hooks.h -nt $obj ]] ||
+     [ "$(find "$repo/include" "$repo/port/sdk/include" "$repo/port/sdk/xbox-api/include" -newer "$obj" -name '*.h' | head -1)" ]; then
+    echo "probe64: compile $rel${optimize:+ ($optimize)}"
+    eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) -iquote $(dirname "$orig") $(get INCLUDES) $(get FLAGS)$optimize -c '$src' -o '$obj'"
     printf '%s\n' "$recipe" > "$obj.recipe"
   fi
-  mkdir -p "$(dirname "$elf")"
   "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
   printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$elf" >> "$out/subst.txt"
 done 3< "$out/units.txt"
-echo "probe64: $(wc -l < "$out/subst.txt") overrides ($(cut -f1 "$out/header-units.tsv" | sort -u | wc -l) through header overrides)"
+echo "probe64: $(wc -l < "$out/subst.txt") overrides (tu/ and include/ built directly by stage-1)"
 
 # Probe-only objects (port/probe/extra/*.cpp).
 ref=CMakeFiles/halo3_game.dir$repo/tu/blamlibxbox/particle_system.cpp.o
 block=$(awk -v key="build $ref:" 'index($0, key) == 1 { on = 1; next } on && /^build / { exit } on { print }' build.ninja)
 get() { printf '%s\n' "$block" | sed -n "s/^  $1 = //p"; }
+extra_defines=$(get DEFINES)
+extra_includes=$(get INCLUDES)
+extra_flags=$(get FLAGS)
 extra_defs=
 if grep -qE '^(CMAKE_BUILD_TYPE:STRING=Release|HALO3_RELEASE_BUILD:BOOL=ON)$' "$build/CMakeCache.txt" 2>/dev/null; then
   extra_defs="-DHALO3_RELEASE_BUILD=1"
 fi
+deps_stale() {
+  local obj=$1 dep=$2 f
+  [ ! -f "$obj" ] || [ ! -f "$dep" ] && return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] && { [ ! -f "$f" ] || [ "$f" -nt "$obj" ]; } && return 0
+  done < <(awk '{ sub(/^[^:]*:[ \t]*/, ""); gsub(/\\$/, ""); for (i = 1; i <= NF; i++) print $i }' "$dep")
+  return 1
+}
+compile_extra_one() {
+  local src=$1
+  local name obj elf
+  name=$(basename "$src")
+  obj=$probe/obj/extra_$name.o
+  elf=$probe/elf/extra_$name.o
+  if [ ! "$obj" -nt "$src" ] || deps_stale "$obj" "$obj.d" ||
+     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs" ]; then
+    echo "probe64: compile extra $name"
+    eval "clang++ --target=x86_64-linux-gnu $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -MMD -MF '$obj.d' -c '$src' -o '$obj'"
+    printf '%s\n' "$extra_defs" > "$obj.defs"
+  fi
+  "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
+}
+pids=()
 : > "$out/extra.txt"
 for src in "$psrc"/extra/*.cpp; do
   [ -e "$src" ] || continue
-  obj=$probe/obj/extra_$(basename "$src").o
-  if [ ! "$obj" -nt "$src" ] || [ "$repo/port/sdk/runtime/port_abi.h" -nt "$obj" ] ||
-     [ "$repo/port/sdk/runtime/hd_font.h" -nt "$obj" ] ||
-     [ "$psrc/extra/hd_text_atlas.h" -nt "$obj" ] ||
-     [ "$repo/port/sdk/xam/guide_ingame.h" -nt "$obj" ] ||
-     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs" ]; then
-    echo "probe64: compile extra $(basename "$src")"
-    eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) $extra_defs $(get INCLUDES) $(get FLAGS) -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -c '$src' -o '$obj'"
-    printf '%s\n' "$extra_defs" > "$obj.defs"
+  compile_extra_one "$src" &
+  pids+=($!)
+  if [ "${#pids[@]}" -ge "$jobs" ]; then
+    wait "${pids[0]}"
+    pids=("${pids[@]:1}")
   fi
-  "$repo/port/build/elf-names.sh" "$obj" "$probe/elf/extra_$(basename "$src").o" "$ms_map"
   echo "$probe/elf/extra_$(basename "$src").o" >> "$out/extra.txt"
 done
-
-# Compute defined symbols of extra + substituted objects BEFORE retailfill -64 so clean builds
-# resolve 64-bit mangled names from port/probe/extra and port/probe/tu identically on the first pass.
-{ cat "$out/extra.txt"; awk -F'\t' 'FNR == NR { s[$1] = $2; next } ($0 in s) { print s[$0]; next } { print }' \
-  "$out/subst.txt" "$build/stage1/objects-elf.txt"; } > "$out/objects-base.txt"
-xargs -a "$out/objects-base.txt" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null \
-  | sort -u > "$out/defined-base.txt"
-
-# Retail-datum fillers (port/probe/fill/*.spec, retailfill -64).
-if [ ! -x "$probe/retailfill" ] || [ "$psrc/retailfill/main.odin" -nt "$probe/retailfill" ]; then
-  odin build "$psrc/retailfill" -out:"$probe/retailfill" -o:speed
-fi
-: > "$out/fill.txt"
-for spec in "$psrc"/fill/*.spec; do
-  [ -e "$spec" ] || continue
-  name=$(basename "${spec%.spec}")
-  base=$probe/fill/$name
-  "$probe/retailfill" -64 "$spec" "$retail" "$repo" "$out/defined-base.txt" > "$base.s" 2> "$base.log" \
-    || { cat "$base.log" >&2; exit 1; }
-  clang --target=x86_64-linux-gnu -c "$base.s" -o "$base.o"
-  echo "$base.o" >> "$out/fill.txt"
+for pid in "${pids[@]}"; do
+  wait "$pid"
 done
-echo "probe64: $(wc -l < "$out/fill.txt") fillers"
 
-# 64-bit linker aliases (32-bit pointer mangling -> 64-bit __ptr64 mangling).
-sed -e 's/?global_scenario!!3PAUscenario!!A/?global_scenario!!3PEAUscenario!!EA/g' \
-    -e 's/?global_tag_instances!!3PBUcache_file_tag_instance!!B/?global_tag_instances!!3PEBUcache_file_tag_instance!!EB/g' \
-    "$psrc/fill/aliases.ld" > "$out/aliases64.ld"
+# Host-side renderer hook and Unix socket server use the native Linux ABI and libc headers.
+if [ "$has_ipc" = 1 ]; then
+  unit=port/sdk/d3d/vulkan_device.cpp
+  objrel=CMakeFiles/halo3_gpu.dir$repo/$unit.o
+  block=$(awk -v key="build $objrel:" 'index($0,key)==1 {on=1;next} on && (/^$/ || /^build /) {exit} on {print}' build.ninja)
+  [[ -n $block ]] || { echo "probe64: missing build flags for $unit" >&2; exit 1; }
+  src=$ipc_src/${unit##*/}
+  obj=$src.o
+  if [[ ! $obj -nt $src || ! $obj -nt $build/$objrel || ! $obj -nt $psrc/ipc/hooks.h ]]; then
+    echo "probe64: compile ${unit##*/} (IPC hook)"
+    eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) $(get INCLUDES) $(get FLAGS) -iquote '$(dirname "$repo/$unit")' -c '$src' -o '$obj'"
+  fi
+  printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$obj" >> "$out/subst.txt"
 
-cat "$out/objects-base.txt" "$out/fill.txt" > "$out/objects-elf.txt"
+  obj=$ipc_src/server.o
+  if [ ! "$obj" -nt "$psrc/ipc/server.cpp" ] || deps_stale "$obj" "$obj.d"; then
+    echo "probe64: compile ipc/server.cpp"
+    clang++ --target=x86_64-linux-gnu -std=c++17 -O2 -g -mstackrealign -MMD -MF "$obj.d" -c "$psrc/ipc/server.cpp" -o "$obj"
+  fi
+  echo "$obj" >> "$out/extra.txt"
+fi
+
+{ cat "$out/extra.txt"
+  if [ -s "$out/subst.txt" ]; then
+    awk -F'\t' 'FNR == NR { s[$1] = $2; next } ($0 in s) { print s[$0]; next } { print }' \
+      "$out/subst.txt" "$build/stage1/objects-elf.txt"
+  else
+    cat "$build/stage1/objects-elf.txt"
+  fi; } > "$out/objects-elf.txt"
 objects=$out/objects-elf.txt
 printf '{\n  global: _IO_stdin_used;\n  local: *;\n};\n' > "$out/hide.ver"
-link() {
-  local output=$1; shift
-  clang --target=x86_64-linux-gnu -fuse-ld=lld -no-pie -o "$output" @"$objects" "$out/aliases64.ld" "$@" -lpthread -lm -ldl \
-    -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main,--build-id="${PROBE64_BUILD_ID:-sha1}" \
-    -Wl,--version-script="$out/hide.ver"
-}
+stdcxx=()
+if [ -f "$(clang++ --target=x86_64-linux-gnu -print-file-name=libstdc++.a)" ]; then
+  stdcxx=(-static-libstdc++ -static-libgcc)
+fi
 
-# 2. Trial link, stubs.
-link "$out/trial" -Wl,--error-limit=0 > "$out/trial.log" 2>&1 || true
-grep -o 'undefined symbol: .*' "$out/trial.log" | sed 's/undefined symbol: //' | sort -u > "$out/undefined.txt"
+# Verify no relocation resolves against a host glibc symbol on port/sdk/runtime/host-deny-linux.txt.
 xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
 xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
 awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
   "$repo/port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt" | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
-sort -u "$out/undefined.txt" "$out/denied.txt" -o "$out/undefined.txt"
-echo "probe64: $(wc -l < "$out/undefined.txt") undefined symbols"
-owners=$repo/metadata/matching/data-owners.tsv
-"$build/tools/stubgen" elf64 "$out/undefined.txt" "$out/relocs.txt" "$owners" "$out/defined.txt" "$out/aliases.ld" "$out/stubs.tsv" \
-  > /dev/null 2> "$out/stubgen-list.log"
-awk -F'\t' '$1 == "data" { print $2 }' "$out/stubs.tsv" > "$out/data-stubs.txt"
-"$build/tools/datagen" survey "$out/data-stubs.txt" "$retail" "$repo" > "$out/retail-data.tsv" 2> "$out/retail-data.log"
-"$build/tools/stubgen" elf64 "$out/undefined.txt" "$out/relocs.txt" "$owners" "$out/defined.txt" "$out/aliases.ld" "$out/stubs.tsv" \
-  "$out/retail-data.tsv" > "$out/stubs.s"
-clang --target=x86_64-linux-gnu -c "$out/stubs.s" -o "$out/stubs.o"
-echo "probe64: $(awk -F'\t' '$1 == "function"' "$out/stubs.tsv" | wc -l) function stubs, $(wc -l < "$out/data-stubs.txt") data stubs"
+if [ -s "$out/denied.txt" ]; then
+  echo "probe64: denied host symbol(s) referenced without port definition:" >&2
+  cat "$out/denied.txt" >&2
+  exit 1
+fi
 
-# 3. Final link.
-link "$probe/halo3_probe" "$out/stubs.o" "$out/aliases.ld" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 \
-  || { tail -20 "$out/link.log"; exit 1; }
-echo "probe64: $probe/halo3_probe"
+# Provide the empty poison-table metadata required by port/sdk/runtime/stub_report.c and h3check.
+cat > "$out/no_stubs.c" <<'EOF'
+#include "runtime/port_runtime.h"
+const port_poisoned_datum port_poison_table[1] = { { 0, 0, 0 } };
+const __SIZE_TYPE__ port_poison_count = 0;
+EOF
+clang --target=x86_64-linux-gnu -c "$out/no_stubs.c" -I"$repo/port/sdk" -o "$out/stubs.o"
+printf 'kind\tname\n' > "$out/stubs.tsv"
+
+# Direct 0-filler, 0-stub final link.
+clang++ --target=x86_64-linux-gnu -fuse-ld=lld -no-pie -o "$probe/halo3_probe" @"$objects" "$out/stubs.o" \
+  "${stdcxx[@]}" -lpthread -lm -ldl \
+  -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main,--build-id="${PROBE64_BUILD_ID:-sha1}" \
+  -Wl,--version-script="$out/hide.ver" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 \
+  || { tail -40 "$out/link.log"; exit 1; }
+echo "probe64: $probe/halo3_probe (0 fillers, 0 stubs)"

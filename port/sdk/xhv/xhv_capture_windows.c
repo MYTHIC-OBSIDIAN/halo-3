@@ -170,8 +170,10 @@ typedef char wave_header_size[sizeof(wave_header) == (sizeof(void *) == 8 ? 48 :
 #define WAVE_FORMAT_PCM 1
 #define CALLBACK_EVENT 0x00050000ul
 #define WHDR_DONE 0x00000001ul
+#define WHDR_PREPARED 0x00000002ul
 #define BUFFER_COUNT 4
 #define BUFFER_SAMPLES 320
+#define MAX_EMPTY_HEADERS 200u
 
 static struct {
     void *library;
@@ -181,6 +183,7 @@ static struct {
     short buffers[BUFFER_COUNT][BUFFER_SAMPLES];
     unsigned next;           // the buffer that comes back next
     unsigned consumed;       // samples of it already handed out
+    unsigned empty_headers;  // consecutive WHDR_DONE headers with < 2 bytes recorded
     unsigned (__stdcall *get_num_devs)(void);
     unsigned (__stdcall *get_dev_caps)(__UINTPTR_TYPE__, wave_in_caps_a *, unsigned);
     unsigned (__stdcall *open)(void **, unsigned, const wave_format_ex *, __UINTPTR_TYPE__, __UINTPTR_TYPE__, unsigned long);
@@ -308,6 +311,7 @@ int xhv_host_capture_open(const char *device_id, const char **backend)
         xhv_host_log("xhv: no microphone (winmm.dll did not load or lacks waveIn)\n");
         return 0;
     }
+    g_wave.device = 0;
     g_wave.event = host_CreateEventA(0, 0, 0, 0);
     if (g_wave.event == 0)
         return 0;
@@ -316,14 +320,19 @@ int xhv_host_capture_open(const char *device_id, const char **backend)
     int matched = 0;
     unsigned target = resolve_winmm_device_id(device_id, &matched);
     unsigned open_err = 1;
-    if (explicit_dev && matched)
+    if (explicit_dev && matched) {
         open_err = g_wave.open(&g_wave.device, target, &format, (__UINTPTR_TYPE__)g_wave.event, 0, CALLBACK_EVENT);
+        if (open_err != 0)
+            g_wave.device = 0;
+    }
     if (open_err != 0) {
         if (explicit_dev)
             xhv_host_log("xhv: selected microphone unavailable; falling back to default\n");
         open_err = g_wave.open(&g_wave.device, WAVE_MAPPER, &format, (__UINTPTR_TYPE__)g_wave.event, 0, CALLBACK_EVENT);
+        if (open_err != 0)
+            g_wave.device = 0;
     }
-    if (open_err != 0) {
+    if (open_err != 0 || g_wave.device == 0) {
         xhv_host_log("xhv: no microphone (waveInOpen failed: no recording device)\n");
         host_CloseHandle(g_wave.event);
         g_wave.event = 0;
@@ -332,16 +341,24 @@ int xhv_host_capture_open(const char *device_id, const char **backend)
     }
     for (unsigned i = 0; i < BUFFER_COUNT; i++) {
         wave_header *h = &g_wave.headers[i];
+        __builtin_memset(h, 0, sizeof(*h));
         h->data = (char *)g_wave.buffers[i];
         h->buffer_length = sizeof(g_wave.buffers[i]);
-        h->bytes_recorded = 0;
-        h->flags = 0;
-        g_wave.prepare(g_wave.device, h, sizeof(*h));
-        g_wave.add_buffer(g_wave.device, h, sizeof(*h));
+        if (g_wave.prepare(g_wave.device, h, sizeof(*h)) != 0 ||
+            g_wave.add_buffer(g_wave.device, h, sizeof(*h)) != 0) {
+            xhv_host_log("xhv: no microphone (waveIn buffer setup failed)\n");
+            xhv_host_capture_close();
+            return 0;
+        }
     }
     g_wave.next = 0;
     g_wave.consumed = 0;
-    g_wave.start(g_wave.device);
+    g_wave.empty_headers = 0;
+    if (g_wave.start(g_wave.device) != 0) {
+        xhv_host_log("xhv: no microphone (waveInStart failed)\n");
+        xhv_host_capture_close();
+        return 0;
+    }
     *backend = "winmm";
     return 1;
 }
@@ -362,12 +379,28 @@ int xhv_host_capture_read(short *pcm, unsigned samples)
             return 1;
         }
         unsigned available = (unsigned)(h->bytes_recorded / 2u);
+        if (available > BUFFER_SAMPLES)
+            available = BUFFER_SAMPLES;
+        if (available == 0) {
+            h->flags &= ~WHDR_DONE;
+            h->bytes_recorded = 0;
+            if (g_wave.add_buffer(g_wave.device, h, sizeof(*h)) != 0)
+                return -1;
+            g_wave.next = (g_wave.next + 1u) % BUFFER_COUNT;
+            g_wave.consumed = 0;
+            if (++g_wave.empty_headers > MAX_EMPTY_HEADERS)
+                return -1;
+            host_Sleep(5);
+            continue;
+        }
+        g_wave.empty_headers = 0;
         while (done < samples && g_wave.consumed < available)
             pcm[done++] = g_wave.buffers[g_wave.next][g_wave.consumed++];
         if (g_wave.consumed >= available) {
             h->flags &= ~WHDR_DONE;
             h->bytes_recorded = 0;
-            g_wave.add_buffer(g_wave.device, h, sizeof(*h));
+            if (g_wave.add_buffer(g_wave.device, h, sizeof(*h)) != 0)
+                return -1;
             g_wave.next = (g_wave.next + 1u) % BUFFER_COUNT;
             g_wave.consumed = 0;
         }
@@ -380,10 +413,14 @@ void xhv_host_capture_close(void)
     if (g_wave.device == 0)
         return;
     g_wave.reset(g_wave.device);
-    for (unsigned i = 0; i < BUFFER_COUNT; i++)
-        g_wave.unprepare(g_wave.device, &g_wave.headers[i], sizeof(g_wave.headers[i]));
+    for (unsigned i = 0; i < BUFFER_COUNT; i++) {
+        if (g_wave.headers[i].flags & WHDR_PREPARED)
+            g_wave.unprepare(g_wave.device, &g_wave.headers[i], sizeof(g_wave.headers[i]));
+    }
     g_wave.close(g_wave.device);
     g_wave.device = 0;
-    host_CloseHandle(g_wave.event);
-    g_wave.event = 0;
+    if (g_wave.event != 0) {
+        host_CloseHandle(g_wave.event);
+        g_wave.event = 0;
+    }
 }

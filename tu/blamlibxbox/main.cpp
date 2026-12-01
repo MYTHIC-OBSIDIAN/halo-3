@@ -102,6 +102,8 @@
 #include "saved_games/game_state_procs_externs.h"
 #include "saved_games/saved_film_snippet.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
+#include "networking/logic/network_session_interface.h"
 #include "scenario/scenario_interpolators.h"
 #include "sound/sound_manager.h"
 #include "tag_files/files.h"
@@ -483,6 +485,7 @@ void publish_waiting_gamestate()
     if (main_render_thread_enabled() && !g_main_gamestate_timing_data->publishing_flags_empty()) {
         main_time_update_sync_milliseconds();
         if (main_restricted_region_publish_to_mirror(3)) {
+            rasterizer_main_wake_render_thread();
             g_main_gamestate_timing_data->reset();
             ::main_render_purge_pending_messages();
             main_render_update_last_milliseconds();
@@ -656,11 +659,6 @@ static __forceinline void main_setup_targets_simple()
     c_rasterizer::set_render_target(3, c_rasterizer::_surface_none);
 }
 
-static __forceinline void main_enable_render_thread()
-{
-    g_render_thread_enabled.set_if_equal(1, 0);
-}
-
 void unlock_resources_and_resume_render_thread(unsigned long flags)
 {
     if ((flags & 1) != 0) {
@@ -668,9 +666,10 @@ void unlock_resources_and_resume_render_thread(unsigned long flags)
         restricted_region_unlock_primary(4);
         restricted_region_unlock_primary(2);
     }
-    if ((flags & 2) != 0) {
-        main_enable_render_thread();
-    }
+    if ((flags & 2) != 0)
+        g_render_thread_enabled.set_if_equal(1, 0);
+    if ((flags & 3) != 0)
+        rasterizer_main_wake_render_thread();
 }
 
 // @address 0x1a8388 main_set_render_timing_data
@@ -691,11 +690,22 @@ static __forceinline bool main_rasterizer_thread_owns_device()
     return g_thread_owning_device.peek() == get_current_thread_index();
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (tmp/probe/extra/high_hz_interpolation.cpp, GAME-CHANGES M2): above 30 frames a second, blends the published
+// mirror's tick-driven poses between the previous tick and this one before it is drawn.
+void render_interpolation_apply();
+// PC (port/sdk/d3d/null_device.cpp): whether frames between ticks are drawn (HALO3_FPS above 30).
+extern "C" unsigned long port_d3d_frames_between_ticks(void);
+#endif
+
 // @address 0x1a8480 ?process_published_game_state@@YAX_N@Z
 void process_published_game_state(bool value)
 {
     g_main_render_timing_data->accum(g_main_gamestate_timing_data);
     if (value && main_rasterizer_thread_owns_device()) {
+#if !defined(_XBOX) || defined(__clang__)
+        render_interpolation_apply();
+#endif
         main_render();
         return;
     }
@@ -759,6 +769,8 @@ unsigned long _internal_halt_render_thread_and_lock_resources(char const * file,
         g_restricted_regions[2].initialized() && get_current_thread_index() != 2)
     {
         result = (g_render_thread_enabled.set_if_equal(0, 1) == 1) ? 2 : 0;
+        if (result != 0)
+            rasterizer_main_wake_render_thread();
         if (!g_restricted_address[2])
         {
             ::restricted_region_lock_primary(2);
@@ -1058,11 +1070,21 @@ const char *main_get_exception_name(unsigned long status)
     return name;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" char *getenv(const char *name); // the host C library's
+#endif
+
 // @address 0x1aac60 ?main_kick_startup_masking_sequence@@YAEE@Z
 unsigned char main_kick_startup_masking_sequence(unsigned char use_alpha_texture)
 {
     bool result = false;
     int movie_path[66];
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: HALO3_SKIP_INTRO=1 (development launches) skips the opening movie, as when no masking movie is pending
+    const char *skip_intro = getenv("HALO3_SKIP_INTRO");
+    if (skip_intro && skip_intro[0] == '1')
+        main_globals.startup_masking_pending = 0;
+#endif
     if (main_globals.startup_masking_pending != 0)
     {
         *(unsigned char *)movie_path = 0;
@@ -2515,6 +2537,8 @@ static __forceinline void main_loading_dispose()
 void main_loop_exit()
 {
     main_render_purge_pending_messages_inline();
+    g_thread_should_exit[2].set(1);
+    rasterizer_main_wake_render_thread();
     wait_for_thread_to_exit(2, 0xffffffff);
     main_game_unload_and_prepare_for_next_game(NULL);
     main_physical_memory_resize_region_dispose();
@@ -2565,6 +2589,7 @@ void main_loop_enter()
     main_render_purge_pending_messages_inline();
     main_time_update_sync_milliseconds();
     main_render_update_last_milliseconds();
+    rasterizer_main_initialize_render_thread_wake();
     c_rasterizer::rasterizer_device_release_thread();
     start_thread(2);
     start_thread(5);
@@ -2619,7 +2644,22 @@ char g_main_save_map_enabled = 1;
 }
 static __forceinline bool main_save_map_should_write_state()
 {
-    return tls_game_globals()->options.game_mode == 1 && game_campaign_has_multiple_players() == false;
+    if (tls_game_globals()->options.game_mode != 1
+        || tls_game_globals()->options.game_playback
+        || game_is_cooperative()
+        || game_is_predicted()
+        || network_squad_session_get_peer_count() > 1)
+    {
+        return false;
+    }
+    if (tls_game_globals()->lost && !game_campaign_is_multiplayer() && (tls_game_globals()->options.primary_skulls & 1u) != 0)
+        return false;
+    long players = 0;
+    for (long i = 0; i < 16; ++i) {
+        if (tls_game_globals()->options.players[i].valid)
+            ++players;
+    }
+    return players >= 1 && players <= saved_game_files_get_max_coop_players();
 }
 // @address 0x1aa0f0 ?main_save_map_and_exit_private@@YAXXZ
 void main_save_map_and_exit_private()
@@ -2629,7 +2669,7 @@ void main_save_map_and_exit_private()
         if (g_main_save_map_enabled != 0 && main_save_map_should_write_state()) {
             game_state_revert(0);
             game_state_lock_and_halt_render_thread(0);
-            ::saved_game_files_write_saved_game_state((game_state_header const *)&game_state_globals.headers[game_state_globals.index],
+            ::saved_game_files_write_saved_game_state((game_state_header const *)game_state_globals.game_state_buffer,
                 0xf998, (void const *)(game_state_globals.game_state_buffer), 0x7e0000);
             game_state_unlock_and_resume_render_thread(0);
         }
@@ -2777,6 +2817,14 @@ void main_loop_body()
         {
             bool time_advanced = game_time_update(world_seconds_elapsed, &game_seconds_elapsed, &game_ticks_elapsed);
             g_main_gamestate_timing_data->flags.set(2, !time_advanced);
+#if !defined(_XBOX) || defined(__clang__)
+            // tmp/probe (GAME-CHANGES M2): a frame is published (drawn) only when one of these flags is set, and a
+            // frame between two ticks sets none (flag 0 is "ticks ran"), so the frame rate never exceeds the tick rate.
+            // Above 30 frames a second every frame in which game time advanced is published (flag 4, unused by the
+            // game).
+            if (time_advanced && port_d3d_frames_between_ticks())
+                g_main_gamestate_timing_data->flags.set(4, true);
+#endif
             g_main_gamestate_timing_data->total += game_seconds_elapsed;
             g_main_gamestate_timing_data->last_sample += game_ticks_elapsed;
             g_main_gamestate_timing_data->flags.set(0,
@@ -2824,6 +2872,12 @@ void main_loop_body()
             g_main_gamestate_timing_data->flags.set(5, true);
             if (main_time_halted()) sound_idle(); else sound_render();
         }
+#if !defined(_XBOX) || defined(__clang__)
+        {
+            extern void port_sim_scenario_tick(long game_ticks_elapsed, float world_seconds_elapsed);
+            port_sim_scenario_tick(game_ticks_elapsed, world_seconds_elapsed);
+        }
+#endif
     }
     else
         g_main_gamestate_timing_data->flags.set(1, true);
@@ -2864,6 +2918,9 @@ static __forceinline __int64 main_loop_rasterizer_frame()
 {
     return rasterizer_globals.vblank_index.peek();
 }
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" unsigned long port_d3d_vertical_blank_rate(void);
+#endif
 // @address 0x1a9790 ?main_loop@@YAXXZ
 void main_loop()
 {
@@ -2872,11 +2929,16 @@ void main_loop()
     main_loop_enter();
     restricted_region_unlock_primary(4);
     restricted_region_unlock_primary(2);
+    rasterizer_main_wake_render_thread();
     __int64 last_frame = main_loop_rasterizer_frame();
     if (main_globals.loop_exit_requested == 0) {
     do {
         __int64 frame = main_loop_rasterizer_frame();
+#if !defined(_XBOX) || defined(__clang__)
+        if (!disable_main_loop_throttle && frame == last_frame && port_d3d_vertical_blank_rate() < 1000) {
+#else
         if (!disable_main_loop_throttle && frame == last_frame) {
+#endif
             void *event = main_loop_event_handle();
             if (event != 0) {
                 WaitForSingleObjectEx(event, 0xFFFFFFFF, 0);
@@ -2906,7 +2968,8 @@ void main_loop()
         }
     } while (main_globals.loop_exit_requested == 0);
     }
-    g_render_thread_enabled.set_if_equal(0, 1);
+    if (g_render_thread_enabled.set_if_equal(0, 1) == 1)
+        rasterizer_main_wake_render_thread();
     restricted_region_lock_primary(2);
     restricted_region_lock_primary(4);
     main_loop_exit();
@@ -2942,9 +3005,17 @@ void main_halt_and_display_errors()
     XShowDirtyDiscErrorUI(controller);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+#define PORT_LOG_RESOURCE_FAILURE(text) port_write_error(text)
+#else
+#define PORT_LOG_RESOURCE_FAILURE(text) ((void)0)
+#endif
+
 // @address 0x1ba700 ?report_page_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_page_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page failed to load\n");   // PC: say why the game stops
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();
@@ -2956,6 +3027,7 @@ void c_tag_resource_error_receiver::report_page_failure()
 // @address 0x1ba720 ?report_read_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_read_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page could not be read or decompressed\n");
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();
@@ -2967,6 +3039,7 @@ void c_tag_resource_error_receiver::report_read_failure()
 // @address 0x1ba740 ?report_hash_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_hash_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page's hash did not match\n");
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();
@@ -3122,6 +3195,7 @@ void main_loop_process_global_state_changes()
         chud_messaging_special_save(false);
         if (game_in_progress())
         {
+            game_state_set_checkpoint_autosave_armed(main_globals.shutdown_requested == 0);
             game_state_save();
             c_datamine event(0, "checkpoint save", 1, "main");
         }

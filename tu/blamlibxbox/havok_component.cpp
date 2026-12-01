@@ -38,6 +38,12 @@
 #include "math/real_math_functions.h"
 #include "math/real_math_globals.h"
 #include "physics/havok_component_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+// Xbox matching references the retail .rdata pool externally; PC builds define the constants directly.
+extern const float k_havok_pack_minimum = 0.0f;
+extern const float k_havok_pack_maximum = 1.0f;
+extern const float k_havok_phantom_byte_rounding_bias = 0.5f;
+#endif
 #include "physics/havok_group_types.h"
 #include "physics/physics_model_constraint_types.h"
 #include "physics/physics_model_definition_types.h"

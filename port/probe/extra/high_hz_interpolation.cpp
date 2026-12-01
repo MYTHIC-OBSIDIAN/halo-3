@@ -50,6 +50,7 @@
 // Effects, particles, contrails, beams, light volumes and lens flares need nothing: the render thread resolves them
 // from the blended object nodes as it advances and draws them.
 #include "cseries/cseries.h"
+#include "cseries/crt_xdk.h"
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "objects/object_datum.h"
@@ -58,7 +59,9 @@
 #include "objects/light_globals.h"
 #include "camera/director_globals_types.h"
 #include "camera/observer_globals_types.h"
-#include "../include/camera/camera_effect_interpolation.h"
+#include "cutscene/cinematic_globals_types.h"
+#include "cutscene/cinematic_new_globals_types.h"
+#include "camera/camera_effect_interpolation.h"
 #include "objects/objects.h"
 #include "interface/first_person_weapon_tls.h"
 #include "interface/chud/chud_user_data_types.h"
@@ -81,6 +84,56 @@ bool player_look_get_user_vehicle_pitch_range(long user_index, long *vehicle_ind
 // Diagnostics: HALO3_INTERPOLATION_TRACE=1 logs every interpolated frame (port_write_error, stderr).
 extern "C" char *getenv(const char *name);
 extern "C" void port_write_error(const char *text);
+// tu/blamlibxbox/model_skinning.cpp: evaluates deferred render_only (model->node_mask), facial, and eye-tracking bones
+// into object->node_matrices and sets object->flags bit 14.
+extern "C" const real_matrix4x3 *render_model_get_animated_node_matrices(
+    long object_index, long render_model_index, const unsigned char *region_mesh_indices, const real_matrix4x3 *object_node_matrices);
+
+#if defined(HALO3_64BIT) && defined(__ELF__)
+extern "C" bool h3_ipc_active;
+struct s_h3_ipc_interp_telemetry {
+    unsigned int seq;
+    unsigned int cinematic_blended_frames;
+    unsigned int cinematic_swoop_blended_frames;
+    unsigned int cinematic_cut_snaps;
+    unsigned int cinematic_distance_snaps;
+    float max_same_shot_step_dist;
+    float min_same_shot_cosine;
+    float last_blend_t;
+    float last_drawn_pos[3];
+    float last_published_pos[3];
+};
+static s_h3_ipc_interp_telemetry g_ipc_interp_telemetry = {0, 0, 0, 0, 0, 0.0f, 1.0f, 1.0f, {}, {}};
+
+extern "C" void h3_ipc_read_interp_telemetry(
+    unsigned int *blended, unsigned int *swoop_blended, unsigned int *cut_snaps,
+    unsigned int *distance_snaps, float *max_step_dist, float *min_cosine,
+    float *last_t, float drawn_pos[3], float published_pos[3])
+{
+    s_h3_ipc_interp_telemetry snap;
+    for (;;) {
+        unsigned int s0 = __atomic_load_n(&g_ipc_interp_telemetry.seq, __ATOMIC_ACQUIRE);
+        if (s0 & 1u)
+            continue;
+        snap = g_ipc_interp_telemetry;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        unsigned int s1 = __atomic_load_n(&g_ipc_interp_telemetry.seq, __ATOMIC_RELAXED);
+        if (s0 == s1)
+            break;
+    }
+    *blended = snap.cinematic_blended_frames;
+    *swoop_blended = snap.cinematic_swoop_blended_frames;
+    *cut_snaps = snap.cinematic_cut_snaps;
+    *distance_snaps = snap.cinematic_distance_snaps;
+    *max_step_dist = snap.max_same_shot_step_dist;
+    *min_cosine = snap.min_same_shot_cosine;
+    *last_t = snap.last_blend_t;
+    for (int i = 0; i < 3; ++i) {
+        drawn_pos[i] = snap.last_drawn_pos[i];
+        published_pos[i] = snap.last_published_pos[i];
+    }
+}
+#endif
 
 namespace {
 
@@ -93,6 +146,8 @@ const long k_fp_node_capacity = 64;            // fpw_weapon::node_matrices
 const float k_teleport_distance = 10.0f;       // world units an object moves in one tick (300 / s): a jump, not motion
 const float k_camera_cut_distance = 4.0f;      // world units the camera moves in one tick: a cut
 const float k_camera_cut_cosine = 0.8660254f;  // a tick-driven camera turning more than 30 degrees in one tick: a cut
+const float k_cinematic_cut_distance = 100.0f; // within the same cinematic shot, allow fast swoops without dropping to 30 Hz
+const float k_cinematic_cut_cosine = 0.0f;     // allow fast pans up to 90 deg/tick within the same cinematic shot
 const long k_look_driven_ticks = 15;           // a camera stays look-driven this long after its last in-tick turn
 const long k_pass_driven_ticks = 2;            // an object or camera anchor stays pass-driven this long after it last
                                                // moved between two frames of one tick
@@ -115,6 +170,7 @@ struct s_object_record {
     real_point3d position, bounding_center, bounding_sphere_center, dynamic_light_sphere_center;
     real_matrix4x3 root;                       // the placement of its attachment tree (object_root_transform)
     bool root_valid;
+    bool render_animated;                      // render_model_get_animated_node_matrices evaluated deferred/facial/eye bones
 };
 
 struct s_light_record {
@@ -134,6 +190,9 @@ struct s_fp_record {
 
 struct s_camera_record {
     bool valid;
+    bool cinematic_active;
+    long cinematic_scene;
+    long cinematic_shot;
     real_point3d anchor;                       // camera_anchor: the tick-driven part of the observer's focus
     real_point3d position;
     real_vector3d forward, up;
@@ -198,6 +257,7 @@ struct s_cached_object_blend {
     short cached_node_count;
     long first_cached_node;
     unsigned char pos_mask;                    // bits 0..3: position, bounding, bounding_sphere, dynamic_light_sphere
+    bool render_animated;
 };
 
 struct s_cached_root_check {
@@ -221,6 +281,10 @@ struct s_interpolation_globals {
     } pass_driven_objects[k_object_capacity];
     real_vector3d camera_offset[4];            // per user, this frame: drawn camera position minus the published one
     long trace;                                // HALO3_INTERPOLATION_TRACE=1: 1
+    long long qpc_freq;                        // QueryPerformanceFrequency for lockstep sub-tick fallback
+    long long tick_qpc;                        // QPC timestamp when the current tick was first observed
+    float last_raw_leftover;                   // peak raw leftover_ticks seen within the current tick
+    float last_t;                              // monotonic blend fraction t within the current tick
     // Per-tick cache built on the first blended frame of a tick and reused across all subframes of that tick.
     bool object_cache_valid;
     long object_cache_tick;
@@ -253,30 +317,48 @@ void quaternion_from_axes(const real_vector3d *f, const real_vector3d *l, const 
     const float m02 = u->i, m12 = u->j, m22 = u->k;
     const float trace = m00 + m11 + m22;
     if (trace > 0.0f) {
-        const float s = 2.0f * square_root(trace + 1.0f);
-        q->w = 0.25f * s;
-        q->x = (m21 - m12) / s;
-        q->y = (m02 - m20) / s;
-        q->z = (m10 - m01) / s;
+        const float r = trace + 1.0f;
+        const float s = r > 1e-12f ? 2.0f * square_root(r) : 0.0f;
+        if (s > 1e-6f) {
+            q->w = 0.25f * s;
+            q->x = (m21 - m12) / s;
+            q->y = (m02 - m20) / s;
+            q->z = (m10 - m01) / s;
+            return;
+        }
     } else if (m00 > m11 && m00 > m22) {
-        const float s = 2.0f * square_root(1.0f + m00 - m11 - m22);
-        q->w = (m21 - m12) / s;
-        q->x = 0.25f * s;
-        q->y = (m01 + m10) / s;
-        q->z = (m02 + m20) / s;
+        const float r = 1.0f + m00 - m11 - m22;
+        const float s = r > 1e-12f ? 2.0f * square_root(r) : 0.0f;
+        if (s > 1e-6f) {
+            q->w = (m21 - m12) / s;
+            q->x = 0.25f * s;
+            q->y = (m01 + m10) / s;
+            q->z = (m02 + m20) / s;
+            return;
+        }
     } else if (m11 > m22) {
-        const float s = 2.0f * square_root(1.0f + m11 - m00 - m22);
-        q->w = (m02 - m20) / s;
-        q->x = (m01 + m10) / s;
-        q->y = 0.25f * s;
-        q->z = (m12 + m21) / s;
+        const float r = 1.0f + m11 - m00 - m22;
+        const float s = r > 1e-12f ? 2.0f * square_root(r) : 0.0f;
+        if (s > 1e-6f) {
+            q->w = (m02 - m20) / s;
+            q->x = (m01 + m10) / s;
+            q->y = 0.25f * s;
+            q->z = (m12 + m21) / s;
+            return;
+        }
     } else {
-        const float s = 2.0f * square_root(1.0f + m22 - m00 - m11);
-        q->w = (m10 - m01) / s;
-        q->x = (m02 + m20) / s;
-        q->y = (m12 + m21) / s;
-        q->z = 0.25f * s;
+        const float r = 1.0f + m22 - m00 - m11;
+        const float s = r > 1e-12f ? 2.0f * square_root(r) : 0.0f;
+        if (s > 1e-6f) {
+            q->w = (m10 - m01) / s;
+            q->x = (m02 + m20) / s;
+            q->y = (m12 + m21) / s;
+            q->z = 0.25f * s;
+            return;
+        }
     }
+    q->w = 1.0f;
+    q->x = q->y = q->z = 0.0f;
 }
 
 void axes_from_quaternion(const s_quaternion *q, real_vector3d *f, real_vector3d *l, real_vector3d *u)
@@ -475,6 +557,8 @@ void record_objects(s_tick_record *record)
     record->node_count = 0;
     for (long i = 0; i < k_object_capacity; i++)
         record->objects[i].identifier = 0;
+    if (object_header_data == 0 || !object_header_data->valid || object_header_data->data == 0)
+        return;
     c_data_iterator<s_object_header> iterator;
     iterator.begin(object_header_data);
     while (iterator.next()) {
@@ -486,6 +570,8 @@ void record_objects(s_tick_record *record)
         const long node_count = object->node_matrices.size / (long)sizeof(real_matrix4x3);
         if (node_count < 0 || record->node_count + node_count > k_node_capacity)
             continue;
+        if (node_count > 0 && object->node_matrices.offset == 0)
+            continue;
         s_object_record *entry = &record->objects[absolute_index];
         entry->identifier = header->identifier;
         entry->node_count = (short)node_count;
@@ -495,9 +581,14 @@ void record_objects(s_tick_record *record)
         entry->bounding_sphere_center = object->bounding_sphere_center;
         entry->dynamic_light_sphere_center = object->dynamic_light_sphere_center;
         entry->root_valid = object_root_transform(object, &entry->root);
-        memcpy(&record->nodes[record->node_count], (const char *)object + object->node_matrices.offset,
-               node_count * sizeof(real_matrix4x3));
-        record->node_count += node_count;
+        entry->render_animated = false;
+        if (node_count > 0) {
+            const real_matrix4x3 *nodes = (const real_matrix4x3 *)((const char *)object + object->node_matrices.offset);
+            render_model_get_animated_node_matrices(iterator.get_index(), -1, 0, nodes);
+            entry->render_animated = (object->flags & (1ul << 14)) != 0;
+            memcpy(&record->nodes[record->node_count], nodes, node_count * sizeof(real_matrix4x3));
+            record->node_count += node_count;
+        }
     }
 }
 
@@ -680,7 +771,9 @@ bool build_object_blend_cache(const s_tick_record *previous, const s_tick_record
         if (!same_point3d(&entry->dynamic_light_sphere_center, &object->dynamic_light_sphere_center))
             pos_mask |= 8u;
 
-        if (obj_nodes > 0 || pos_mask != 0) {
+        const bool render_animated = current->objects[absolute_index].identifier == header->identifier &&
+                                     current->objects[absolute_index].render_animated;
+        if (obj_nodes > 0 || pos_mask != 0 || render_animated) {
             s_cached_object_blend *co = &g->cached_objects[cached_obj_count++];
             co->absolute_index = (short)absolute_index;
             co->identifier = header->identifier;
@@ -688,6 +781,7 @@ bool build_object_blend_cache(const s_tick_record *previous, const s_tick_record
             co->cached_node_count = (short)obj_nodes;
             co->first_cached_node = first_cached;
             co->pos_mask = pos_mask;
+            co->render_animated = render_animated;
         }
     }
 
@@ -729,7 +823,7 @@ bool cached_roots_unchanged()
     return true;
 }
 
-void blend_objects_cached(const s_tick_record *previous, float t, s_blend_counts *counts)
+void blend_objects_cached(const s_tick_record *previous, const s_tick_record *current, float t, s_blend_counts *counts)
 {
     const s_interpolation_globals *g = &g_interpolation;
     const s_data_array *array = object_header_data;
@@ -748,8 +842,14 @@ void blend_objects_cached(const s_tick_record *previous, float t, s_blend_counts
         const long node_count = object->node_matrices.size / (long)sizeof(real_matrix4x3);
         if (node_count != co->node_count)
             continue;
+        real_matrix4x3 *nodes = (co->render_animated || co->cached_node_count > 0)
+            ? (real_matrix4x3 *)((char *)object + object->node_matrices.offset) : 0;
+        if (co->render_animated && nodes != 0) {
+            const s_object_record *curr_entry = &current->objects[co->absolute_index];
+            if (curr_entry->identifier == co->identifier && curr_entry->node_count == co->node_count)
+                memcpy(nodes, &current->nodes[curr_entry->first_node], (size_t)co->node_count * sizeof(real_matrix4x3));
+        }
         if (co->cached_node_count > 0) {
-            real_matrix4x3 *nodes = (real_matrix4x3 *)((char *)object + object->node_matrices.offset);
             bool any_moved = false;
             const s_cached_node_blend *cn = &g->cached_nodes[co->first_cached_node];
             for (long k = 0; k < co->cached_node_count; k++, cn++) {
@@ -774,6 +874,8 @@ void blend_objects_cached(const s_tick_record *previous, float t, s_blend_counts
             }
             moved_objs += any_moved;
         }
+        if (co->render_animated)
+            object->flags |= (1ul << 14);
         if (co->pos_mask != 0) {
             const s_object_record *entry = &previous->objects[co->absolute_index];
             if (co->pos_mask & 1u)
@@ -797,13 +899,13 @@ void blend_objects(const s_tick_record *previous, const s_tick_record *current, 
     if (t < 1.0f) {
         if (!same_tick) {
             if (build_object_blend_cache(previous, current, time)) {
-                blend_objects_cached(previous, t, counts);
+                blend_objects_cached(previous, current, t, counts);
                 return;
             }
         } else if (g_interpolation.object_cache_valid && g_interpolation.object_cache_tick == time &&
                    g_interpolation.object_cache_prev_tick == previous->time) {
             if (cached_roots_unchanged()) {
-                blend_objects_cached(previous, t, counts);
+                blend_objects_cached(previous, current, t, counts);
                 return;
             }
             g_interpolation.object_cache_valid = false;
@@ -814,6 +916,8 @@ void blend_objects(const s_tick_record *previous, const s_tick_record *current, 
     // object_root_transform walks parent_object_index to the root and reads root->position; mutating parent->position
     // in place during this loop caused any child visited after its moving parent (e.g. a Warthog turret) to see the
     // parent's blended position, trip !same_bits(&now->root, &root), and falsely enter pass-driven blending.
+    if (object_header_data == 0 || !object_header_data->valid || object_header_data->data == 0)
+        return;
     c_data_iterator<s_object_header> iterator;
     iterator.begin(object_header_data);
     while (iterator.next()) {
@@ -860,8 +964,13 @@ void blend_objects(const s_tick_record *previous, const s_tick_record *current, 
             counts->pass_driven++;
             continue; // its position and bounding spheres: as placed now
         }
+        const bool render_animated = now->identifier == header->identifier && now->node_count == node_count && now->render_animated;
+        if (render_animated)
+            memcpy(nodes, &current->nodes[now->first_node], (size_t)node_count * sizeof(real_matrix4x3));
         for (long node = 0; node < node_count; node++)
             moved |= matrix_blend(&previous->nodes[entry->first_node + node], &nodes[node], t);
+        if (render_animated)
+            object->flags |= (1ul << 14);
         counts->moving_objects += moved;
     }
     if (t >= 1.0f)
@@ -1060,7 +1169,12 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
         if (same_tick && seen->valid && anchor_moved(&seen->anchor, &anchor))
             g_interpolation.anchor_pass_driven_until[user] = time + k_pass_driven_ticks;
         if (!same_tick || !seen->valid) {
+            const bool cin_active = (cinematic_globals != 0 && cinematic_globals->in_progress) &&
+                                    (cinematic_new_globals != 0 && cinematic_new_globals->current_scene != -1);
             seen->valid = true;
+            seen->cinematic_active = cin_active;
+            seen->cinematic_scene = cin_active ? cinematic_new_globals->current_scene : -1;
+            seen->cinematic_shot = cin_active ? cinematic_new_globals->current_shot : -1;
             seen->anchor = anchor;
             seen->position = result->position;
             seen->forward = result->forward;
@@ -1141,15 +1255,57 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
             continue;
         }
         // Tick-driven (scripted / cinematic) camera: blend position, orientation, and FOV.
-        if (distance_squared(&entry->position, &seen->position) > k_camera_cut_distance * k_camera_cut_distance)
-            continue;
+        // Within an active cinematic shot, use the engine's own scene/shot index to distinguish real shot cuts
+        // from fast swooping cameras (which routinely exceed 4 wu/tick).
+        const bool same_cinematic_shot = entry->cinematic_active && seen->cinematic_active &&
+                                         entry->cinematic_scene == seen->cinematic_scene &&
+                                         entry->cinematic_shot == seen->cinematic_shot;
+#if defined(HALO3_64BIT) && defined(__ELF__)
+        const bool record_ipc = h3_ipc_active && user == 0 && (entry->cinematic_active || seen->cinematic_active);
+        auto write_ipc = [&](bool cut_snap, bool dist_snap, bool blended, bool swoop, float step_dist, float step_cos) {
+            const unsigned int seq = __atomic_load_n(&g_ipc_interp_telemetry.seq, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_ipc_interp_telemetry.seq, seq + 1u, __ATOMIC_RELEASE);
+            if (cut_snap) g_ipc_interp_telemetry.cinematic_cut_snaps++;
+            if (dist_snap) g_ipc_interp_telemetry.cinematic_distance_snaps++;
+            if (blended) g_ipc_interp_telemetry.cinematic_blended_frames++;
+            if (swoop) g_ipc_interp_telemetry.cinematic_swoop_blended_frames++;
+            if (same_cinematic_shot && step_dist > g_ipc_interp_telemetry.max_same_shot_step_dist)
+                g_ipc_interp_telemetry.max_same_shot_step_dist = step_dist;
+            if (same_cinematic_shot && step_cos < g_ipc_interp_telemetry.min_same_shot_cosine)
+                g_ipc_interp_telemetry.min_same_shot_cosine = step_cos;
+            g_ipc_interp_telemetry.last_blend_t = t;
+            g_ipc_interp_telemetry.last_drawn_pos[0] = result->position.x;
+            g_ipc_interp_telemetry.last_drawn_pos[1] = result->position.y;
+            g_ipc_interp_telemetry.last_drawn_pos[2] = result->position.z;
+            g_ipc_interp_telemetry.last_published_pos[0] = seen->position.x;
+            g_ipc_interp_telemetry.last_published_pos[1] = seen->position.y;
+            g_ipc_interp_telemetry.last_published_pos[2] = seen->position.z;
+            __atomic_store_n(&g_ipc_interp_telemetry.seq, seq + 2u, __ATOMIC_RELEASE);
+        };
+#endif
+        if ((entry->cinematic_active || seen->cinematic_active) && !same_cinematic_shot) {
+#if defined(HALO3_64BIT) && defined(__ELF__)
+            if (record_ipc)
+                write_ipc(true, false, false, false, 0.0f, 1.0f);
+#endif
+            continue; // cinematic started, ended, or cut to a different shot
+        }
+        const float cut_distance = same_cinematic_shot ? k_cinematic_cut_distance : k_camera_cut_distance;
+        const float cut_cosine = same_cinematic_shot ? k_cinematic_cut_cosine : k_camera_cut_cosine;
+        const float dist2 = distance_squared(&entry->position, &seen->position);
+        const float step_dist = dist2 > 0.0f ? square_root(dist2) : 0.0f;
         const bool turned = memcmp(&entry->forward, &seen->forward, sizeof(seen->forward)) != 0 ||
                             memcmp(&entry->up, &seen->up, sizeof(seen->up)) != 0 ||
                             entry->horizontal_field_of_view != seen->horizontal_field_of_view;
         const float cosine = entry->forward.i * seen->forward.i + entry->forward.j * seen->forward.j +
                              entry->forward.k * seen->forward.k;
-        if (turned && !(cosine >= k_camera_cut_cosine))
-            continue; // a tick-driven camera turned more than 30 degrees in one tick: a cut
+        if (dist2 > cut_distance * cut_distance || (turned && !(cosine >= cut_cosine))) {
+#if defined(HALO3_64BIT) && defined(__ELF__)
+            if (record_ipc)
+                write_ipc(false, true, false, false, step_dist, turned ? cosine : 1.0f);
+#endif
+            continue; // a tick-driven camera moved or turned past the cut threshold in one tick: a cut
+        }
         if (turned) {
             real_vector3d forward, up;
             if (unit_vector_blend(&entry->forward, &seen->forward, t, &forward) &&
@@ -1168,15 +1324,23 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
                 }
             }
         }
-        if (memcmp(&entry->position, &seen->position, sizeof(seen->position)) == 0)
-            continue;
-        real_point3d position;
-        point_lerp(&entry->position, &seen->position, t, &position);
-        result->position = position;
-        s_location location;
-        scenario_location_from_point(&location, &position);
-        if (location.cluster_reference.bsp_index != -1)
-            result->location = location;
+        const bool pos_moved = memcmp(&entry->position, &seen->position, sizeof(seen->position)) != 0;
+        if (pos_moved) {
+            real_point3d position;
+            point_lerp(&entry->position, &seen->position, t, &position);
+            result->position = position;
+            s_location location;
+            scenario_location_from_point(&location, &position);
+            if (location.cluster_reference.bsp_index != -1)
+                result->location = location;
+        }
+#if defined(HALO3_64BIT) && defined(__ELF__)
+        if (record_ipc && (pos_moved || turned)) {
+            const bool swoop = dist2 > k_camera_cut_distance * k_camera_cut_distance ||
+                               (turned && !(cosine >= k_camera_cut_cosine));
+            write_ipc(false, false, true, swoop, step_dist, turned ? cosine : 1.0f);
+        }
+#endif
     }
 }
 
@@ -1461,6 +1625,9 @@ void render_interpolation_apply()
         globals->started = true;
         const char *trace = getenv("HALO3_INTERPOLATION_TRACE");
         globals->trace = trace != 0 && trace[0] == '1' ? 1 : 0;
+        long long freq = 0;
+        if (QueryPerformanceFrequency(reinterpret_cast<_LARGE_INTEGER *>(&freq)) && freq > 0)
+            globals->qpc_freq = freq;
     }
     // off (HALO3_FPS=30, HALO3_INTERPOLATE=0): the frame is drawn as published; the trace still records it
     const bool enabled = port_d3d_frame_interpolation() != 0;
@@ -1470,8 +1637,12 @@ void render_interpolation_apply()
     if (time_globals == 0 || !time_globals->initialized || object_header_data == 0) {
         globals->ticks[0].time = globals->ticks[1].time = -1;
         globals->object_cache_valid = false;
+        globals->last_t = 0.0f;
+        globals->last_raw_leftover = 0.0f;
         return;
     }
+    long long qpc_now = 0;
+    QueryPerformanceCounter(reinterpret_cast<_LARGE_INTEGER *>(&qpc_now));
     const long time = time_globals->time;
     s_tick_record *last = &globals->ticks[globals->last];
     const bool same_tick = last->time == time;
@@ -1483,6 +1654,9 @@ void render_interpolation_apply()
         if (last->time < 0 || time < last->time || time - last->time > 4)
             last->time = -1;
         last = &globals->ticks[globals->last];
+        globals->tick_qpc = qpc_now;
+        globals->last_raw_leftover = time_globals->leftover_ticks;
+        globals->last_t = 0.0f;
     }
     const s_tick_record *previous = &globals->ticks[globals->last ^ 1];
 
@@ -1491,8 +1665,31 @@ void render_interpolation_apply()
     const unsigned long flags = g_main_render_timing_data != 0 ? (unsigned long)g_main_render_timing_data->count : 0;
     const bool advancing = (flags & ((1u << 1) | (1u << 2) | (1u << 3) | (1u << 5))) == 0;
     float t = 1.0f;
-    if (enabled && advancing && previous->time >= 0 && previous->time < time)
-        t = tick_blend_fraction(previous->time, time, time_globals->leftover_ticks);
+    if (enabled && advancing && previous->time >= 0 && previous->time < time) {
+        // In online co-op (synchronous lockstep, match_remote_time == true in game_time_update), sub-30 Hz frames
+        // often hit `clamped = true` and wipe game_time_globals->leftover_ticks back to 0.0f, which makes tick-driven
+        // cinematic cameras snap backwards on every clamped frame. Fall back to wall-clock sub-tick progress whenever
+        // leftover_ticks is zeroed or regresses on the same tick, and keep t monotonic within a tick.
+        const float raw_leftover = time_globals->leftover_ticks;
+        float effective_leftover = raw_leftover;
+        if (same_tick) {
+            if (raw_leftover <= 0.0f || raw_leftover + 1e-4f < globals->last_raw_leftover) {
+                float wall_leftover = 0.0f;
+                if (globals->qpc_freq > 0 && time_globals->ticks_per_second > 0 && time_globals->rate_scale > 0.0f) {
+                    const double dt = (double)(qpc_now - globals->tick_qpc) / (double)globals->qpc_freq;
+                    if (dt > 0.0)
+                        wall_leftover = (float)(dt * (double)time_globals->ticks_per_second * (double)time_globals->rate_scale);
+                }
+                effective_leftover = PIN(wall_leftover, 0.0f, 1.0f);
+            }
+            if (raw_leftover > globals->last_raw_leftover)
+                globals->last_raw_leftover = raw_leftover;
+        }
+        t = tick_blend_fraction(previous->time, time, effective_leftover);
+        if (same_tick && t < globals->last_t)
+            t = globals->last_t;
+        globals->last_t = t;
+    }
 
     // record this tick's poses once per tick (before blending them; the cameras read the objects' records), then
     // blend the mirror

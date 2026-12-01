@@ -636,8 +636,14 @@ void c_gui_screen_widget::transition_out_with_transition_type(long transition_ou
     window_manager_close_screen_animated(window_manager_get(), this, transition_type);
 }
 
+// PC: on the main menu (screen and list main_menu, 0x10080), leave_game (0x106) reads QUIT: it closes the game
+// (port/probe/tu/interfacelibxbox/gui_screen_main_menu.cpp).
 bool c_gui_screen_widget::get_string_by_string_id(long string_id, c_static_wchar_string<1024> *string)
 {
+    if (string_id == 0x106 && m_name == 0x10080) {
+        string->print(L"QUIT");
+        return true;
+    }
     bool result = false;
     if (string_id != 0 && string_id != -1 && m_core_definition.string_list_index != -1)
     {

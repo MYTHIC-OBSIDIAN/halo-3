@@ -17,6 +17,7 @@
 
 #include "../kernel/xapi_io.h"
 #include "../runtime/port_runtime.h"
+#include "../xam/guide.h"
 #include "../xam/xam_ui.h"
 #include "keyboard_ui_host.h"
 
@@ -216,7 +217,7 @@ extern "C" DWORD XShowKeyboardUI(DWORD dwUserIndex, DWORD dwFlags, LPCWSTR wseDe
 {
     if (wszResultText == 0 || cchResultText == 0 || (dwUserIndex >= XUSER_MAX_COUNT && dwUserIndex != XUSER_INDEX_ANY))
         return ERROR_INVALID_PARAMETER;
-    if (!port_xam_ui_open())
+    if (guide_showing() || port_xam_ui_showing())
         return ERROR_ACCESS_DENIED;
     XOVERLAPPED wait; // no XOVERLAPPED: the call completes this one and waits for it
     PXOVERLAPPED overlapped = pOverlapped;
@@ -244,16 +245,27 @@ extern "C" DWORD XShowKeyboardUI(DWORD dwUserIndex, DWORD dwFlags, LPCWSTR wseDe
 
     static char scripted[4 * KEYBOARD_UI_HOST_TEXT_MAX + 1];
     if (keyboard_ui_host_scripted_text(scripted, sizeof(scripted))) {
+        if (!port_xam_ui_open())
+            return ERROR_ACCESS_DENIED;
         utf8_to_utf16(scripted, host->text, host->max_length);
         log_request("shown (HALO3_KBD_TEXT)", 0);
         finish(true);
     } else {
-        // logged first: once the dialog's thread runs, the request is its until it closes
-        log_request("shown", host->default_text);
-        if (!keyboard_ui_host_show(host)) {
-            // nobody can see a dialog: the player takes the default text, or backs out when there is none
-            copy_text(host->text, host->default_text, host->max_length);
-            finish(host->text[0] != 0);
+        const int guide_rc = port_guide_show_keyboard(host, (unsigned int)dwUserIndex);
+        if (guide_rc == 0) {
+            log_request("shown (Guide)", host->default_text);
+        } else if (guide_rc == (int)ERROR_ACCESS_DENIED) {
+            return ERROR_ACCESS_DENIED;
+        } else {
+            if (!port_xam_ui_open())
+                return ERROR_ACCESS_DENIED;
+            // logged first: once the dialog's thread runs, the request is its until it closes
+            log_request("shown", host->default_text);
+            if (!keyboard_ui_host_show(host)) {
+                // nobody can see a dialog: the player takes the default text, or backs out when there is none
+                copy_text(host->text, host->default_text, host->max_length);
+                finish(host->text[0] != 0);
+            }
         }
     }
 

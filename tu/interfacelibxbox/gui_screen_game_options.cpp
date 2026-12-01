@@ -669,7 +669,18 @@ void c_gui_screen_game_options::begin_save_as_current_edited_variant(e_controlle
     short user_index = g_controller_globals.controllers[controller_index].user_index;
     descriptor.handle = -1;
     descriptor.index = user_index;
+#ifdef HALO3_64BIT
+    // The descriptor mirrors s_saved_game_files_context's 32-bit layout (index, first, second, third, difficulty);
+    // with 8-byte string pointers its name would land on third_string's upper half and its zeroes and -1 on
+    // second_string, which the <game_variant_name> parser then copies from (0xffffffff00000000).
+    s_saved_game_files_context descriptor_context = {};
+    descriptor_context.user_index = descriptor.index;
+    descriptor_context.second_string = m_original_variant.name;
+    descriptor_context.campaign_difficulty = descriptor.handle;
+    saved_game_files_set_text_parse_context(&descriptor_context);
+#else
     saved_game_files_set_text_parse_context((const s_saved_game_files_context *)&descriptor);
+#endif
     bool found = user_interface_get_formatted_string(user_index, 0x73617665, 0x70002, name, 16);
     if (found)
         saved_game_files_find_unique_name(controller_index, game_engine_index_to_saved_game_file_type((e_game_engine_type)engine_type),
@@ -750,7 +761,16 @@ void c_gui_screen_game_options::setup_game_variant_for_write(
     key.f_10 = -1;
     key.f_0 = user_index;
 
+#ifdef HALO3_64BIT
+    // key mirrors s_saved_game_files_context's 32-bit layout: build the real one (8-byte string pointers)
+    s_saved_game_files_context key_context = {};
+    key_context.user_index = key.f_0;
+    key_context.second_string = key.f_8;
+    key_context.campaign_difficulty = key.f_10;
+    saved_game_files_set_text_parse_context(&key_context);
+#else
     saved_game_files_set_text_parse_context((const s_saved_game_files_context *)&key);
+#endif
     wchar_t *description = m_variant_description;
     bool description_found = user_interface_get_formatted_string(user_index, 1935767141, 458755, description, 128);
     saved_game_files_reset_text_parse_context();

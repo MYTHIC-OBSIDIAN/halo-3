@@ -1082,7 +1082,7 @@ bool c_geometry_sampler::geometry_test_collision_result(long structure_bsp_index
             ultimate_parent_walker = ((object_datum *)object_get(ultimate_parent_walker))->parent_object_index;
         }
         long cached_render_state_index = object_get_cached_render_state(ultimate_parent_index);
-        if (cached_render_state_index && geometry_sampling_cached_render_state_get(cached_render_state_index)->valid)
+        if (cached_render_state_index != -1 && geometry_sampling_cached_render_state_get(cached_render_state_index)->valid)
             has_cached_lighting = true;
         if (has_cached_lighting || object_has_lighting_samples(object_index))
         {
@@ -1419,7 +1419,7 @@ extern "C" e_geometry_sample_result geometry_sampling_sample_point_lighting(cons
                 }
                 long cached_render_state_index = object_get_cached_render_state(parent_index);
                 sample.position = geometry.collision_point;
-                if (cached_render_state_index)
+                if (cached_render_state_index != -1)
                 {
                     const s_visibility_cached_object_render_state *render_state = geometry_sampling_cached_render_state_get(cached_render_state_index);
                     const s_global_material_definition *material = geometry_sampling_global_get_material(geometry.global_material);

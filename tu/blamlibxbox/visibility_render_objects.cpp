@@ -12,6 +12,7 @@
 #include "units/units.h"
 #include "cseries/cseries.h"
 #include "models/model_skinning.h"
+#include "render/render.h"
 #include "render/render_objects_static_lighting.h"
 #include "visibility/visibility_render_objects.h"
 #include "render/render_visibility_collection.h"
@@ -162,6 +163,10 @@ extern "C" void visibility_render_objects_add_first_person(long p0, long p1, boo
 #endif
                         item->shader_extern_info = render_state;
                         if (render_state != 0) {
+#ifdef HALO3_64BIT
+                            datum_get<s_visibility_cached_object_render_state>(g_cached_object_render_states, cached_state)->frame_index =
+                                c_render_globals::get_frame_index();
+#endif
                             render_lighting *lighting = object_update_cached_render_lighting(p1, 10000.0f);
                             item->shader_extern_info->lighting = *lighting;
                         }

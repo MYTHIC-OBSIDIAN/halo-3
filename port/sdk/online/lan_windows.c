@@ -256,10 +256,16 @@ int lan_host_interfaces(lan_host_interface *interfaces, int capacity)
 
 unsigned long long lan_host_microseconds(void)
 {
-    static long long frequency;
-    if (frequency == 0)
-        host_QueryPerformanceFrequency(&frequency);
-    long long count;
+    static long long g_frequency;
+    long long frequency = __atomic_load_n(&g_frequency, __ATOMIC_ACQUIRE);
+    if (frequency <= 0) {
+        long long f = 0;
+        if (!host_QueryPerformanceFrequency(&f) || f <= 0)
+            return 0;
+        __atomic_store_n(&g_frequency, f, __ATOMIC_RELEASE);
+        frequency = f;
+    }
+    long long count = 0;
     host_QueryPerformanceCounter(&count);
     return (unsigned long long)(count / frequency) * 1000000ull
         + (unsigned long long)(count % frequency) * 1000000ull / (unsigned long long)frequency;

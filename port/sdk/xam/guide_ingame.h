@@ -73,6 +73,9 @@ typedef char guide_ingame_layout_check[
 PORT_MS_ABI int guide_ingame_frame(guide_view *view, int drawable);
 // After drawing: where the view's parts are, for the mouse. The regions stay until the next call.
 PORT_MS_ABI void guide_ingame_set_layout(const guide_ingame_layout *layout);
+// The OSK grid for pane `pane` of the current in-game view (at most 64 chars NUL-terminated), its selected key index,
+// and column count. Returns 1 when that pane has an OSK grid, 0 otherwise.
+PORT_MS_ABI int guide_ingame_osk(int pane, char *grid_out, int *selected_out, int *columns_out);
 
 // ---- the guide's side (guide.c) ----
 
@@ -156,7 +159,7 @@ PORT_MS_ABI int port_spa_image_get(unsigned int image_id, const void **out_data,
 // The renderer, once per frame at `now` (GetTickCount): the toast to draw, with how long it has shown. `drawable` as
 // for guide_ingame_frame: a toast begins, and its clock runs, only in drawable frames. Returns 1 with it in *toast, 0
 // when none shows (between two, none queued, or a frame that is not drawable).
-PORT_MS_ABI int guide_ingame_toast_frame(unsigned long now, int drawable, guide_toast *toast);
+PORT_MS_ABI int guide_ingame_toast_frame(unsigned int now, int drawable, guide_toast *toast);
 // Whether a Game Invite toast shows now: the Guide button then opens the invite (guide.c).
 int guide_toast_invite_showing(void);
 // Total number of toasts posted this run; if last_out is non-null and count > 0, copies the most recently posted toast.

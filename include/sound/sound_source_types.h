@@ -33,6 +33,7 @@ struct s_sound_source
     {
         unsigned char spatialization;
         // The spatialization modes are signed four-bit values.
+        // current_spatialization is the high nibble (spatialization & 0xf0); MSB-first on the console, LSB-first on x86.
         struct
         {
             // current_spatialization is the high nibble: MSB-first on the console, LSB-first on the PC.

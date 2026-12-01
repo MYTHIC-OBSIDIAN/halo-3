@@ -1,6 +1,11 @@
-// online_session_search_xenon.obj: from the records 0x3d2728 0x3d2738 0x3d27e0 0x3d27f0 0x3d2828 0x3d28f0 0x3d2988 0x3d29f8 0x3d2a68 0x3d2bb8
-// @compiler xdk6130
-// @flags /TP /O2 /Oc
+// PC 64-bit override for tu/networkinglibxbox/online_session_search_xenon.cpp:
+// 1. Callers (logic_matchmaking_seeker.cpp, logic_recruiting_seeker.cpp, online_guide_xenon.cpp)
+//    pass `(const char *)search_task + 8` assuming a 32-bit 8-byte c_overlapped_task base.
+//    On 64-bit, c_overlapped_task has an 8-byte vptr + 4 bytes of flags/state, so `+ 8` reads
+//    m_task_state == 4 (0x00040000 = 262144) as dwSearchResults, failing `out->count <= 50` on
+//    every search and freezing Matchmaking on "Looking for ideal match" forever.
+// 2. Copy c_session_search_overlapped_task::initialize field-by-field so pack(4) vs default
+//    alignment of XUSER_PROPERTY cannot misalign m_properties on 64-bit.
 #include <string.h>
 #include <stddef.h>
 #include "cseries/cseries.h"
@@ -9,13 +14,9 @@
 #include "networking/online/online_session_search_xenon.h"
 #include "networking/online/online_session_search_types.h"
 #include "networking/online/overlapped_allocation_marker_types.h"
-
 #include "networking/online/online_search_parameters.h"
-
-
 #include "networking/online/online_session_results.h"
 #include "networking/online/online_session_results_types.h"
-
 #include "cseries/async_xoverlapped_allocation.h"
 #include "networking/online/online_session_search_tasks.h"
 
@@ -30,16 +31,19 @@ struct s_online_search_query_internal
 };
 s_online_session_search_globals online_session_search_globals;
 
-// @address 0x73a2ec k_online_session_search_query_id_map
 unsigned long k_online_session_search_query_id_map[] =
 {
     0x00000000,
     0x00000001,
+#if defined(_XBOX) && !defined(__clang__)
+    // Trailing retail .data words up to k_online_leaderboard_id_map (adjacent _join_local_state_* string pointers,
+    // never indexed by session search, which only uses query_type 0 and 1).
     0x82046f74,
     0x82046f50,
     0x82046f30,
     0x82046f0c,
     0x82046ee4,
+#endif
 };
 
 const char *c_session_search_overlapped_task::get_context_string() const
@@ -75,7 +79,12 @@ void online_session_search_initialize()
 
 __forceinline void c_session_search_overlapped_task::initialize(const s_online_search_query_internal *parameters)
 {
-    memcpy(&m_procedure, parameters, sizeof(*parameters));
+    m_procedure = parameters->query_id;
+    m_user_index = (unsigned long)parameters->unknown;
+    m_context_count = (unsigned long)parameters->context_count;
+    memcpy(m_contexts, parameters->contexts, sizeof(m_contexts));
+    m_property_count = (unsigned long)parameters->property_count;
+    memcpy(m_properties, parameters->properties, sizeof(m_properties));
     m_results_size = 0;
 }
 bool online_session_search_initiate(const s_online_session_search_parameters *parameters)
@@ -124,16 +133,13 @@ e_online_session_search_status online_session_search_by_id_get_status()
     return result;
 }
 
-
 static __forceinline unsigned long online_session_search_xenon_get_query_id(long id) { return k_online_session_search_query_id_map[id]; }
 static __forceinline unsigned long online_session_search_xenon_get_context_id(long id) { return k_online_context_id_map[id]; }
 static __forceinline unsigned long online_session_search_xenon_get_context_value(long id) { return k_online_context_value_map[id]; }
 static __forceinline unsigned long online_session_search_xenon_get_property_id(long id) { return k_online_property_id_map[id]; }
 
-// @address 0x3d2a68 online_session_search_build_internal_search_parameters
 extern "C" bool online_session_search_build_internal_search_parameters(
-    // match: 0x3d2a68: pointer __restrict qualifier prevents alias reload
-    const s_online_session_search_parameters * parameters, s_online_search_query_internal *__restrict internal_parameters)
+    const s_online_session_search_parameters *parameters, s_online_search_query_internal *__restrict internal_parameters)
 {
     bool success = true;
     internal_parameters->query_id = online_session_search_xenon_get_query_id(parameters->query_type);
@@ -201,38 +207,55 @@ static __forceinline wchar_t *online_session_search_xenon_ustrncpy(wchar_t *dest
     }
     return dest;
 }
-// @address 0x3d2bb8 online_session_build_search_result_from_results_buffer
-extern "C" bool online_session_build_search_result_from_results_buffer(const void *buffer,s_online_search_results *out) {
- bool success=false;
- const XSESSION_SEARCHRESULT_HEADER *input=(const XSESSION_SEARCHRESULT_HEADER *)buffer;
- out->count=input->dwSearchResults;
- if(out->count<=50) {
-  for(long index=0;index<input->dwSearchResults;++index) {
-   const XSESSION_SEARCHRESULT *entry=&input->pResults[index];
-   s_online_search_result *output=&out->entries[index];
-   memcpy(&output->info,&entry->info,sizeof(XSESSION_INFO));
-   output->public_open=entry->dwOpenPublicSlots;
-   output->private_open=entry->dwOpenPrivateSlots;
-   output->public_filled=entry->dwFilledPublicSlots;
-   output->private_filled=entry->dwFilledPrivateSlots;
-   output->context_count=MIN(MAX(entry->cContexts,0u),2u);
-   for(long context_index=0;context_index<output->context_count;++context_index) {
-    const XUSER_CONTEXT *src=&entry->pContexts[context_index];
-    XUSER_CONTEXT *dst=&output->contexts[context_index];
-    dst->dwContextId=online_session_search_xenon_get_context_by_id(src->dwContextId);
-    dst->dwValue=online_session_search_xenon_get_context_value_by_value(src->dwValue);
-   }
-   output->property_count=MIN(MAX(entry->cProperties,0u),3u);
-   for(long property_index=0;property_index<output->property_count;++property_index) {
-    const XUSER_PROPERTY *src=&entry->pProperties[property_index];
-    XUSER_PROPERTY *dst=&output->properties[property_index];
-    long property_id=online_session_search_xenon_get_property_by_id(src->dwPropertyId);
-    dst->dwPropertyId=property_id;
-    dst->value=src->value;
-    if(property_id==2) { online_session_search_xenon_ustrncpy(output->name,dst->value.string.pwszData,32); dst->value.string.pwszData=output->name; }
-   }
-  }
-  success=true;
- }
- return success;
+
+extern "C" bool online_session_build_search_result_from_results_buffer(const void *buffer, s_online_search_results *out)
+{
+#ifdef HALO3_64BIT
+    if (online_session_search_globals.search_task &&
+        buffer == (const char *)online_session_search_globals.search_task + 8)
+        buffer = online_session_search_globals.search_task->get_results_buffer();
+    else if (online_session_search_globals.search_by_id_task &&
+        buffer == (const char *)online_session_search_globals.search_by_id_task + 8)
+        buffer = online_session_search_globals.search_by_id_task->get_results_buffer();
+#endif
+    bool success = false;
+    const XSESSION_SEARCHRESULT_HEADER *input = (const XSESSION_SEARCHRESULT_HEADER *)buffer;
+    out->count = input->dwSearchResults;
+    if (out->count <= 50)
+    {
+        for (long index = 0; index < input->dwSearchResults; ++index)
+        {
+            const XSESSION_SEARCHRESULT *entry = &input->pResults[index];
+            s_online_search_result *output = &out->entries[index];
+            memcpy(&output->info, &entry->info, sizeof(XSESSION_INFO));
+            output->public_open = entry->dwOpenPublicSlots;
+            output->private_open = entry->dwOpenPrivateSlots;
+            output->public_filled = entry->dwFilledPublicSlots;
+            output->private_filled = entry->dwFilledPrivateSlots;
+            output->context_count = MIN(MAX(entry->cContexts, 0u), 2u);
+            for (long context_index = 0; context_index < output->context_count; ++context_index)
+            {
+                const XUSER_CONTEXT *src = &entry->pContexts[context_index];
+                XUSER_CONTEXT *dst = &output->contexts[context_index];
+                dst->dwContextId = online_session_search_xenon_get_context_by_id(src->dwContextId);
+                dst->dwValue = online_session_search_xenon_get_context_value_by_value(src->dwValue);
+            }
+            output->property_count = MIN(MAX(entry->cProperties, 0u), 3u);
+            for (long property_index = 0; property_index < output->property_count; ++property_index)
+            {
+                const XUSER_PROPERTY *src = &entry->pProperties[property_index];
+                XUSER_PROPERTY *dst = &output->properties[property_index];
+                long property_id = online_session_search_xenon_get_property_by_id(src->dwPropertyId);
+                dst->dwPropertyId = property_id;
+                dst->value = src->value;
+                if (property_id == 2)
+                {
+                    online_session_search_xenon_ustrncpy(output->name, dst->value.string.pwszData, 32);
+                    dst->value.string.pwszData = output->name;
+                }
+            }
+        }
+        success = true;
+    }
+    return success;
 }

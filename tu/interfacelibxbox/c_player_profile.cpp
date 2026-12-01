@@ -1,4 +1,7 @@
 #include "interface/user_interface_controller_globals.h"
+// PC: the Recon armour (the community unlockable) is unlocked by all four Vidmaster
+// achievements (Annual, Brainpan, Lightswitch, 7 on 7), the Bungie chest by every achievement, and the Elite Flight
+// shoulders by Killing Frenzy.
 // interfacelibxbox/c_player_profile.obj: from the records 0x8a590 0x8a6f0 0x47c7a8 0x47c8a0 0x47c928 0x47c9b0 0x47ca38 0x47caa0 0x47cb08 0x47cb70 0x47cbd8 0x47cc40 0x47cca8 0x47cd10 0x47cd78 0x47cde0 0x47ce60 0x47ced0 0x47cf80 0x47d080 0x47d0e8 0x47d1a0 0x47d208 0x47d270 0x47d2f8 0x47d360 0x47d3c0 0x47d4e0 0x47d548 0x47d5b0 0x47d618 0x47d698 0x47d7a0 0x47d8a0 0x47d988 0x47da50 0x47db28 0x47dc18 0x47dd08 0x47dd70 0x47ddd8 0x47de40 0x47dea8 0x47df40 0x47dfe8 0x47e070 0x47e4f8 0x47e5a8 0x47e968
 // @compiler xdk6130
 // @flags /TP /O2 /Oc
@@ -669,6 +672,8 @@ static __forceinline bool c_player_profile_gamer_has_achievement_by_name(e_contr
 
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" long port_achievements_earned_gamerscore(long user_index);
+extern "C" long port_achievements_has_vidmaster(long user_index); // port/sdk/online/xlive_offline.cpp
+extern "C" long port_achievements_has_all(long user_index);       // port/sdk/online/xlive_offline.cpp
 #endif
 
 // 0x47e070
@@ -680,6 +685,7 @@ bool c_player_profile_interface::get_hidden_unlockable_unlocked(long unlockable)
         unlocked = c_player_profile_ui_controller_test_flag(controller_index, 3) || c_player_profile_unlock_all_hidden_unlockables()
 #if !defined(_XBOX) || defined(__clang__)
             || port_achievements_earned_gamerscore(controller_index) >= 1750
+            || port_achievements_has_vidmaster(controller_index) // PC: Recon, for all four Vidmaster achievements
 #endif
             ;
         break;
@@ -690,7 +696,11 @@ bool c_player_profile_interface::get_hidden_unlockable_unlocked(long unlockable)
         unlocked = c_player_profile_ui_controller_test_flag(controller_index, 5) || c_player_profile_unlock_all_hidden_unlockables();
         break;
     case _player_profile_string_bungie:
-        unlocked = c_player_profile_ui_controller_test_flag(controller_index, 2) || c_player_profile_unlock_all_hidden_unlockables();
+        unlocked = c_player_profile_ui_controller_test_flag(controller_index, 2) || c_player_profile_unlock_all_hidden_unlockables()
+#if !defined(_XBOX) || defined(__clang__)
+            || port_achievements_has_all(controller_index) // PC: the Bungie chest, for every achievement
+#endif
+            ;
         break;
     case _player_profile_string_achievements_250:
         unlocked = get_total_achievement_value() >= 250 || c_player_profile_unlock_all_hidden_unlockables();
@@ -748,7 +758,13 @@ bool c_player_profile_interface::get_hidden_unlockable_unlocked(long unlockable)
     default:
         unlocked = (unlockable != -1 && unlockable != 0
                 && c_player_profile_gamer_has_achievement_by_name((e_controller_index)controller_index, unlockable))
-            || c_player_profile_unlock_all_hidden_unlockables();
+            || c_player_profile_unlock_all_hidden_unlockables()
+#if !defined(_XBOX) || defined(__clang__)
+            // PC: the Elite Flight shoulders name their unlockable "_achievement_killing_frenzy" (0x1e2e), not the
+            // achievement's own name, so on the disc they never unlock: Killing Frenzy unlocks them here
+            || (unlockable == 0x1e2e && gamer_has_achievement((e_controller_index)controller_index, _achievement_killing_frenzy))
+#endif
+            ;
         break;
     }
     return unlocked;

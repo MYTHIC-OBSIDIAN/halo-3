@@ -78,6 +78,7 @@ enum guide_kind {
     GUIDE_KIND_MESSAGE_BOX,     // XShowMessageBoxUI
     GUIDE_KIND_DEVICE_SELECTOR, // XShowDeviceSelectorUI (when there is a choice to make, or the title forces it)
     GUIDE_KIND_BLADE,           // one of the guide's pages, directly
+    GUIDE_KIND_KEYBOARD,        // XShowKeyboardUI: in-game Guide virtual keyboard
 };
 
 // The guide's pages a title can open (GUIDE_KIND_BLADE) and the menu leads to.
@@ -134,7 +135,7 @@ struct guide_request {
     int blade;                        // guide_blade
     // Called once when the request ends (after XN_SYS_UI (0) is posted), on the thread that ended it, or on the
     // calling thread before guide_open returns when it completes at once: result guide_result, value its value.
-    void (PORT_MS_ABI *done)(guide_request *request, int result, unsigned long value);
+    void (PORT_MS_ABI *done)(guide_request *request, int result, unsigned int value);
     void *context;                    // the caller's
     guide_device devices[GUIDE_DEVICES];
     // GUIDE_KIND_MESSAGE_BOX (UTF-8), and the title of any request
@@ -152,7 +153,7 @@ int guide_interactive(void);
 // Opens the guide for `request` (copied; `done` is called with the copy). Returns 0 (ERROR_SUCCESS) once the request
 // is open or has completed at once (non-interactive), ERROR_ACCESS_DENIED (5) when a guide dialog shows already, or
 // ERROR_INVALID_PARAMETER (87) for a request that cannot be shown.
-PORT_MS_ABI unsigned long guide_open(const guide_request *request);
+PORT_MS_ABI unsigned int guide_open(const guide_request *request);
 // The Guide button pressed on controller `user` (xam.c): opens the menu when nothing shows and the guide is interactive,
 // closes the guide when it shows and the press is one of its controllers'. Returns whether the press was used.
 int guide_button(unsigned long user);
@@ -308,14 +309,14 @@ enum guide_sound {
 void guide_sound_post(int sound);
 // The game's UI update (its thread, where Halo 3's menus play theirs), at `now` (GetTickCount): the next sound to play,
 // -1 when none waits (those older than GUIDE_SOUND_STALE_MILLISECONDS are dropped).
-PORT_MS_ABI int guide_sound_take(unsigned long now);
+PORT_MS_ABI int guide_sound_take(unsigned int now);
 
 // The menus' hold-to-repeat timing in milliseconds (the user interface shared globals' hold_delay, repeat_delay and
 // repeat_interval), passed on by the game's UI update; until it does, retail's tag's.
 #define GUIDE_HOLD_DELAY_DEFAULT 325ul
 #define GUIDE_REPEAT_DELAY_DEFAULT 500ul
 #define GUIDE_REPEAT_INTERVAL_DEFAULT 100ul
-PORT_MS_ABI void guide_menu_timing(unsigned long hold_delay, unsigned long repeat_delay, unsigned long repeat_interval);
+PORT_MS_ABI void guide_menu_timing(unsigned int hold_delay, unsigned int repeat_delay, unsigned int repeat_interval);
 
 // ---- what the guide reads from the rest of the port ----
 
@@ -330,7 +331,7 @@ typedef struct guide_achievement {
     char description[GUIDE_LABEL * 3];
 } guide_achievement;
 typedef char guide_achievement_layout[sizeof(guide_achievement) == 272 ? 1 : -1]; // no 64-bit member: alike in both ABIs
-PORT_MS_ABI unsigned long port_guide_achievements(unsigned long user_index, guide_achievement *out, unsigned long capacity);
+PORT_MS_ABI unsigned int port_guide_achievements(unsigned int user_index, guide_achievement *out, unsigned int capacity);
 
 #ifdef __cplusplus
 }

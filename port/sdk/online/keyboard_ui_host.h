@@ -40,6 +40,11 @@ PORT_MS_ABI int keyboard_ui_host_show(keyboard_ui_host_request *request);
 // `capacity` - 1 bytes; a character cut short is the reader's to drop) and returns 1; returns 0 when unset.
 PORT_MS_ABI int keyboard_ui_host_scripted_text(char *utf8, unsigned int capacity);
 
+// Routes XShowKeyboardUI into the in-game Guide OSK (guide.c). Returns 0 (ERROR_SUCCESS) when opened (request->done
+// will be called on close), 5 (ERROR_ACCESS_DENIED) if another Guide dialog is already open, or -1 if the Guide is
+// non-interactive (caller should fall back).
+PORT_MS_ABI int port_guide_show_keyboard(keyboard_ui_host_request *request, unsigned int user);
+
 #ifdef __cplusplus
 }
 #endif

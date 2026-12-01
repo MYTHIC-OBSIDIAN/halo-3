@@ -359,6 +359,7 @@ bool c_game_statborg::apply_statborg_update(unsigned long mask,long size,const v
  }
  if(mask&(1<<24)) flag=update->flag;
  if(!game_is_authoritative()) update_mask |= mask;
+ for(long i=0;i<2;i++) g_game_engine_score_cache[i].time=-1;
  return true;
 }
 // Local checked-datum lookup: calling the shared helper directly perturbs

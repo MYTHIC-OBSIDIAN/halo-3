@@ -963,7 +963,17 @@ extern "C" void start_menu_game_editor_request_save_variant_as(c_start_menu_game
     context.handle = -1;
     short user_index = g_controller_globals.controllers[controller_index].user_index;
     context.index = user_index;
+#ifdef HALO3_64BIT
+    // context mirrors s_saved_game_files_context's 32-bit layout (index, first, second, third, difficulty); with
+    // 8-byte string pointers its handle and campaign_id would form third_string. Build the real one.
+    s_saved_game_files_context parse_context = {};
+    parse_context.user_index = context.index;
+    parse_context.first_string = context.name;
+    parse_context.campaign_difficulty = context.handle;
+    saved_game_files_set_text_parse_context(&parse_context);
+#else
     saved_game_files_set_text_parse_context((const s_saved_game_files_context *)&context);
+#endif
     bool found = user_interface_get_formatted_string(user_index, 0x73617665, 0x70000, name, 256);
     if (found)
         saved_game_files_find_unique_name(controller_index, 10, name, 256);

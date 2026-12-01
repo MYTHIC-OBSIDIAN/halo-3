@@ -309,6 +309,7 @@ static const char *window_system_extension(uint32_t window_system)
     case k_vulkan_window_system_win32: return VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_xlib: return VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_xcb: return VK_KHR_XCB_SURFACE_EXTENSION_NAME;
+    case k_vulkan_window_system_wayland: return VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_headless: return VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
     default: return 0;
     }
@@ -5415,6 +5416,19 @@ extern "C" VkResult vulkan_surface_create_xcb(s_vulkan_backend *backend, void *c
                            "vkCreateXcbSurfaceKHR");
 }
 
+extern "C" VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, void *display, void *surface)
+{
+    if (!surface_available(backend, k_vulkan_window_system_wayland, backend->vk.vkCreateWaylandSurfaceKHR != 0))
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkWaylandSurfaceCreateInfoKHR create = {};
+    create.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+    create.display = (struct wl_display *)display;
+    create.surface = (struct wl_surface *)surface;
+    return surface_created(backend,
+                           backend->vk.vkCreateWaylandSurfaceKHR(backend->instance, &create, 0, &backend->surface),
+                           "vkCreateWaylandSurfaceKHR");
+}
+
 extern "C" VkResult vulkan_surface_create_headless(s_vulkan_backend *backend)
 {
     if (!surface_available(backend, k_vulkan_window_system_headless,
@@ -5503,12 +5517,21 @@ extern "C" VkResult vulkan_swapchain_create(s_vulkan_backend *backend, uint32_t 
     }
     VkExtent2D extent = capabilities.currentExtent;
     if (extent.width == 0xffffffffu) {
-        extent.width = width < capabilities.minImageExtent.width ? capabilities.minImageExtent.width
-                       : width > capabilities.maxImageExtent.width ? capabilities.maxImageExtent.width
-                                                                   : width;
-        extent.height = height < capabilities.minImageExtent.height ? capabilities.minImageExtent.height
-                        : height > capabilities.maxImageExtent.height ? capabilities.maxImageExtent.height
-                                                                      : height;
+        uint32_t ew = width, eh = height;
+        const uint32_t max_w = capabilities.maxImageExtent.width;
+        const uint32_t max_h = capabilities.maxImageExtent.height;
+        if (ew > max_w && max_w != 0u) {
+            eh = (uint32_t)(((uint64_t)eh * max_w + ew / 2u) / (ew != 0u ? ew : 1u));
+            ew = max_w;
+        }
+        if (eh > max_h && max_h != 0u) {
+            ew = (uint32_t)(((uint64_t)ew * max_h + eh / 2u) / (eh != 0u ? eh : 1u));
+            eh = max_h;
+        }
+        extent.width = ew < capabilities.minImageExtent.width ? capabilities.minImageExtent.width
+                       : ew > max_w ? max_w : ew;
+        extent.height = eh < capabilities.minImageExtent.height ? capabilities.minImageExtent.height
+                        : eh > max_h ? max_h : eh;
     }
     uint32_t image_count = capabilities.minImageCount + 1;
     if (image_count < backend->frame_count + 1u)
@@ -6166,6 +6189,7 @@ extern "C" VkResult vulkan_buffer_download(s_vulkan_backend *backend, s_vulkan_b
 // ---- image passes: EDRAM aliasing, display gamma, resolve exponent bias ----
 
 #include "edram_7e3_spirv.h"
+#include "edram_decode_7e3_spirv.h"
 #include "display_gamma_spirv.h"
 #include "resolve_scale_spirv.h"
 #include "resolve_scale_any_spirv.h"
@@ -6308,6 +6332,17 @@ extern "C" void vulkan_cmd_reinterpret_7e3(s_vulkan_backend *backend, s_vulkan_i
         if (cb != 0)
             cmd_transition(backend, cb, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
+}
+
+extern "C" uint32_t vulkan_cmd_decode_7e3(s_vulkan_backend *backend, s_vulkan_image *source,
+                                          s_vulkan_image *destination)
+{
+    if (destination == 0 || (destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_decode_7e3", k_vulkan_image_pass_decode_7e3, k_edram_decode_7e3_spirv,
+               sizeof(k_edram_decode_7e3_spirv), source, destination, 0, 0, 0, destination->desc.width,
+               destination->desc.height);
+    return backend->image_passes[k_vulkan_image_pass_decode_7e3].failed == 0 ? 1u : 0u;
 }
 
 extern "C" void vulkan_cmd_apply_display_gamma(s_vulkan_backend *backend, s_vulkan_image *source,

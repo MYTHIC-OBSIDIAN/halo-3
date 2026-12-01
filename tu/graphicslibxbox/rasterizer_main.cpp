@@ -29,6 +29,7 @@
 #include "camera/director.h"
 #include "main/main.h"
 #include "main/main_render.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
 #include "rasterizer/rasterizer_implicit_geometry.h"
 #include "rasterizer/rasterizer_implicit_geometry_types.h"
 #include "rasterizer/rasterizer_main.h"
@@ -255,50 +256,129 @@ void *t_restricted_allocation_manager<3, static_cast<void (*)(void *)>(0), stati
 extern "C" {
 // @address 0x948f6c g_rasterizer_device_reset_flag
 }
+
+static void *g_render_thread_wake_event;
+static unsigned int g_render_thread_wake_generation;
+
+void rasterizer_main_initialize_render_thread_wake()
+{
+    // Keep the event for the process lifetime so halt/resume callers can signal safely through shutdown.
+    if (!__atomic_load_n(&g_render_thread_wake_event, __ATOMIC_ACQUIRE)) {
+        void *event = CreateEventA(0, 0, 0, 0);
+        __atomic_store_n(&g_render_thread_wake_event, event, __ATOMIC_RELEASE);
+    }
+}
+
+static void *g_mirror_claimed_event = 0;
+
+static void rasterizer_main_signal_mirror_claimed()
+{
+    void *event = __atomic_load_n(&g_mirror_claimed_event, __ATOMIC_ACQUIRE);
+    if (event)
+        SetEvent(event);
+}
+
+extern "C" void rasterizer_main_wait_for_mirror_claim(unsigned long timeout_ms)
+{
+    void *event = __atomic_load_n(&g_mirror_claimed_event, __ATOMIC_ACQUIRE);
+    if (!event) {
+        void *created = CreateEventA(0, 0, 0, 0);
+        void *expected = 0;
+        if (__atomic_compare_exchange_n(&g_mirror_claimed_event, &expected, created, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            event = created;
+        else
+            event = expected;
+    }
+    if (event)
+        WaitForSingleObject(event, timeout_ms);
+}
+
+void rasterizer_main_wake_render_thread()
+{
+    __atomic_add_fetch(&g_render_thread_wake_generation, 1, __ATOMIC_RELEASE);
+    void *event = __atomic_load_n(&g_render_thread_wake_event, __ATOMIC_ACQUIRE);
+    if (event)
+        SetEvent(event);
+}
+
+static void rasterizer_main_wait_for_render_thread_work(unsigned int generation, unsigned long timeout)
+{
+    if (__atomic_load_n(&g_render_thread_wake_generation, __ATOMIC_ACQUIRE) != generation)
+        return;
+
+    // The auto-reset event retains a signal that arrives between the generation check and the wait.
+    void *event = __atomic_load_n(&g_render_thread_wake_event, __ATOMIC_ACQUIRE);
+    if (!event || WaitForSingleObject(event, timeout) == 0xffffffffUL)
+        Sleep(timeout);
+}
+
+static bool rasterizer_main_try_render_frame(c_restricted_memory &region, const c_interlocked_long &should_exit)
+{
+    if (!restricted_region_try_and_lock_primary(2))
+        return false;
+
+    bool rendered = false;
+    if (restricted_region_try_and_lock_primary(4)) {
+        if (g_render_thread_enabled.peek() == 1 && should_exit.peek() != 1) {
+            char *mirror = static_cast<char *>(region.try_and_lock_mirror());
+            g_restricted_address[3] = mirror;
+            if (mirror) {
+                rasterizer_main_signal_mirror_claimed();
+                g_rasterizer_device_reset_flag.set(0);
+                tag_resources_lock_render_access();
+                c_rasterizer::rasterizer_device_acquire_thread();
+                process_published_game_state(true);
+                c_rasterizer::cleanup_d3d_states(false);
+                s_resource_access_cookie *cookie = tag_resources_unlock_render_access();
+                c_rasterizer::rasterizer_device_release_thread();
+                c_cache_file_tag_resource_runtime_manager *manager = g_geometry_globals.manager;
+                if (manager->m_cache_file_resource_gestalt_index != -1) {
+                    c_tag_resource_cache_thread_lock_lock_freeish *lock = manager->m_resource_cache.m_render_access.m_resource_thread_access_lock;
+                    lock->release_access_cache((c_tag_resource_cache_file_access_cache *)cookie);
+                }
+                if (restricted_region_mirror_locked_for_current_thread(3)) {
+                    g_restricted_address[3] = 0;
+                    region.unlock_mirror();
+                }
+                rendered = true;
+            }
+        }
+        restricted_region_unlock_primary(4);
+    }
+    restricted_region_unlock_primary(2);
+    return rendered;
+}
+
 // @address 0x1a8500 rasterizer_main_render_thread
 extern "C" bool rasterizer_main_render_thread()
 {
-    while (g_thread_should_exit[get_current_thread_index()].peek() != 1) {
-        long render_thread_state = g_render_thread_enabled.peek();
+    const c_interlocked_long &should_exit = g_thread_should_exit[get_current_thread_index()];
+    c_restricted_memory &region = g_restricted_regions[3];
+    for (;;) {
+        const unsigned int generation = __atomic_load_n(&g_render_thread_wake_generation, __ATOMIC_ACQUIRE);
+        if (should_exit.peek() == 1)
+            return true;
+
+        const long render_thread_state = g_render_thread_enabled.peek();
+        unsigned long timeout = 66;
         if (render_thread_state == 1) {
             font_cache_update();
-            g_rasterizer_device_reset_flag.set(1);
-            c_restricted_memory *region = &g_restricted_regions[3];
-            if (region->wait_for_available_mirror(66) && restricted_region_try_and_lock_primary(2)) {
-                if (restricted_region_try_and_lock_primary(4)) {
-                    if (g_render_thread_enabled.peek() != 0 && g_thread_should_exit[get_current_thread_index()].peek() != 1) {
-                        void *mirror = region->lock_mirror();
-                        g_restricted_address[3] = (char *)mirror;
-                        if (mirror != 0) {
-                            g_rasterizer_device_reset_flag.set(0);
-                            tag_resources_lock_render_access();
-                            c_rasterizer::rasterizer_device_acquire_thread();
-                            process_published_game_state(true);
-                            c_rasterizer::cleanup_d3d_states(false);
-                            s_resource_access_cookie *cookie = tag_resources_unlock_render_access();
-                            c_rasterizer::rasterizer_device_release_thread();
-                            c_cache_file_tag_resource_runtime_manager *manager = g_geometry_globals.manager;
-                            if (manager->m_cache_file_resource_gestalt_index != -1) {
-                                c_tag_resource_cache_thread_lock_lock_freeish *lock = manager->m_resource_cache.m_render_access.m_resource_thread_access_lock;
-                                lock->release_access_cache((c_tag_resource_cache_file_access_cache *)cookie);
-                            }
-                            if (restricted_region_mirror_locked_for_current_thread(3)) {
-                                g_restricted_address[3] = 0;
-                                region->unlock_mirror();
-                            }
-                        }
-                    }
-                    restricted_region_unlock_primary(4);
-                }
-                restricted_region_unlock_primary(2);
+            if (region.has_available_mirror()) {
+                g_rasterizer_device_reset_flag.set(1);
+                const bool rendered = rasterizer_main_try_render_frame(region, should_exit);
+                g_rasterizer_device_reset_flag.set(0);
+                if (rendered)
+                    continue;
+                timeout = 5;
             }
-            g_rasterizer_device_reset_flag.set(0);
         }
         else if (render_thread_state == 2) {
             font_cache_update();
+            timeout = 16;
         }
+
+        rasterizer_main_wait_for_render_thread_work(generation, timeout);
     }
-    return true;
 }
 
 // @address 0x1a9558 ?dispose@c_rasterizer@@SAXXZ
@@ -353,25 +433,84 @@ void c_rasterizer::get_display_pixel_bounds(union rectangle2d * bounds)
     bounds->y1 = bounds->y1 > 8 ? bounds->y1 : 8;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/GAME-CHANGES.md, "Custom resolutions"): the display's aspect ratio, its pixel size's (a custom resolution's
+// display mode, XGetVideoMode, is the size the game renders at, in square pixels), or 16:9 for the 360's HD modes
+// (1280x720: the same value, k_widescreen_aspect_ratio).
+static float rasterizer_main_get_display_aspect_ratio(void)
+{
+    const XVIDEO_MODE *mode = rasterizer_main_get_video_mode();
+    if (mode->dwDisplayWidth == 0 || mode->dwDisplayHeight == 0)
+        return k_widescreen_aspect_ratio;
+    const float aspect_ratio = (float)mode->dwDisplayWidth / (float)mode->dwDisplayHeight;
+    return fabsf(aspect_ratio - k_widescreen_aspect_ratio) < 0.001f ? k_widescreen_aspect_ratio : aspect_ratio;
+}
+#endif
+
+#include "../../port/probe/splitscreen_view.h"
+
 // @address 0x148518 ?get_fullscreen_render_title_safe_pixel_bounds@c_rasterizer@@SAXPATrectangle2d@@@Z
 void c_rasterizer::get_fullscreen_render_title_safe_pixel_bounds(union rectangle2d * bounds)
+{
+    rasterizer_get_view_title_safe_pixel_bounds(bounds, false);
+}
+
+void rasterizer_get_view_title_safe_pixel_bounds(rectangle2d *bounds, bool full_width_split)
 {
     float fraction = 0.05f;
     if (rasterizer_main_get_video_mode()->fIsHiDef == 0) fraction = k_real_three_fortieths_storage;
     float complement = 1.0f - fraction;
     float width = (float)(short)c_rasterizer::render_globals.width;
     float height = (float)(short)c_rasterizer::render_globals.height;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the HUD, the closed captions and the split-screen views were made for 16:9 displays. On a wider one (21:9,
+    // 32:9) the title-safe area is that of the centred 16:9 frame, so the HUD keeps its proportions (chud lays out
+    // between these bounds: chud_initialize_draw_state) and stays in view, while the 3D view fills the screen (Hor+). A
+    // narrower display (16:10, 4:3) takes the full-width 16:9 band: the widescreen HUD layouts are all laid out for 16:9,
+    // those chud_get_layout_index picks for displays narrower than about 1.54 (aspect ratio squared under 64:27: 4:3)
+    // included, as a 16:9 picture the 360 letterboxes (one player's: 1138x640). 16:9 displays (the 360's, and 1280x720
+    // ... 3840x2160) are unchanged.
+    const float display_aspect_ratio = rasterizer_main_get_display_aspect_ratio();
+    float x_offset = 0.0f;
+    float y_offset = 0.0f;
+    if (rasterizer_main_get_video_mode()->fIsWideScreen != 0 && display_aspect_ratio != k_widescreen_aspect_ratio)
+    {
+        if (display_aspect_ratio > k_widescreen_aspect_ratio && !full_width_split)
+        {
+            const float frame_width = floorf(width * k_widescreen_aspect_ratio / display_aspect_ratio + 0.5f);
+            x_offset = floorf((width - frame_width) * 0.5f);
+            width = frame_width;
+        }
+        else if (display_aspect_ratio < k_widescreen_aspect_ratio)
+        {
+            const float frame_height = floorf(height * display_aspect_ratio / k_widescreen_aspect_ratio + 0.5f);
+            y_offset = floorf((height - frame_height) * 0.5f);
+            height = frame_height;
+        }
+    }
+    bounds->x0 = (short)(x_offset + (float)(short)(width * fraction));
+    bounds->y0 = (short)(y_offset + (float)(short)(height * fraction));
+    bounds->x1 = (short)(x_offset + (float)(short)(width * complement));
+    bounds->y1 = (short)(y_offset + (float)(short)(height * complement));
+#else
     bounds->x0 = (short)(width * fraction);
     bounds->y0 = (short)(height * fraction);
     bounds->x1 = (short)(width * complement);
     bounds->y1 = (short)(height * complement);
+#endif
 }
 
 // @address 0x149370 rasterizer_main_get_video_aspect_ratio
 float rasterizer_main_get_video_aspect_ratio(void)
 {
     if (rasterizer_main_get_video_mode()->fIsWideScreen != 0) {
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: the display's (render_camera_compute_projection_parameters fits each view's aspect to it: at a custom
+        // resolution the display is the render size, so the views keep their own aspect, Hor+ on 21:9)
+        return rasterizer_main_get_display_aspect_ratio();
+#else
         return k_widescreen_aspect_ratio;
+#endif
     }
     return k_observer_default_aspect_ratio;
 }
@@ -735,6 +874,47 @@ bool c_rasterizer::initialize_after_device_creation_or_reset()
     rasterizer_occlusion_initialize();
     return success;
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void rasterizer_render_targets_clear_backing_sizes(void);
+
+extern "C" void rasterizer_main_release_surfaces_for_resize(void)
+{
+    c_rasterizer::cleanup_d3d_states(true);
+    for (long i = 0; i < 4; i++)
+        c_rasterizer::set_render_target(i, c_rasterizer::_surface_none);
+    c_rasterizer::set_depth_stencil_surface(c_rasterizer::_surface_none);
+    for (long i = 0; i < 68; i++)
+        g_rasterizer_surface_groups[i].release();
+    g_rasterizer_surface_count = 0;
+    rasterizer_render_targets_clear_backing_sizes();
+    c_render_surfaces_interface::initialized() = false;
+    g_rasterizer_video_mode_needs_init = true;
+}
+
+extern "C" void rasterizer_main_recreate_surfaces_for_resize(void)
+{
+    rasterizer_main_initialize_surfaces();
+    if (g_rasterizer_surface_groups[14].surfaces && g_rasterizer_surface_groups[14].surfaces->resource) {
+        const unsigned int new_base = g_rasterizer_surface_groups[14].surfaces->resource->words[8] & 0xfffff000u;
+        if (g_rasterizer_normal_texture.valid()) {
+            unsigned int *tex_words = (unsigned int *)g_rasterizer_normal_texture.get_d3d_texture();
+            if (tex_words)
+                tex_words[8] = (tex_words[8] & 0xfffu) | new_base;
+        }
+        if (g_dynamic_render_targets && g_dynamic_render_targets->valid && g_dynamic_render_targets->data) {
+            s_dynamic_render_target *targets = (s_dynamic_render_target *)g_dynamic_render_targets->data;
+            for (long i = 0; i < g_dynamic_render_targets->first_unallocated; i++) {
+                if (targets[i].identifier != 0 && targets[i].normal_texture.valid()) {
+                    unsigned int *tex_words = (unsigned int *)targets[i].normal_texture.get_d3d_texture();
+                    if (tex_words)
+                        tex_words[8] = (tex_words[8] & 0xfffu) | new_base;
+                }
+            }
+        }
+    }
+}
+#endif
 
 
 extern "C" {
@@ -2504,6 +2684,7 @@ void c_rasterizer::shell_initialize(bool, bool)
                 rasterizer_main_initialize_memory();
                 rasterizer_main_lens_flares_reset();
                 g_lens_flare_globals.frame = 0;
+                port_ui_hd_text_reserve_atlases(); // port: before maps take the memory below 4 GB
             }
             g_rasterizer_main_initialized = true;
         }

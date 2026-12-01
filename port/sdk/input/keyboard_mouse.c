@@ -1188,6 +1188,11 @@ PORT_MS_ABI void port_input_note_gamepad_activity(void)
     __atomic_store_n(&g_last_source_is_kbm, 0, __ATOMIC_RELAXED);
 }
 
+PORT_MS_ABI void port_input_note_kbm_activity(void)
+{
+    __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
+}
+
 PORT_MS_ABI unsigned port_input_keyboard_context(void)
 {
     return __atomic_load_n(&g_report_context, __ATOMIC_RELAXED);

@@ -24,11 +24,17 @@
 // @address 0x16fd28 rasterizer_set_alpha_test_enabled
 // @address 0x16f0a8 rasterizer_set_packed_blend_state
 #include "cache/cache_files.h"
+#include "cache/cache_file_tag_resource_runtime_interface.h"
+#include "cache/geometry_storage.h"
+#include "cache/tag_resource_cache_thread_lock.h"
+#include "geometry/geometry_block_types.h"
+#include "memory/datum_index.h"
+#include "multithreading/thread_tls.h"
 #include "scenario/scenario.h"
+#include "rasterizer/rasterizer_geometry_types.h"
 #include "rasterizer/rasterizer_vertex_buffer.h"
 #include "models/model_skinning_matrix_types.h"
 #include "render/render.h"
-#include "render/render_geometry.h"
 #include "render/render_objects.h"
 #include "rasterizer/rasterizer_vertex_types.h"
 #include "render_methods/render_method.h"
@@ -132,19 +138,21 @@ extern "C" void render_mesh_part(const s_render_geometry *geometry,
         const unsigned long *selection,
         const geometry_material *materials)
 {
-    const c_rasterizer_index_buffer *buffer = render_geometry_get_index_buffer(geometry, (unsigned short)mesh->index_buffer_indices[0]);
-    c_rasterizer_vertex_buffer *resource = (c_rasterizer_vertex_buffer *)render_geometry_get_vertex_buffer(geometry,
-        (unsigned short)mesh->vertex_buffer_indices[0]);
+    const c_tag_resource_cache_file_access_cache *cache =
+        g_geometry_globals.manager->m_resource_cache.m_geometry_storage.m_per_thread_access_cache[get_current_thread_index()];
+    const s_geometry_block *block = static_cast<const s_geometry_block *>(
+        cache->m_resource_values[datum_index_to_absolute_index(geometry->api_resource_handle)]);
+    const c_rasterizer_index_buffer *buffer = block->entries[(unsigned short)mesh->index_buffer_indices[0]].index_buffer;
+    const c_rasterizer_vertex_buffer *resource = block->vertex_entries[(unsigned short)mesh->vertex_buffer_indices[0]].vertex_buffer;
     c_rasterizer::set_vertex_stream(resource);
     unsigned int index = (unsigned short)mesh->vertex_buffer_indices[2];
     if (index != 0xffff || (index = (unsigned short)mesh->vertex_buffer_indices[1]) != 0xffff) {
-        c_rasterizer_vertex_buffer *other = (c_rasterizer_vertex_buffer *)render_geometry_get_vertex_buffer(geometry, index);
+        const c_rasterizer_vertex_buffer *other = block->vertex_entries[index].vertex_buffer;
         if (other)
             c_rasterizer::set_vertex_stream(other);
     }
     if ((unsigned short)mesh->vertex_buffer_indices[3] != 0xffff) {
-        c_rasterizer_vertex_buffer *extra = (c_rasterizer_vertex_buffer *)render_geometry_get_vertex_buffer(geometry,
-        (unsigned short)mesh->vertex_buffer_indices[3]);
+        const c_rasterizer_vertex_buffer *extra = block->vertex_entries[(unsigned short)mesh->vertex_buffer_indices[3]].vertex_buffer;
         c_rasterizer::set_vertex_stream(extra);
     }
     int kind = mesh->prt_type;

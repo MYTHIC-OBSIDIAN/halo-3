@@ -103,6 +103,7 @@ typedef struct {
     int     skip_launcher;
     int     main_menu; // 0: Halo 3 (Disc 1), 1: ODST Disc 2 (dlc\odst_mythic\mainmenu.map)
     int     custom_shader_pack;
+    int     portable_mode;
     int     reextract;
     int     rebuild_shaders;
     int     force_setup;
@@ -707,7 +708,7 @@ static void print_help(void) {
         "  --guests 0..3           Local guest players\r\n"
         "  --coop-4p               Allow 4-player local Campaign co-op\r\n"
 #endif
-        "  --gamertag NAME         Local profile gamertag\r\n"
+        "  --gamertag NAME         Local profile / SlopBox Live gamertag\r\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --audio-backend NAME    Audio backend\r\n"
         "  --audio-channels 2|6    Audio channels\r\n"
@@ -721,6 +722,7 @@ static void print_help(void) {
         "  --lan-slots N           Multi-instance LAN slot count\r\n"
         "  --lan-peer IP[:PORT]    Additional LAN peer\r\n"
 #endif
+        "  --live URL              SlopBox Live server URL\r\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --map NAME              Quick-boot directly into a map\r\n"
         "  --frame-stats N         Print frame timing stats every N frames\r\n"
@@ -878,8 +880,8 @@ static int check_setup_ready(wchar_t *reason_out, size_t reason_cap) {
     join_path(pe, PATH_CAP, g_cfg.data_dir, L"default.pe");
     join_path(xex, PATH_CAP, g_cfg.disc_path, L"default.xex");
     if (!valid_pe(pe) || file_is_newer(xex, pe) ||
-        _wcsicmp(external_disc_path(g_cfg.disc_path), g_cfg.saved_disc_path) != 0) {
-        if (reason_out) format_wide(reason_out, reason_cap, L"Updating Halo 3 executable data...");
+        _wcsicmp(external_disc_path(g_cfg.disc_path), external_disc_path(g_cfg.saved_disc_path)) != 0) {
+        if (reason_out) format_wide(reason_out, reason_cap, L"Updating retail executable data...");
         return 0;
     }
     if (!g_cfg.custom_shader_pack && (g_cfg.rebuild_shaders || !managed_pack_current())) {
@@ -2978,6 +2980,9 @@ static int init_defaults(void) {
     join_path(f, PATH_CAP, g_cfg.here_dir, L"SHADER_ABI");
     read_small_text_file(f, g_cfg.shader_abi, 64);
 
+    join_path(f, PATH_CAP, g_cfg.here_dir, L"portable.txt");
+    g_cfg.portable_mode = file_exists(f);
+
     len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
     if (len >= PATH_CAP) return 0;
     if (!len && !join_path(g_cfg.data_dir, PATH_CAP, g_cfg.here_dir, L"data"))
@@ -3130,6 +3135,12 @@ static int parse_args(int argc, wchar_t **argv) {
         if (!game_path_supported(g_cfg.shader_pack, 0)) goto game_path_error;
     } else if (!join_path(g_cfg.shader_pack, PATH_CAP, g_cfg.data_dir, L"shaders\\halo3_shaders.pack")) {
         goto path_error;
+    }
+    if (g_cfg.portable_mode && GetEnvironmentVariableW(L"HALO3_CONFIG", NULL, 0) == 0) {
+        wchar_t portable_cfg[PATH_CAP];
+        if (!join_path(portable_cfg, PATH_CAP, g_cfg.data_dir, L"halo3.ini") ||
+            !SetEnvironmentVariableW(L"HALO3_CONFIG", portable_cfg))
+            goto path_error;
     }
     const wchar_t *relative_vars[] = { L"HALO3_DLC", L"HALO3_CONFIG" };
     for (size_t i = 0; i < sizeof(relative_vars) / sizeof(relative_vars[0]); ++i) {

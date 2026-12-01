@@ -58,6 +58,7 @@
 #include "interface/c_gui_text_widget.h"
 #include "networking/online/online_guide_xenon.h"
 #include "networking/tools/network_blf.h"
+#include "networking/tools/network_blf_payload.h"
 #include "interface/user_interface_allocation.h"
 #include "interface/user_interface_squad_session.h"
 #include "interface/gui_widget.h"

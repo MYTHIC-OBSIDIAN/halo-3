@@ -83,6 +83,9 @@ template void real_math_interpolate_points<real_point3d>(const real_point3d *, c
 
 extern "C" {
 // @address 0x221fc k_real_constant_pool
+#if !defined(_XBOX) || defined(__clang__)
+extern const float k_real_constant_pool[] = { 1.0f };
+#endif
 // @address 0x221fc k_real_constant_pool_one
 // @address 0x2251c k_real_zero_storage
 // @address 0x2251c k_real_constant_pool_zero
@@ -98,12 +101,20 @@ extern "C" {
 // @address 0x3aa90 k_real_math_zero_storage
 static const u_zero_storage k_real_math_zero_storage = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 // @address 0x3aaa8 k_real_math_identity_orientation_storage
+#if defined(_XBOX) && !defined(__clang__)
 static const real_orientation k_real_math_identity_orientation_storage = { { { 0.0f, 0.0f, 0.0f }, 1.0f }, { 0.0f, 0.0f, 0.0f }, 1.0f };
+#else // tmp/probe (GAME-CHANGES F46): animation_definitions, objects and giants read it (animation_definition_storage.h)
+extern "C" const real_orientation k_real_math_identity_orientation_storage = { { { 0.0f, 0.0f, 0.0f }, 1.0f }, { 0.0f, 0.0f, 0.0f }, 1.0f };
+#endif
 // @address 0x3aac8 k_real_math_identity_matrix_storage
 static const u_identity_matrix_storage k_real_math_identity_matrix_storage =
     { 1.0f, { { {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f} } }, {0.0f, 0.0f, 0.0f} };
 // @address 0x3aafc k_negative_identity4x3
+#if defined(_XBOX) && !defined(__clang__)
 static const real_matrix4x3 k_negative_identity4x3 = { 1.0f, { { {-1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f} } }, {0.0f, 0.0f, 0.0f} };
+#else // tmp/probe (GAME-CHANGES F46): atmosphere and vehicle_type_alien_fighter read it (real_math_constant_storage.h)
+extern "C" const real_matrix4x3 k_negative_identity4x3 = { 1.0f, { { {-1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f} } }, {0.0f, 0.0f, 0.0f} };
+#endif
 extern "C++" {
 const short global_projection3d_mappings[3][2][3] =
 {

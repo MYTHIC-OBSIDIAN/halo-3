@@ -1169,7 +1169,14 @@ extern "C" void chud_draw_loading_setup_view(void *, const real_vector3d *positi
     XMVECTOR up = cinematics_vector_set(0.0f, 1.0f, 0.0f, 0.0f);
     XMMATRIX world = cinematics_matrix_identity();
     XMMATRIX view = cinematics_matrix_look_at(eye, at, up);
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): the loading screen's projection has the display's aspect ratio
+    // (rasterizer_main_get_video_aspect_ratio: 16:9 or 4:3 on the 360, as inlined here; a custom resolution's own), so
+    // the ring is not stretched on 21:9. chud_loading_compute_projection_corners matches it.
+    float aspect = rasterizer_main_get_video_aspect_ratio();
+#else
     float aspect = rasterizer_main_get_video_mode()->fIsWideScreen ? k_widescreen_aspect_ratio : k_observer_default_aspect_ratio;
+#endif
     XMMATRIX projection = cinematics_matrix_perspective(1.0471976f, aspect);
     XMMATRIX world_view = cinematics_matrix_multiply(world, view);
     XMMATRIX world_view_projection = cinematics_matrix_multiply(world_view, projection);

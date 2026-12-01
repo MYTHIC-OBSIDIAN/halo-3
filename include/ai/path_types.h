@@ -22,7 +22,7 @@ struct path_input
     float maximum_distance;
     float hint_cost;
     bool start_set;
-    union { bool allow_broken_sectors; unsigned char pathfinding_type; };
+    union { unsigned char allow_broken_sectors; unsigned char pathfinding_type; };
     bool bounded_search;
     char pad47;
     bool use_attractor;

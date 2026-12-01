@@ -170,6 +170,76 @@ bool c_gui_hopper_subitem_selectable_item_datasource::get_integer_value(long ele
     return result;
 }
 
+extern "C" bool user_interface_matchmaking_get_cached_hopper_population(unsigned short hopper_id, long *out_population);
+
+static long append_unsigned_decimal_wchar(unsigned long value, wchar_t *out, long pos, long cap)
+{
+    wchar_t digits[16];
+    long count = 0;
+    do
+    {
+        digits[count++] = (wchar_t)(L'0' + (value % 10));
+        value /= 10;
+    } while (value != 0 && count < (long)(sizeof(digits) / sizeof(digits[0])));
+    while (count > 0 && pos + 1 < cap)
+        out[pos++] = digits[--count];
+    return pos;
+}
+
+static bool format_compact_hopper_population(long population, wchar_t *out, long cap)
+{
+    if (population < 0 || !out || cap < 8)
+        return false;
+    long pos = 0;
+    unsigned long value = (unsigned long)population;
+    if (value < 1000)
+    {
+        pos = append_unsigned_decimal_wchar(value, out, pos, cap);
+    }
+    else if (value < 10000)
+    {
+        unsigned long whole = value / 1000;
+        unsigned long tenths = (value % 1000) / 100;
+        pos = append_unsigned_decimal_wchar(whole, out, pos, cap);
+        if (tenths != 0 && pos + 2 < cap)
+        {
+            out[pos++] = L'.';
+            out[pos++] = (wchar_t)(L'0' + tenths);
+        }
+        if (pos + 1 < cap)
+            out[pos++] = L'k';
+    }
+    else if (value < 1000000)
+    {
+        unsigned long whole = value / 1000;
+        pos = append_unsigned_decimal_wchar(whole, out, pos, cap);
+        if (pos + 1 < cap)
+            out[pos++] = L'k';
+    }
+    else if (value < 10000000)
+    {
+        unsigned long whole = value / 1000000;
+        unsigned long tenths = (value % 1000000) / 100000;
+        pos = append_unsigned_decimal_wchar(whole, out, pos, cap);
+        if (tenths != 0 && pos + 2 < cap)
+        {
+            out[pos++] = L'.';
+            out[pos++] = (wchar_t)(L'0' + tenths);
+        }
+        if (pos + 1 < cap)
+            out[pos++] = L'm';
+    }
+    else
+    {
+        unsigned long whole = value / 1000000;
+        pos = append_unsigned_decimal_wchar(whole, out, pos, cap);
+        if (pos + 1 < cap)
+            out[pos++] = L'm';
+    }
+    out[pos] = 0;
+    return pos > 0;
+}
+
 bool c_gui_hopper_subitem_selectable_item_datasource::get_text_value(long element_handle, long value_name, c_static_wchar_string<1024> *value)
 {
     bool found = false;
@@ -179,6 +249,20 @@ bool c_gui_hopper_subitem_selectable_item_datasource::get_text_value(long elemen
         {
         case _hopper_string_title:
             value->set(m_selected_items[element_handle].get_title());
+            {
+                const s_hopper_information *info = m_selected_items[element_handle].get_hopper_information();
+                long population = -1;
+                if (info && user_interface_matchmaking_get_cached_hopper_population(info->id, &population) && population >= 0)
+                {
+                    wchar_t pop_text[32];
+                    if (format_compact_hopper_population(population, pop_text, (long)(sizeof(pop_text) / sizeof(pop_text[0]))))
+                    {
+                        wchar_t split_marker[2] = { (wchar_t)0xE406, 0 };
+                        value->append(split_marker);
+                        value->append(pop_text);
+                    }
+                }
+            }
             found = true;
             break;
         case _hopper_string_description:

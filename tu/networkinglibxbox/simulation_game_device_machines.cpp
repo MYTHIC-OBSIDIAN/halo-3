@@ -40,6 +40,15 @@
 
 #include "simulation/game_interface/simulation_game_device_definitions.h"
 #include "memory/data.h"
+#if !defined(_XBOX) || defined(__clang__)
+// tmp/probe (GAME-CHANGES "Client gear machines"): gear_predicted_position
+#include <math.h>
+#include "devices/device_definitions.h"
+#include "game/game_simulation_predicates.h"
+#include "objects/object_header_access.h"
+#include "objects/object_type_enums.h"
+#include "tag_files/tag_groups.h"
+#endif
 
 extern "C" {
 // @address 0x49a18 ??_7c_simulation_device_entity_definition@@6B@
@@ -264,6 +273,67 @@ bool c_simulation_device_touch_event_definition::apply_game_event(long reference
 
 static const real k_device_position_minimum = 0.0f;
 static const real k_device_position_maximum = 1.0f;
+
+#if !defined(_XBOX) || defined(__clang__)
+namespace {
+// tmp/probe (GAME-CHANGES "Client gear machines"): the share of the error between a gear machine's predicted position
+// and the host's that one position update corrects, and the largest error so corrected, in seconds of the gear's motion
+// (more: snapped, as retail does).
+const real k_gear_position_correction_fraction = 0.1f;
+const real k_gear_position_correction_limit_seconds = 0.5f;
+const real k_gear_speed_epsilon = 0.0001f; // device_update's devices_position_track_epsilon
+
+// tmp/probe (GAME-CHANGES "Client gear machines"): the position a predicted client gives a gear machine (machine type
+// 2, a wheel or rotor that turns all the time: Last Resort's turbine) for the host's position update `position`; false:
+// none, the update applies as it is (retail).
+//
+// device_update moves a gear's position by its speed every tick and wraps it at 1, on the host and on every client
+// alike, so a client predicts the gear; the host also marks the position for an update every tick. Retail sets the
+// client's position to each update it applies (apply_device_position_update). An update holds the host's position at
+// the tick it was sent, and the client applies it at the first of its own ticks after it arrives: in steady state the
+// same number of ticks later each time, which the prediction matches exactly. But when the time from the host's tick to
+// the client's next tick varies across a tick boundary (network jitter, the two machines' frame pacing at 60, 144 or
+// 240 Hz, their clocks drifting apart: any two PCs), some client ticks apply no update and the next applies two, or
+// an update arrives a tick later than the one before it. The retail snap then sets the gear one tick back (it stands
+// still for a tick) or one ahead (it moves two in one tick): the client's gear stutters while the host's turns evenly
+// (rotor at 60 / 144 Hz with 5-35 ms of latency: 427 such snaps in 70 s, 11% of ticks standing or doubled).
+//
+// The client keeps its prediction instead and moves it a tenth of the way to the host's position at each update: the
+// jitter's one-tick errors, which alternate, average out, and the gear stays on the host's track (it converges to
+// it in about ten updates). An error larger than half a second of the gear's motion (a gear the host stopped or set,
+// a long stall) is not jitter: snapped, as retail. A gear that does not turn, any other device, a forced update
+// (creation) and a game that is not a predicted client (film playback) apply the update as retail does.
+bool gear_predicted_position(long object_index, const device_datum *device, real position, real *corrected)
+{
+    if (!game_simulation::game_is_predicted() || object_header_get(object_index)->object_type != _object_type_machine)
+        return false;
+    const s_machine_definition *definition = (const s_machine_definition *)tag_get('mach', device->definition_index);
+    if (definition->type != 2)
+        return false;
+    // device_update's speed: the powered and depowered speeds blended by the power
+    const real speed = device->power * definition->position_transition_time +
+                       (1.0f - device->power) * definition->depowered_position_transition_time;
+    if (fabsf(speed) <= k_gear_speed_epsilon)
+        return false;
+    // the position turns once from 0 to 1: the error the shorter way round
+    real error = position - device->device_position;
+    if (error > 0.5f)
+        error -= 1.0f;
+    else if (error < -0.5f)
+        error += 1.0f;
+    if (fabsf(error) > fabsf(speed) * k_gear_position_correction_limit_seconds)
+        return false;
+    real result = device->device_position + error * k_gear_position_correction_fraction;
+    if (result >= 1.0f)
+        result -= 1.0f;
+    else if (result < 0.0f)
+        result += 1.0f;
+    *corrected = result;
+    return true;
+}
+} // namespace
+#endif
+
 // @address 0x43aae8 ?apply_device_position_update@c_simulation_device_entity_definition@@SAXJ_N0M0M0M0M@Z
 void c_simulation_device_entity_definition::apply_device_position_update(long object_index, bool force, bool position_changed,
     float position, bool position_group_changed, float position_group_position, bool power_changed, float power, bool power_group_changed,
@@ -274,6 +344,13 @@ void c_simulation_device_entity_definition::apply_device_position_update(long ob
     {
         if (!(position < k_device_position_minimum || position > k_device_position_maximum))
         {
+#if !defined(_XBOX) || defined(__clang__)
+            // tmp/probe (GAME-CHANGES "Client gear machines"): a predicted client's turning gear keeps its prediction,
+            // corrected toward the host's position (gear_predicted_position)
+            real corrected;
+            if (!force && gear_predicted_position(object_index, device, position, &corrected))
+                position = corrected;
+#endif
             device->device_position = position;
             device->position_velocity = 0.0f;
             device_set_animation_changed(object_index);

@@ -492,33 +492,46 @@ void live_host_wake_all(void) { pthread_cond_broadcast(&g_live_condition); }
 typedef struct {
     void (*entry)(void *);
     void *arg;
+    unsigned int in_use;
 } live_thread_start;
+
+#define LIVE_THREAD_SLOTS 32u
+static live_thread_start g_thread_slots[LIVE_THREAD_SLOTS];
 
 static void *live_thread_trampoline(void *p)
 {
     live_thread_start *s = (live_thread_start *)p;
     void (*entry)(void *) = s->entry;
     void *arg = s->arg;
-    // Static slot reuse is avoided by copying before clearing; caller passes static struct.
+    __atomic_store_n(&s->in_use, 0u, __ATOMIC_RELEASE);
     entry(arg);
     return 0;
 }
 
-static live_thread_start g_thread_slots[8];
-static unsigned int g_thread_slot_idx;
-
 int live_host_thread_start(void (*entry)(void *), void *arg)
 {
-    unsigned int idx = __atomic_fetch_add(&g_thread_slot_idx, 1, __ATOMIC_RELAXED) & 7u;
-    g_thread_slots[idx].entry = entry;
-    g_thread_slots[idx].arg = arg;
+    live_thread_start *slot = 0;
+    for (unsigned int i = 0; i < LIVE_THREAD_SLOTS; i++) {
+        if (__atomic_exchange_n(&g_thread_slots[i].in_use, 1u, __ATOMIC_ACQ_REL) == 0u) {
+            slot = &g_thread_slots[i];
+            break;
+        }
+    }
+    if (slot == 0)
+        return -1;
+    slot->entry = entry;
+    slot->arg = arg;
     pthread_t th;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int r = pthread_create(&th, &attr, live_thread_trampoline, &g_thread_slots[idx]);
+    int r = pthread_create(&th, &attr, live_thread_trampoline, slot);
     pthread_attr_destroy(&attr);
-    return r == 0 ? 0 : -1;
+    if (r != 0) {
+        __atomic_store_n(&slot->in_use, 0u, __ATOMIC_RELEASE);
+        return -1;
+    }
+    return 0;
 }
 
 unsigned long live_host_thread_id(void) { return (unsigned long)pthread_self(); }
@@ -533,12 +546,16 @@ void live_host_sleep_ms(unsigned int ms)
 
 int live_host_read_file(const char *path, char *buffer, unsigned int capacity)
 {
+    if (capacity == 0)
+        return -1;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
     unsigned int total = 0;
     while (total + 1 < capacity) {
         ssize_t n = read(fd, buffer + total, capacity - 1 - total);
+        if (n < 0 && errno == EINTR)
+            continue;
         if (n <= 0)
             break;
         total += (unsigned int)n;
@@ -548,25 +565,26 @@ int live_host_read_file(const char *path, char *buffer, unsigned int capacity)
     return (int)total;
 }
 
+static unsigned int g_write_seq;
+
 int live_host_write_file(const char *path, const char *data, unsigned int size)
 {
     char temporary[1024];
-    const size_t len = strlen(path);
-    if (len == 0 || len + sizeof(".tmp") > sizeof(temporary))
+    const unsigned int seq = __atomic_fetch_add(&g_write_seq, 1u, __ATOMIC_RELAXED);
+    const int n = snprintf(temporary, sizeof(temporary), "%s.tmp.%u.%u", path, (unsigned int)getpid(), seq);
+    if (n <= 0 || (size_t)n >= sizeof(temporary))
         return -1;
-    memcpy(temporary, path, len);
-    memcpy(temporary + len, ".tmp", sizeof(".tmp"));
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0)
         return -1;
     unsigned int total = 0;
     while (total < size) {
-        ssize_t n = write(fd, data + total, size - total);
-        if (n < 0 && errno == EINTR)
+        ssize_t w = write(fd, data + total, size - total);
+        if (w < 0 && errno == EINTR)
             continue;
-        if (n <= 0)
+        if (w <= 0)
             break;
-        total += (unsigned int)n;
+        total += (unsigned int)w;
     }
     const int flushed = total == size && fchmod(fd, 0600) == 0 && fsync(fd) == 0;
     const int closed = (g_lh.resolved ? g_lh.close(fd) : close(fd)) == 0;

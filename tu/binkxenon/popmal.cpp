@@ -4,6 +4,11 @@
 #include "bink/radmem.h"
 #include "bink/popmal.h"
 // @address 0x11df2ac g_popmalloc_state
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" {
+s_popmalloc_state g_popmalloc_state;
+}
+#endif
 extern "C" unsigned int popmalloctotal(void)
 {
     return g_popmalloc_state.total;

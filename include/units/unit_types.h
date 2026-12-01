@@ -162,7 +162,7 @@ struct _unit_datum {
     long last_vehicle_exit_time;
     short last_squad_index;
     union {
-        bool seat_exit_queued;                      // cleared when a seat exit starts (unit_exit_submit) and when a seat entry finishes
+        unsigned char seat_exit_queued;             // PC port: aliased with seat_impulse_ticks counter (>1)
         signed char seat_impulse_ticks;
     };
     // Enabled seat-acceleration definitions, one bit per definition.

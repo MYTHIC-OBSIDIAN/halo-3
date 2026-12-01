@@ -39,6 +39,7 @@
 #include "interface/gui_widget.h"
 #include "interface/user_interface_shared_globals.h"
 #include "interface/user_interface_sound_effect_types.h"
+#include "saved_games/campaign_autosave.h"
 // @address 0x8a3c0 ?ustrnzcpy@@YAPA_WPA_WPB_WJ@Z
 // @address 0x187710 ?print@?$c_static_wchar_string@$0BAA@@@QAAPB_WPB_WZZ
 // @address 0x1bfe40 ?set@?$c_static_wchar_string@$0BAA@@@QAAXPB_W@Z
@@ -448,10 +449,7 @@ bool c_player_select_medals_datasource::get_integer_value(long index, long prope
 // @address 0x4c2a30 player_select_test_and_show_load_dialog
 extern "C" bool player_select_test_and_show_load_dialog(c_gui_screen_widget *screen, e_controller_index controller)
 {
-    bool has_content = false;
-    if (saved_game_files_get_personal_storage_content_item(controller, false) != -1)
-        has_content = true;
-    bool result = has_content && user_interface_squad_get_player_count() == 1;
+    bool result = user_interface_squad_exists() && user_interface_networking_has_matching_saved_game(controller);
     if (result)
     {
         void *memory = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);
@@ -1859,7 +1857,7 @@ bool c_gui_screen_campaign_settings::handle_dialog_result(const c_dialog_result_
     bool handled = false;
     if (message->m_dialog_name == _player_select_string_campaign_changing_setting_will_delete_saved_game) {
         if (message->m_dialog_result == 0)
-            saved_game_files_delete_personal_storage(message->m_controller);
+            user_interface_networking_delete_squad_saved_games((e_controller_index)message->m_controller);
         handled = true;
     }
     if ((unsigned char)handled == 0) {

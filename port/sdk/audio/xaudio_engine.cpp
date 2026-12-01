@@ -1283,10 +1283,11 @@ void process_frame()
 DWORD WINAPI engine_thread(LPVOID parameter)
 {
     (void)parameter;
+    void *boost = port_audio_thread_boost();
     port_audio_open();
     while (!g_stop) {
         if (port_audio_writable() < k_frame_samples) {
-            Sleep(1);
+            port_audio_wait_writable(k_frame_samples, 10);
             continue;
         }
         EnterCriticalSection(&g_api_lock);
@@ -1294,6 +1295,7 @@ DWORD WINAPI engine_thread(LPVOID parameter)
         LeaveCriticalSection(&g_api_lock);
         port_audio_write(g_output, k_frame_samples);
     }
+    port_audio_thread_unboost(boost);
     return 0;
 }
 
@@ -1347,8 +1349,8 @@ void ensure_initialized()
     if (g_initialized == 2)
         return;
     if (InterlockedCompareExchange(&g_initialized, 1, 0) == 0) {
-        InitializeCriticalSection(&g_api_lock);
-        InitializeCriticalSection(&g_spin_lock);
+        InitializeCriticalSectionAndSpinCount(&g_api_lock, 4000);
+        InitializeCriticalSectionAndSpinCount(&g_spin_lock, 4000);
         char trace[8];
         g_trace = port_audio_getenv("HALO3_AUDIO_TRACE", trace, sizeof(trace)) && trace[0] == '1';
         g_master = new_voice(k_voice_master, k_master_channels, 0, 0);
@@ -1417,6 +1419,7 @@ ULONG XAudioShutDown(void)
     if (g_initialized != 2)
         return 0;
     InterlockedExchange(&g_stop, 1);
+    port_audio_wake_writer();
     WaitForSingleObject(g_thread, INFINITE);
     CloseHandle(g_thread);
     g_thread = 0;

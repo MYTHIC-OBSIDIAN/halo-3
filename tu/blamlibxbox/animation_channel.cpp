@@ -647,8 +647,12 @@ extern "C" void animation_channel_initialize_and_disable(c_animation_channel *ch
 // @address 0x2fbb38 ?get_playback_time_remaining@c_animation_channel@@QBAMXZ
 float c_animation_channel::get_playback_time_remaining() const
 {
+#if defined(_XBOX) && !defined(__clang__)
     // the pooled 30.0f authored animation rate, addressed off the epsilon anchor
     float divisor = m_playback_speed * (&k_real_math_epsilon_storage)[0x199c];
+#else
+    float divisor = m_playback_speed * 30.0f;
+#endif
     float value = get_frames_remaining();
     if (divisor <= k_real_math_epsilon_storage)
         return value / k_real_math_epsilon_storage;

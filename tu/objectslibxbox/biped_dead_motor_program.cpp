@@ -1405,6 +1405,32 @@ static __forceinline void biped_dead_apply_relaxation_velocity(long object_index
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// GAME-CHANGES F1xx (draft): a force-airborne on a relaxing biped (biped_dead_reset_airborne_state, state 1) rebuilds
+// the ragdoll, and the rebuilt bodies start from the object's linear velocity. biped_initialize_melee_death and
+// biped_initialize_head_shot_death set only the ragdoll bodies' velocities, so in the tick a biped dies the object's
+// velocity is stale: when the victim is updated after its attacker (objects_update runs in object-index order, and
+// the queued damage acceleration is flushed after it), biped_accelerate's force-airborne rebuilds the fresh ragdoll
+// and drops the 1.6 wu/s melee-death impulse (0.29 wu of travel instead of 2.8 wu). Keep the faster of the
+// controlling body's and the object's velocity across the rebuild, as biped_start_relaxation does across its own.
+static void biped_dead_rebuild_keeping_velocity(long object_index)
+{
+    biped_datum *biped = OBJECT_GET(object_index, biped_datum, 1);
+    real_vector3d body_velocity = *global_zero_vector3d;
+    if (biped->object.havok_component_index != -1) {
+        c_havok_component *component = havok_component_get(biped->object.havok_component_index);
+        long rigid_body_index = biped_dead_object_position_controlling_rigid_body_index(component);
+        if (rigid_body_index != -1)
+            biped_dead_get_rigid_body_linear_velocity(component, rigid_body_index, &body_velocity);
+    }
+    havok_object_rebuild(object_index, 0);
+    real_vector3d object_velocity = biped->object.linear_velocity;
+    float body_speed_squared = biped_dead_velocity_magnitude_squared(body_velocity);
+    if (body_speed_squared > biped_dead_velocity_magnitude_squared(object_velocity))
+        biped_dead_apply_relaxation_velocity(object_index, &body_velocity, body_speed_squared);
+}
+#endif
+
 // Start relaxation, select the faster velocity, and bring the ragdoll inside the world.
 // @address 0x387480 ?biped_start_relaxation@@YA_NJ_N@Z
 bool biped_start_relaxation(long object_index, bool lift)

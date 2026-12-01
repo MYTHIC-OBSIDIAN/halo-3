@@ -1610,6 +1610,26 @@ void c_structure_renderer::render_albedo()
 extern "C" {
 // @address 0x8c484e g_render_static_lighting_active
 }
+
+namespace {
+struct s_render_structure_instance_part_context
+{
+    long bsp_index = NONE;
+    long instance_index;
+    long definition_index;
+    const s_render_geometry *geometry;
+    const s_scenario_lightmap_bsp_data *lightmap;
+    const geometry_material *materials;
+    const structure_instanced_geometry_instance *instances;
+    const structure_instanced_geometry_definition *definitions;
+    const structure_instanced_geometry_instance *instance;
+    const structure_instanced_geometry_definition *definition;
+    const s_mesh *mesh;
+};
+
+void render_structure_draw_instance_part(s_render_structure_instance_part_context &context, long part_index, long mode, long count);
+}
+
 // @address 0x182688 structure_renderer_render_transparent_instance_part
 extern "C" void structure_renderer_render_transparent_instance_part(long unused, long part_index)
 {
@@ -1633,9 +1653,10 @@ void c_structure_renderer::render_cluster_parts(enum e_entry_point p0, long p1)
     long instance_part_index = g_render_structure_globals.stack_a[g_render_structure_globals.depth + 5];
     if (instance_part_index < g_render_structure_globals.current_b)
     {
+        s_render_structure_instance_part_context context;
         do
         {
-            structure_renderer_render_instance_part(instance_part_index, p0, p1);
+            render_structure_draw_instance_part(context, instance_part_index, p0, p1);
             instance_part_index = instance_part_index + 1;
         } while (instance_part_index < g_render_structure_globals.current_b);
     }
@@ -1707,24 +1728,43 @@ long g_breakable_surface_frame_index;
 unsigned char g_breakable_surface_stencil_ref;
 }
 
-// @address 0x175490 structure_renderer_render_instance_part
-extern "C" void structure_renderer_render_instance_part(long part_index, long mode, long count)
+namespace {
+void render_structure_draw_instance_part(s_render_structure_instance_part_context &context, long part_index, long mode, long count)
 {
     s_render_instance_part *instance_part = &g_render_structure_globals.parts[part_index];
     if (instance_part->lod != 0 && (instance_part->pass & count) != 0)
     {
         long bsp_index = instance_part->structure_bsp_index;
         long instance_index = instance_part->instance_index;
-        structure_bsp *bsp = get_structure_bsp_for_rendering(bsp_index);
-        const s_render_geometry *geometry = g_render_structure_globals.render_geometry[bsp_index];
-        s_scenario_lightmap_bsp_data *lightmap = g_render_structure_globals.lightmap_bsp_data[bsp_index];
-        geometry_material *materials = (geometry_material *)bsp->materials.address;
-        structure_instanced_geometry_instance *instance = &((structure_instanced_geometry_instance *)bsp->instanced_geometry_instances.address)[instance_index];
-        long definition_index = instance->definition_index;
-        structure_instanced_geometry_definition *definition =
-            &g_collision_bsp_cache.users[get_current_thread_index()].entries[bsp_index].data[definition_index];
-        const s_compression_info *compression =
-            &((const s_compression_info *)geometry->compression_info.address)[(unsigned short)definition->compression_index];
+        if (bsp_index != context.bsp_index)
+        {
+            const structure_bsp *bsp = get_structure_bsp_for_rendering(bsp_index);
+            context.bsp_index = bsp_index;
+            context.geometry = g_render_structure_globals.render_geometry[bsp_index];
+            context.lightmap = g_render_structure_globals.lightmap_bsp_data[bsp_index];
+            context.materials = (const geometry_material *)bsp->materials.address;
+            context.instances = (const structure_instanced_geometry_instance *)bsp->instanced_geometry_instances.address;
+            context.definitions = g_collision_bsp_cache.users[get_current_thread_index()].entries[bsp_index].data;
+            context.instance_index = NONE;
+            context.definition = nullptr;
+        }
+        if (instance_index != context.instance_index)
+        {
+            context.instance_index = instance_index;
+            context.instance = &context.instances[instance_index];
+            long definition_index = context.instance->definition_index;
+            if (!context.definition || definition_index != context.definition_index)
+            {
+                context.definition_index = definition_index;
+                context.definition = &context.definitions[definition_index];
+                context.mesh = &((const s_mesh *)context.geometry->meshes.address)[(unsigned short)context.definition->mesh_index];
+            }
+        }
+        const s_render_geometry *geometry = context.geometry;
+        const geometry_material *materials = context.materials;
+        const structure_instanced_geometry_instance *instance = context.instance;
+        const structure_instanced_geometry_definition *definition = context.definition;
+        long definition_index = context.definition_index;
         if (bsp_index != g_render_structure_globals.stack_b[5])
         {
             g_render_structure_globals.stack_b[5] = bsp_index;
@@ -1733,6 +1773,8 @@ extern "C" void structure_renderer_render_instance_part(long part_index, long mo
         }
         if (definition_index != g_render_structure_globals.cached_definition_index)
         {
+            const s_compression_info *compression =
+                &((const s_compression_info *)geometry->compression_info.address)[(unsigned short)definition->compression_index];
             render_mesh_submit_compression(compression);
             g_render_structure_globals.cached_definition_index = definition_index;
         }
@@ -1746,12 +1788,12 @@ extern "C" void structure_renderer_render_instance_part(long part_index, long mo
         option.cluster_index = 0;
         union { unsigned short value; s_cluster_reference option; } invalid;
         invalid.value = 0xffff;
-        long cubemap_index = ((structure_instanced_geometry_instance *)bsp->instanced_geometry_instances.address)[instance_part->instance_index].cubemap_index;
+        long cubemap_index = instance->cubemap_index;
         render_method_submit_set_structure_data(true, bsp_index, invalid.option, instance_part->instance_index,
             option, cubemap_index, option, cubemap_index, 1.0f, 0, instance_part->instance_index, 0);
-        const s_mesh *mesh = &((const s_mesh *)geometry->meshes.address)[(unsigned short)definition->mesh_index];
+        const s_mesh *mesh = context.mesh;
         const s_render_part *part = &((const s_render_part *)mesh->parts.address)[instance_part->part_index];
-        mode = structure_renderer_setup_instance_lighting(mode, bsp_index, lightmap,
+        mode = structure_renderer_setup_instance_lighting(mode, bsp_index, context.lightmap,
             geometry, mesh,
             part, materials,
             instance_part, instance);
@@ -1784,6 +1826,14 @@ extern "C" void structure_renderer_render_instance_part(long part_index, long mo
     }
     c_render_method_data::m_valid = false;
     render_method_submit_valid();
+}
+}
+
+// @address 0x175490 structure_renderer_render_instance_part
+extern "C" void structure_renderer_render_instance_part(long part_index, long mode, long count)
+{
+    s_render_structure_instance_part_context context;
+    render_structure_draw_instance_part(context, part_index, mode, count);
 }
 
 // @address 0x162958 ?submit_visibility@c_structure_renderer@@SAX_N@Z
@@ -2237,6 +2287,9 @@ void c_structure_renderer::render_decorators()
 
             const c_rasterizer_vertex_buffer *instance_buffer = render_geometry_get_vertex_buffer(
                 &bsp->decorator_instance_buffer, group.instance_buffer_index);
+            if (!instance_buffer || instance_buffer->get_d3d_buffer() == 0 ||
+                (unsigned long)instance_buffer->get_declaration() >= c_rasterizer_vertex_buffer::k_number_of_vertex_buffer_declarations)
+                continue;
             rasterizer_set_vertex_stream_with_offset(instance_buffer, group.instance_buffer_offset);
             // The first component of the culling center is also the last component of shader constant 241.
             const real_vector4d instance_constants[] = {

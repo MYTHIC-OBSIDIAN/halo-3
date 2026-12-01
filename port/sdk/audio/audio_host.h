@@ -12,13 +12,19 @@ typedef struct port_audio_sink {
     void (*close)(void);
 } port_audio_sink;
 
-// Opens a device sink: the backend named (`forced`: "pulse", "alsa", "pipe", "winmm"), or the first that works.
+// Opens a device sink: the backend named (`forced`: "pulse", "alsa", "pipe", "wasapi", "winmm"), or the first that works.
 int port_audio_host_open(const char *forced, unsigned channels, port_audio_sink *sink);
 
 void port_audio_host_thread_start(void (*main)(void));
 void port_audio_host_thread_join(void);
 void port_audio_host_sleep_us(unsigned microseconds);
 unsigned long long port_audio_host_time_us(void);
+
+void port_audio_host_wake_init(void);
+void port_audio_host_wake_close(void);
+unsigned port_audio_host_wake_seq(void);
+void port_audio_host_wake_signal(void);
+void port_audio_host_wake_wait(unsigned seq, unsigned timeout_ms);
 
 void *port_audio_host_file_create(const char *path);
 int port_audio_host_file_write(void *file, const void *data, unsigned bytes);

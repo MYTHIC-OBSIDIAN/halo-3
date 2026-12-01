@@ -1,4 +1,5 @@
 // interfacelibxbox/start_menu_settings.obj: from the records 0x4ae8c0 0x4ae980 0x4b5a88 0x4b5a98 0x4b5b80 0x4b5c60 0x4b5d48 0x4b5e30 0x4b5f18 0x4b5f38 0x4b5f90 0x4b5fd0 0x4b6018 0x4b60c0 0x4b61a8 0x4b6380 0x4b6558 0x4b6640 0x4b6688 0x4b6708 0x4b6908 0x4b6a58 0x4b6c60 0x4b6d80 0x4b7040 0x4b7140 0x4b7280 0x4b7348 0x4b9028 0x4b9030 0x4b9150 0x4ba1d8 0x4ba2b0 0x4ba588
+// PC: the service record's Bungie Pro entry is named without a Bungie.net offer.
 #include "interface/c_player_marketplace.h"
 // @compiler xdk6130
 // @flags /TP /O2
@@ -105,6 +106,16 @@ bool parse_xml_look_sensitivity(void *widget, wchar_t *buffer, long buffer_lengt
             success = true;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: with no Bungie.net offer (Xbox LIVE's marketplace being out of reach) the service record's Bungie Pro entry
+    // keeps its name
+    if (!success && buffer != 0 && buffer_length > 0)
+    {
+        c_static_wchar_string<256> name(L"BUNGIE PRO");
+        name.copy_to(buffer, buffer_length);
+        success = true;
+    }
+#endif
     return success;
 }
 

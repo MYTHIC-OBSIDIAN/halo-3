@@ -42,6 +42,7 @@
 #include "networking/online/online_files.h"
 #include "networking/online/online_file_work_item_types.h"
 #include "networking/tools/network_blf.h"
+#include "networking/tools/network_blf_payload.h"
 #include "networking/logic/storage/network_http_buffer_url.h"
 #include <new>
 #include "networking/logic/storage/network_http_blf_simple_downloader.h"

@@ -1146,10 +1146,14 @@ extern "C" void gui_screen_download_widget_update(c_gui_screen_download_widget *
 }
 
 
-// @address 0xa33f80 g_game_results_incremental_storage
+// @address 0xa33f80 g_current_game_results
 static __forceinline void simulation_view_game_results_get_incremental(s_game_results_incremental *incremental)
 {
-    s_game_results_incremental_storage *results = &g_game_results_incremental_storage;
+    const c_game_results *results = &g_current_game_results;
+    static_assert(sizeof(results->players) == sizeof(incremental->players), "players size mismatch");
+    static_assert(sizeof(results->statistics) == sizeof(incremental->statistics), "statistics size mismatch");
+    static_assert(sizeof(results->teams) == sizeof(incremental->teams), "teams size mismatch");
+    static_assert(sizeof(results->entries) == sizeof(incremental->machines), "machines size mismatch");
     incremental->summary_valid = results->summary_valid;
     incremental->summary_value = results->end_reason;
     incremental->finish_valid = results->finish_valid;

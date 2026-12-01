@@ -1,3 +1,5 @@
+// PC: the vehicle create_object placement local holds a whole object_placement_data
+// (0x184 bytes), not the 360's 0x180-byte prefix, which object_placement_data_new overran.
 // networkinglibxbox/simulation_game_projectiles.obj: from the records 0x42e8c0 0x434458 0x434748 0x4353b8 0x435bb8 0x435bc8 0x435bd8 0x435be8 0x435c30 0x435c40 0x435c50 0x435c60 0x435c70 0x435c78 0x435c98 0x435ca8 0x435cb0 0x435e60 0x435ed8 0x435f00 0x4360e0 0x436120 0x436170 0x4361f8 0x436258 0x4362c8 0x436400 0x436588 0x436600 0x436650 0x436750 0x436808 0x436818 0x436878 0x436918 0x4369f8 0x436bd0 0x436c00 0x436c10 0x436c70 0x436d50 0x436e80 0x4370b0 0x4370b8 0x4370c8 0x437128 0x437240 0x437340 0x437450 0x437458 0x437460 0x4374c0 0x4375f0 0x437720 0x4378a0 0x4378b8 0x437900 0x709f78 0x70c868
 // @flags /TP /O2 /Oc
 #include "simulation/game_interface/simulation_game_projectiles.h"
@@ -231,8 +233,18 @@ long c_simulation_vehicle_entity_definition::create_object(long p1, const void *
     unsigned char b;
     char pad15c[0x180 - 0x15c];
 };
+#if !defined(_XBOX) || defined(__clang__)
+  // PC: object_placement_data is 0x184 bytes and object_setup_placement_data / object_placement_data_new fill all of
+  // it, 4 bytes past the 0x180 the 360 reserved here. On the 360 they landed in unused stack; on x64 they cleared
+  // the low half of a saved register, so a client creating a Forge or map-variant vehicle crashed in
+  // create_game_entity on a null `this`. The local is a whole placement, with the same fields at the same offsets.
+  alignas(object_placement_data) char storage[sizeof(object_placement_data)];
+  typedef char vehicle_placement_storage_size[(sizeof(object_placement_data) >= sizeof(s_projectile_placement)) ? 1 : -1];
+  s_projectile_placement &local = *(s_projectile_placement *)storage;
+#else
   // match: 0x4353b8: the 0x180-byte placement prefix is reserved on the stack.
   s_projectile_placement local;
+#endif
   local.a = 0;
   local.b = 0;
   if (thing->definition_index != -1 && tag_try_and_get_unsafe(0x76656869, thing->definition_index) != 0)

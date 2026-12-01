@@ -39,6 +39,7 @@
 #include "bitmaps/bitmap_data.h"
 #include "bitmaps/bitmaps.h"
 #include <xtl.h>
+#include <math.h>
 #include <string.h>
 #include "interface/chud/chud_draw.h"
 #include "interface/interface_constants.h"
@@ -66,6 +67,9 @@
 #include "render/views/player_view_types.h"
 #include "rasterizer/rasterizer_vertex_definitions.h"
 #include "render_methods/render_method_definitions.h"
+#include "text/draw_string.h"
+#include "text/font_package_types.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
 
 // @address 0x10b0 k_font_cache_vtable
 
@@ -1067,6 +1071,51 @@ static __forceinline void rasterizer_text_texture_unlock(long handle)
         D3DTexture_UnlockRect(d3d_texture, 0);
 }
 
+struct s_rasterizer_text_ink_bounds
+{
+    bool measured;
+    real_rectangle2d bounds;
+};
+
+static s_rasterizer_text_ink_bounds g_rasterizer_text_ink_bounds[512];
+
+static const real_rectangle2d &rasterizer_text_get_ink_bounds(
+    c_font_cache *font_cache, e_font_id font, utf32 character, long hardware_index)
+{
+    s_rasterizer_text_ink_bounds &entry = g_rasterizer_text_ink_bounds[hardware_index];
+    if (!entry.measured)
+    {
+        entry.measured = true;
+        const s_font_character *metrics =
+            g_rasterizer_text_glyph_cache.entries[hardware_index].font_character_pointer;
+        unsigned short pixels[16384];
+        if (metrics && metrics->width > 0 && metrics->height > 0 &&
+            metrics->width * metrics->height <= (int)(sizeof(pixels) / sizeof(*pixels)) &&
+            font_cache->get_pixels(font, character, metrics, pixels))
+        {
+            long left = metrics->width, top = metrics->height;
+            long right = 0, bottom = 0;
+            for (long y = 0; y < metrics->height; ++y)
+                for (long x = 0; x < metrics->width; ++x)
+                    if (pixels[y * metrics->width + x] & 0xf000)
+                    {
+                        if (x < left)
+                            left = x;
+                        if (y < top)
+                            top = y;
+                        if (right <= x)
+                            right = x + 1;
+                        if (bottom <= y)
+                            bottom = y + 1;
+                    }
+            set_rectangle2d_corners(&entry.bounds, (float)left, (float)right, (float)top, (float)bottom);
+        }
+        else
+            entry.bounds = {};
+    }
+    return entry.bounds;
+}
+
 // @address 0x4550d0 rasterizer_text_allocate_and_upload_glyph
 extern "C" long rasterizer_text_allocate_and_upload_glyph(
     c_font_cache *font_cache, e_font_id font, utf32 character, unsigned long key, long data_index, const s_font_character *font_character)
@@ -1131,6 +1180,7 @@ extern "C" long rasterizer_text_allocate_and_upload_glyph(
     }
     s_hardware_character *hardware_character = &g_rasterizer_text_glyph_cache.entries[g_rasterizer_text_glyph_cache.tail_index];
     long hardware_character_index = g_rasterizer_text_glyph_cache.tail_index;
+    g_rasterizer_text_ink_bounds[hardware_character_index].measured = false;
     if (!g_font_globals.disabled)
         font_cache->character_data_set_hardware_block_index((e_character_data_index)data_index, g_rasterizer_text_glyph_cache.tail_index);
     hardware_character->key = key;
@@ -1201,6 +1251,29 @@ static __forceinline real_vector2d rasterizer_text_get_aspect_ratio_scaling()
     return g_interface_aspect_ratio_scaling;
 }
 
+static int rasterizer_text_conduit_size(long font)
+{
+    switch (font)
+    {
+    case 1: case 2: case 3: case 4: case 6: case 8: case 9:
+        break;
+    default:
+        return 0;
+    }
+    const s_font_header *header = font_get_header(font);
+    if (!header)
+        return 0;
+    if (!strcmp(header->name, "conduit-16"))
+        return 16;
+    if (!strcmp(header->name, "conduit-18"))
+        return 18;
+    if (!strcmp(header->name, "conduit-23"))
+        return 23;
+    if (!strcmp(header->name, "conduit-32"))
+        return 32;
+    return 0;
+}
+
 // @address 0x455a58 ?render_glyphs_with_color_and_offset@c_rasterizer_draw_string@@AAA_NPAVc_font_cache@@KPBTreal_vector2d@@@Z
 bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache *font_cache, unsigned long color, const real_vector2d *offset)
 {
@@ -1213,6 +1286,9 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
         float scale = get_scale_internal();
         float cosine_rotation = m_cosine;
         real_vector2d render_scale = rasterizer_text_get_aspect_ratio_scaling();
+        const int conduit_size = port_ui_hd_text_enabled() ? rasterizer_text_conduit_size(texture_index) : 0;
+        const unsigned int pixel_height = conduit_size > 0 && port_ui_hd_text_prepare_atlas()
+            ? (unsigned int)(conduit_size * scale * render_scale.j + 0.5f) : 0;
         rectangle2d bounds;
         if (c_player_view::get_current())
             bounds = c_player_view::get_current()->rasterizer_camera.window_pixel_bounds;
@@ -1224,11 +1300,16 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
         float inv_height = 1.0f / (float)(double)(bounds.y1 - window_y0);
         rasterizer_vertex_screen corners[4];
         rasterizer_vertex_screen out_vertices[384];
+        D3DTexture *hd_textures[64];
+        bool has_hd_glyphs = false;
         for (long i = 0; i < m_glyph_group_render_data.index_count; i++)
         {
             long hardware_index;
             utf32 character;
             character.character = m_glyph_group_render_data.glyphs[i].character;
+            // Halo 3 already advanced the cursor for spaces. They have no outline to draw.
+            if (pixel_height && (character.character == ' ' || character.character == 0xa0))
+                continue;
             if (!rasterizer_text_try_and_get_glyph(font_cache, (e_font_id)texture_index, character, true, 0, &hardware_index))
             {
                 success = false;
@@ -1243,13 +1324,97 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             float ty = m_glyph_group_render_data.glyphs[i].ty;
             float width = m_glyph_group_render_data.glyphs[i].width;
             float height = m_glyph_group_render_data.glyphs[i].height;
+            float right = width * scale + left;
+            float bottom = height * scale + top;
             float u_base = (float)(double)hardware_character->x + tx;
             float v_base = (float)(double)hardware_character->y + ty;
+            real_rectangle2d hd_uv;
+            D3DTexture *hd_texture = NULL;
+            if (pixel_height && character.character >= 0x20 && character.character < 0xe000 &&
+                hardware_character->font_character_pointer)
+            {
+                const s_font_character *metrics = hardware_character->font_character_pointer;
+                s_port_ui_hd_glyph hd = {};
+                hd_texture = port_ui_hd_text_glyph(pixel_height, character.character, &hd, &hd_uv);
+                if (hd_texture && hd.width > 0 && hd.height > 0 && render_scale.i > 0.0f && render_scale.j > 0.0f)
+                {
+                    // Place every HD vector glyph at its true undistorted FreeType size on Halo 3's exact
+                    // mathematical baseline (m_cursor.y = y + metrics->top * scale) and centered gently inside
+                    // Halo 3's exact character advance box so baselines are dead-flat and stroke weight is uniform.
+                    float off_i = offset->i * scale;
+                    float off_j = offset->j * scale;
+                    if (get_drop_shadow_style() == 2 && (off_i != 0.0f || off_j != 0.0f))
+                    {
+                        const float outline_px = 1.0f + (render_scale.j > 1.0f ? (render_scale.j - 1.0f) * 0.25f : 0.0f);
+                        const float max_i = outline_px / render_scale.i;
+                        const float max_j = outline_px / render_scale.j;
+                        if (off_i > max_i) off_i = max_i;
+                        else if (off_i < -max_i) off_i = -max_i;
+                        if (off_j > max_j) off_j = max_j;
+                        else if (off_j < -max_j) off_j = -max_j;
+                    }
+                    const float cursor_x = (off_i + x) - (float)metrics->bearing * scale - tx;
+                    float baseline_y = (off_j + y) + (float)metrics->top * scale - ty;
+                    const float gx_w = (float)hd.width / render_scale.i;
+                    const float gx_h = (float)hd.height / render_scale.j;
+                    const float gx_bx = (float)hd.bearing_x / render_scale.i;
+                    const float gx_by = (float)hd.bearing_y / render_scale.j;
+                    const float hd_adv = hd.advance / render_scale.i;
+                    const float orig_adv = (float)metrics->advance * scale;
+                    const float center_shift = (orig_adv - hd_adv) * 0.5f;
+                    float gx0 = cursor_x + center_shift + gx_bx;
+                    // If draw_string clipped only the negative left sidebearing at the start of a line (e.g. 'j'),
+                    // nudge the HD glyph onto the left margin instead of slicing its left edge off.
+                    const bool bearing_only_left_clip =
+                        tx > 0.0f && metrics->bearing < 0 && tx <= -(float)metrics->bearing * scale + 1.0f;
+                    if (bearing_only_left_clip && gx0 < left)
+                        gx0 = left;
+                    if (sine_rotation == 0.0f)
+                    {
+                        baseline_y = floorf(baseline_y * render_scale.j + 0.5f) / render_scale.j;
+                        gx0 = floorf(gx0 * render_scale.i + 0.5f) / render_scale.i;
+                    }
+                    const float gx1 = gx0 + gx_w;
+                    const float gy0 = baseline_y - gx_by;
+                    const float gy1 = gy0 + gx_h;
+
+                    // Preserve any horizontal or vertical scissor clipping applied by draw_string.
+                    const bool clipped_left = tx > 0.0f && !bearing_only_left_clip;
+                    const bool clipped_right = tx + width < (float)metrics->width - 0.5f;
+                    const bool clipped_top = ty > 0.0f;
+                    const bool clipped_bottom = ty + height < (float)metrics->height - 0.5f;
+                    const float u0 = hd_uv.x0, u1 = hd_uv.x1, v0 = hd_uv.y0, v1 = hd_uv.y1;
+                    float cx0 = clipped_left && left > gx0 ? left : gx0;
+                    float cx1 = clipped_right && right < gx1 ? right : gx1;
+                    float cy0 = clipped_top && top > gy0 ? top : gy0;
+                    float cy1 = clipped_bottom && bottom < gy1 ? bottom : gy1;
+                    if (cx0 < cx1 && cy0 < cy1)
+                    {
+                        hd_uv.x0 = u0 + (u1 - u0) * ((cx0 - gx0) / gx_w);
+                        hd_uv.x1 = u0 + (u1 - u0) * ((cx1 - gx0) / gx_w);
+                        hd_uv.y0 = v0 + (v1 - v0) * ((cy0 - gy0) / gx_h);
+                        hd_uv.y1 = v0 + (v1 - v0) * ((cy1 - gy0) / gx_h);
+                        left = cx0;
+                        right = cx1;
+                        top = cy0;
+                        bottom = cy1;
+                    }
+                    else
+                    {
+                        hd_texture = NULL;
+                    }
+                }
+            }
+            if (pixel_height)
+            {
+                hd_textures[triangle_count / 2] = hd_texture;
+                has_hd_glyphs |= hd_texture != NULL;
+            }
             corners[0].color = corners[1].color = corners[2].color = corners[3].color = color;
             corners[0].x = corners[3].x = left;
-            corners[1].x = corners[2].x = width * scale + left;
+            corners[1].x = corners[2].x = right;
             corners[0].y = corners[1].y = top;
-            corners[2].y = corners[3].y = height * scale + top;
+            corners[2].y = corners[3].y = bottom;
             if (sine_rotation != k_rasterizer_text_zero)
             {
                 float delta_x;
@@ -1274,6 +1439,13 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             corners[1].u = corners[2].u = (u_base + width) * g_rasterizer_text_glyph_cache.texture_scale_x;
             corners[0].v = corners[1].v = v_base * g_rasterizer_text_glyph_cache.texture_scale_y;
             corners[2].v = corners[3].v = (v_base + height) * g_rasterizer_text_glyph_cache.texture_scale_y;
+            if (hd_texture)
+            {
+                corners[0].u = corners[3].u = hd_uv.x0;
+                corners[1].u = corners[2].u = hd_uv.x1;
+                corners[0].v = corners[1].v = hd_uv.y0;
+                corners[2].v = corners[3].v = hd_uv.y1;
+            }
             rasterizer_scale_screen_vertices(corners, 4, &render_scale);
             float x_scale = inv_width * 2.0f;
             float y_scale = inv_height * 2.0f;
@@ -1295,8 +1467,28 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             out_vertices[vertex_index + 5] = corners[3];
             triangle_count += 2;
         }
-        if (success ? triangle_count > 0 : false)
-            c_rasterizer::draw_textured_screen_triangle_list(out_vertices, triangle_count);
+        if (success && triangle_count > 0)
+        {
+            if (!has_hd_glyphs)
+                c_rasterizer::draw_textured_screen_triangle_list(out_vertices, triangle_count);
+            else
+            {
+                texture_bindings bindings;
+                const c_rasterizer_texture_ref bitmap = rasterizer_text_texture_ref_get(bindings.invalid);
+                const long glyph_count = triangle_count / 2;
+                for (long first = 0; first < glyph_count;)
+                {
+                    D3DTexture *texture = hd_textures[first];
+                    long end = first + 1;
+                    while (end < glyph_count && hd_textures[end] == texture)
+                        ++end;
+                    c_rasterizer::set_sampler_texture(0, texture ? c_rasterizer_texture_ref(texture) : bitmap);
+                    c_rasterizer::draw_textured_screen_triangle_list(out_vertices + first * 6, (end - first) * 2);
+                    first = end;
+                }
+                c_rasterizer::set_sampler_texture(0, bitmap);
+            }
+        }
     }
     return success;
 }

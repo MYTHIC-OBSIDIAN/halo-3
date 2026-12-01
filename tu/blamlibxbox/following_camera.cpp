@@ -36,6 +36,9 @@
 #include "units/vehicle_alien_scout_definitions.h"
 #include "motor/mover_inline.h"
 #include "math/real_math_trigonometry.h"
+#include "game/game_time_types.h"
+#include "camera/camera_mode_types.h"
+#include "camera/director_globals_types.h"
 
 extern "C" {
 // @address 0x7939c4 k_following_camera_fov_min
@@ -238,6 +241,107 @@ static __forceinline bool following_camera_unit_desires_tight_camera_track(long 
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/sdk/d3d/null_device.cpp): whether the frames between two ticks are drawn interpolated (HALO3_FPS above 30).
+extern "C" unsigned long port_d3d_frame_interpolation(void);
+
+namespace {
+// tmp/probe (GAME-CHANGES "High-Hz camera"): per user, the velocity of the unit the camera follows at the last two
+// ticks (following_camera_display_velocity).
+struct s_following_camera_velocity
+{
+    bool valid;                 // false: nothing recorded
+    long time;                  // the game time of current
+    long unit_index;
+    real_vector3d previous;     // the unit's velocity at the tick before
+    real_vector3d current;      // and at this tick
+};
+s_following_camera_velocity g_following_camera_velocities[4]; // zero (.bss): nothing recorded
+}
+
+// tmp/probe (GAME-CHANGES "High-Hz camera"): the velocity the acceleration offset follows (camera_acceleration). update
+// runs every main-loop pass and moves m_acceleration_offset toward a target made from the unit's velocity, which
+// changes only on ticks: with frames drawn between ticks the target jumps at every tick and the offset, chasing it at
+// its rate, zigzags 3-5 mm about its path once a tick (a 30 Hz shake of a Banshee's or Chopper's camera at 240 Hz).
+// With frames between ticks drawn interpolated, the target follows the velocity as interpolated for the frame (the
+// previous tick's and this tick's, by the tick's leftover: the time the frame shows the vehicle at), so it moves
+// smoothly; at HALO3_FPS=30 it is the console's. The command's own velocity (the observer's) is unchanged.
+static void following_camera_display_velocity(long user_index, long unit_index, const real_vector3d *velocity,
+    real_vector3d *result)
+{
+    *result = *velocity;
+    if (user_index < 0 || user_index >= 4 || port_d3d_frame_interpolation() == 0 || game_time_globals == 0 ||
+        !game_time_globals->initialized)
+        return;
+    s_following_camera_velocity *entry = &g_following_camera_velocities[user_index];
+    const long time = game_time_globals->time;
+    if (!entry->valid || entry->unit_index != unit_index || time < entry->time) {
+        // another unit, or game time went back (a revert, a new map): nothing to blend from
+        entry->valid = true;
+        entry->unit_index = unit_index;
+        entry->time = time;
+        entry->previous = *velocity;
+        entry->current = *velocity;
+        return;
+    }
+    if (time != entry->time) {
+        // a new tick; after more than one in a pass (a stall) the velocity before it is not known
+        entry->previous = time - entry->time == 1 ? entry->current : *velocity;
+        entry->current = *velocity;
+        entry->time = time;
+    }
+    float t = game_time_globals->leftover_ticks;
+    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    result->i = entry->previous.i + (entry->current.i - entry->previous.i) * t;
+    result->j = entry->previous.j + (entry->current.j - entry->previous.j) * t;
+    result->k = entry->previous.k + (entry->current.k - entry->previous.k) * t;
+}
+
+// tmp/probe (GAME-CHANGES "High-Hz camera"): the offset the following camera of a user's director added to its
+// command's position (world space; update moves it every main-loop pass), for the render-side interpolation
+// (tmp/probe/extra/high_hz_interpolation.cpp, camera_anchor), which blends only the tick-driven rest. False when the
+// director's camera is another. The observer has a valid result for a user only from the commands of that user's
+// director's camera, so the director has made its camera.
+bool following_camera_get_user_acceleration_offset(long user_index, real_vector3d *offset)
+{
+    if (tls_director_globals() == 0)
+        return false;
+    c_director *director = director_get(user_index);
+    const c_camera *camera = director != 0 ? director->get_camera() : 0;
+    if (camera == 0 || camera->get_type() != _camera_mode_following)
+        return false;
+    *offset = *static_cast<const c_following_camera *>(camera)->get_acceleration_offset();
+    return true;
+}
+
+// The vehicle-relative pitch range player_control_modify_desired_angles keeps a user's look in: when the camera of
+// the unit the user's unit rides (unit_get_camera_info: a vehicle seat) has a pitch range and not flag 1, the look is
+// clamped to it in that unit's frame (object_get_orientation) every main-loop pass. That unit and the range, for the
+// first-person or following camera of the user's director (whose forward is the look); false otherwise. Render-side
+// (tmp/probe/extra/high_hz_interpolation.cpp, vehicle_pitch_range_turn): the frame is a tick pose, so a look held at
+// the limit of a tilting vehicle follows it once a tick.
+bool player_look_get_user_vehicle_pitch_range(long user_index, long *vehicle_index, real_bounds *range)
+{
+    if (tls_director_globals() == 0)
+        return false;
+    c_director *director = director_get(user_index);
+    const c_camera *camera = director != 0 ? director->get_camera() : 0;
+    if (camera == 0 || (camera->get_type() != _camera_mode_following && camera->get_type() != _camera_mode_first_person))
+        return false;
+    const long unit_index = camera->get_target();
+    if (unit_index == -1 || object_try_and_get_and_verify_type(unit_index, 0x1003) == 0)
+        return false;
+    s_unit_camera_info info;
+    unit_get_camera_info(unit_index, &info);
+    if (info.camera == 0 || (info.camera->flags & 1) != 0 || info.unit_index == unit_index ||
+        (info.camera->pitch_range.upper == 0.0f && info.camera->pitch_range.lower == 0.0f))
+        return false;
+    *vehicle_index = info.unit_index;
+    *range = info.camera->pitch_range;
+    return true;
+}
+#endif
+
 static __forceinline float following_camera_sine(float angle)
 {
     return (float)sin((double)angle);
@@ -377,8 +481,15 @@ void c_following_camera::update(long user_index, float seconds, s_observer_comma
     if (camera_info.unit_index != -1 && camera_info.camera && camera_info.camera->camera_acceleration.count())
     {
         real_vector3d *offset_vector = &m_acceleration_offset;
+#if !defined(_XBOX) || defined(__clang__)
+        real_vector3d velocity;
+        following_camera_display_velocity(user_index, camera_info.unit_index, &result->velocity, &velocity);
+        following_camera_update_acceleration(seconds, offset_vector, &result->forward, &result->up, &velocity,
+            camera_info.camera->camera_acceleration.begin());
+#else
         following_camera_update_acceleration(seconds, offset_vector, &result->forward, &result->up, &result->velocity,
             camera_info.camera->camera_acceleration.begin());
+#endif
         point_from_line3d(&result->position, offset_vector, 1.0f, &result->position);
     }
     if (camera_info.unit_index != -1)

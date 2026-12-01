@@ -6,6 +6,16 @@
 #include "cache/restricted_memory_layout.h"
 #include "multithreading/synchronization.h"
 
+// The MSVC-ABI ELF target also defines _WIN32.
+extern __declspec(thread)
+#if defined(__ELF__) && __SIZEOF_POINTER__ == 8
+    __attribute__((tls_model("local-exec")))
+#endif
+    char *g_restricted_address[];
+
+void rasterizer_main_initialize_render_thread_wake();
+void rasterizer_main_wake_render_thread();
+
 class c_restricted_memory;
 extern "C" void threads_unlock_restricted_region(s_field_layout *region);
 void game_state_call_before_load_procs();
@@ -148,19 +158,35 @@ public:
     }
     bool mirror_locked_for_current_thread();
     void *lock_mirror() { return internal_lock_mirror(true); }
-    void *try_and_lock_mirror() { return internal_lock_mirror(false); }
-    void unlock_mirror() { internal_unlock_mirror(true); }
-    bool wait_for_available_mirror(unsigned long timeout) const
+    void *try_and_lock_mirror()
     {
-        unsigned long start = GetTickCount();
-        long mirror_index = m_mirror_readers.peek() % m_mirror_count;
-        unsigned long elapsed = 0;
-        while (!m_mirrors[mirror_index].valid.peek() && elapsed < timeout)
+        if (m_mirror_count <= 0)
+            return 0;
+
+        // internal_lock_mirror always blocks on the section, including during an overwrite.
+        s_mirror_slot &slot = m_mirrors[m_mirror_readers.peek() % m_mirror_count];
+        void *address = slot.section->try_and_lock();
+        if (!address)
+            return 0;
+
+        m_primary_locked.set(1);
+        if (slot.valid.set(0) != 0)
         {
-            mirror_index = m_mirror_readers.peek() % m_mirror_count;
-            elapsed = GetTickCount() - start;
+            m_primary_readers.increment();
+            set_user_addresses_internal(static_cast<unsigned char *>(address));
+            return address;
         }
-        return m_mirrors[mirror_index].valid.peek() != 0;
+
+        m_primary_locked.set(0);
+        slot.section->unlock();
+        return 0;
+    }
+    void unlock_mirror() { internal_unlock_mirror(true); }
+    // A readiness hint. The claim rechecks validity under the slot lock.
+    bool has_available_mirror() const
+    {
+        const long mirror_count = m_mirror_count;
+        return mirror_count > 0 && m_mirrors[m_mirror_readers.peek() % mirror_count].valid.peek() != 0;
     }
 
     long add_member(const char *name, const char *type, unsigned int size, long alignment_bits,

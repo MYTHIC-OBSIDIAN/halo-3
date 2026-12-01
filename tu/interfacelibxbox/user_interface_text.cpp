@@ -1011,12 +1011,89 @@ static __forceinline void user_interface_text_apply_origin(c_rasterizer_draw_str
     }
 }
 
+static bool match_xbox_live_at(const wchar_t *p)
+{
+    if (!p)
+        return false;
+    static const char k_lower[9] = { 'x', 'b', 'o', 'x', ' ', 'l', 'i', 'v', 'e' };
+    static const char k_upper[9] = { 'X', 'B', 'O', 'X', ' ', 'L', 'I', 'V', 'E' };
+    for (long i = 0; i < 9; ++i)
+    {
+        wchar_t ch = p[i];
+        if (ch == 0)
+            return false;
+        if (i == 4)
+        {
+            if (ch != L' ' && ch != (wchar_t)0x00A0)
+                return false;
+        }
+        else if (ch != (wchar_t)k_lower[i] && ch != (wchar_t)k_upper[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool is_ascii_alpha_wchar(wchar_t ch)
+{
+    return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z');
+}
+
+static const wchar_t *rebrand_xbox_live_text(const wchar_t *src, wchar_t *dst, long dst_cap)
+{
+    if (!src || !dst || dst_cap <= 1)
+        return src;
+    bool found = false;
+    for (const wchar_t *p = src; *p != 0; ++p)
+    {
+        if ((*p == L'X' || *p == L'x') && match_xbox_live_at(p))
+        {
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return src;
+    long out = 0;
+    const wchar_t *p = src;
+    while (*p != 0 && out + 1 < dst_cap)
+    {
+        if ((*p == L'X' || *p == L'x') && match_xbox_live_at(p))
+        {
+            // "an Xbox Live" -> "a SlopBox Live" ("An" -> "A", "AN" -> "A")
+            if (out >= 3 &&
+                (dst[out - 1] == L' ' || dst[out - 1] == (wchar_t)0x00A0) &&
+                (dst[out - 2] == L'n' || dst[out - 2] == L'N') &&
+                (dst[out - 3] == L'a' || dst[out - 3] == L'A') &&
+                (out == 3 || !is_ascii_alpha_wchar(dst[out - 4])))
+            {
+                wchar_t space = dst[out - 1];
+                dst[out - 2] = space;
+                out -= 1;
+            }
+            const wchar_t *repl = (p[1] == L'B') ? L"SLOPBOX LIVE" : L"SlopBox Live";
+            while (*repl != 0 && out + 1 < dst_cap)
+                dst[out++] = *repl++;
+            p += 9;
+        }
+        else
+        {
+            dst[out++] = *p++;
+        }
+    }
+    dst[out] = 0;
+    return dst;
+}
+
 // match: 0x492c20: inline_depth(0) keeps c_draw_string::set_shadow_color a call; default depth inlines it
 #pragma inline_depth(0)
 // @address 0x492c20 user_interface_text_render
 extern "C" void user_interface_text_render(const s_user_interface_text_render_data *data, const rectangle2d *viewport)
 {
-    const wchar_t *text = static_cast<const s_gui_text_widget_extra_large_render_data *>(data)->text;
+    const wchar_t *raw_text = static_cast<const s_gui_text_widget_extra_large_render_data *>(data)->text;
+    wchar_t rebranded_text[1024];
+    const wchar_t *text = rebrand_xbox_live_text(raw_text, rebranded_text, 1024);
     c_rasterizer_draw_string rasterizer_draw;
     c_draw_string &draw = rasterizer_draw;
     c_font_cache cache;
@@ -1043,6 +1120,55 @@ extern "C" void user_interface_text_render(const s_user_interface_text_render_da
     draw.m_scale = data->scale;
     user_interface_text_set_real_bounds(&draw, &bounds, &clip);
     draw.m_flags.set(c_draw_string::_text_flag_precache, true);
+
+    const wchar_t *split = 0;
+    for (const wchar_t *p = text; p && *p != 0; ++p)
+    {
+        if (*p == (wchar_t)0xE406)
+        {
+            split = p;
+            break;
+        }
+    }
+    if (split != 0)
+    {
+        wchar_t left_text[1024];
+        long left_len = (long)(split - text);
+        const long left_cap = (long)(sizeof(left_text) / sizeof(left_text[0]));
+        if (left_len >= left_cap)
+            left_len = left_cap - 1;
+        for (long i = 0; i < left_len; ++i)
+            left_text[i] = text[i];
+        left_text[left_len] = 0;
+
+        const wchar_t *right_text = split + 1;
+        real_rectangle2d left_bounds = bounds;
+        real_rectangle2d left_clip = clip;
+        if (right_text[0] != 0)
+        {
+            draw.m_justification = _text_justification_right;
+            rectangle2d right_px_bounds;
+            if (draw.compute_wchar_string_bounds(&cache, right_text, &right_px_bounds, 0) &&
+                right_px_bounds.x1 > right_px_bounds.x0)
+            {
+                float max_left_x1 = (float)right_px_bounds.x0 - 12.0f * data->scale;
+                if (max_left_x1 < bounds.x0)
+                    max_left_x1 = bounds.x0;
+                if (max_left_x1 < left_bounds.x1)
+                    left_bounds.x1 = max_left_x1;
+                if (max_left_x1 < left_clip.x1)
+                    left_clip.x1 = max_left_x1;
+            }
+            user_interface_text_set_real_bounds(&draw, &bounds, &clip);
+            draw.c_draw_string::draw(&cache, right_text);
+        }
+
+        draw.m_justification = (e_text_justification)data->justification;
+        user_interface_text_set_real_bounds(&draw, &left_bounds, &left_clip);
+        draw.c_draw_string::draw(&cache, left_text);
+        return;
+    }
+
     draw.c_draw_string::draw(&cache, text);
 }
 
@@ -1083,6 +1209,8 @@ bool c_user_interface_text::compute_bounds_internal(c_font_cache *cache, long us
     else text[0] = 0;
     text[caret] = 0;
     user_interface_parse_string(0, text, 1024);
+    wchar_t rebranded_text[1024];
+    const wchar_t *measured_text = rebrand_xbox_live_text(text, rebranded_text, 1024);
     rectangle2d scaled_bounds;
     real_rectangle2d real_bounds;
     user_interface_text_real_bounds(bounds, &real_bounds);
@@ -1095,7 +1223,7 @@ bool c_user_interface_text::compute_bounds_internal(c_font_cache *cache, long us
     draw.m_flags.set(c_draw_string::_text_flag_wrap_horizontally, (m_flags & 4) != 0);
     user_interface_text_set_tabs(&draw, m_tabs, (short)m_tab_count);
     draw.set_bounds(&scaled_bounds);
-    return draw.compute_wchar_string_bounds(cache, text, caret_bounds, text_bounds);
+    return draw.compute_wchar_string_bounds(cache, measured_text, caret_bounds, text_bounds);
 }
 
 

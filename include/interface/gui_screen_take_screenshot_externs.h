@@ -34,7 +34,7 @@ struct D3DBaseTexture;
 extern "C" {
 long XGSetTextureHeader(unsigned long, unsigned long, unsigned long, long, long, long, long, long, long, D3DBaseTexture *, long *, long *);
 unsigned char main_screenshot_start_capture(
-    long width, long height, unsigned long texture_width, unsigned long texture_height, long buffer, long buffer_size, long volatile *lock);
+    long width, long height, unsigned long texture_width, unsigned long texture_height, void *buffer, long buffer_size, long volatile *lock);
 
 }
 

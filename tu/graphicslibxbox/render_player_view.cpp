@@ -190,7 +190,7 @@ __declspec(thread) render_player_view_camera_settings *g_player_view_camera_sett
 #include "effects/decal_definition_types.h"
 #include "effects/decal_system_types.h"
 #include "render/camera_fx_values.h"
-#include "interface/view_config_types.h"
+#include "../../port/probe/splitscreen_view.h"
 #include "scenario/scenario_structure_bsp_reference.h"
 #include "structures/structure_bsp_tag.h"
 #include "main/main_render_types.h"
@@ -220,11 +220,11 @@ __declspec(thread) render_player_view_camera_settings *g_player_view_camera_sett
 #include "memory/datum_index.h"
 struct s_transparent_sort_workspace {
     unsigned short pivot;
-    unsigned short front[1024];
-    unsigned short back[1024];
+    unsigned short front[c_transparency_renderer::k_maximum_transparent_count];
+    unsigned short back[c_transparency_renderer::k_maximum_transparent_count];
     unsigned short front_count, back_count;
-    unsigned short after_front[1024];
-    unsigned short after_back[1024];
+    unsigned short after_front[c_transparency_renderer::k_maximum_transparent_count];
+    unsigned short after_back[c_transparency_renderer::k_maximum_transparent_count];
     unsigned short after_front_count, after_back_count;
 };
 typedef char render_view_zoom_offset[(offsetof(s_player_control_globals, states) + offsetof(s_player_control_state, action) + offsetof(control,
@@ -367,6 +367,11 @@ void render_player_view_setup_albedo_targets(bool unused)
 
     unsigned long clear_target = 16;
     if (rasterizer_tiling_get_state()->enabled) clear_target = 17;
+#ifdef HALO3_64BIT
+    // Decorators replace only stencil bit 5. Clear the previous frame's object and
+    // first-person bits too, before the scope reads them as heat from surface 54.
+    clear_target |= 32;
+#endif
     c_rasterizer::refresh_tiling_render_targets();
     c_rasterizer::set_viewport(g_rasterizer_last_rectangles.viewport, 0.0f, 1.0f);
     c_rasterizer::set_scissor_rect(&g_rasterizer_last_rectangles.scissor);
@@ -459,8 +464,27 @@ extern "C" void render_player_view_initialize_window_bounds(const rectangle2d *w
 extern "C" void render_player_view_find_transparent_boundary(void *buffer, unsigned short first, unsigned short last, unsigned short *boundary)
 {
     unsigned short *indices = (unsigned short *)buffer;
-    unsigned short enabled[1024];
-    unsigned short disabled[1024];
+    if (last <= first) {
+        *boundary = first;
+        return;
+    }
+    const unsigned int count = (unsigned int)(last - first);
+    if (count > (unsigned int)c_transparency_renderer::k_maximum_transparent_count) {
+        // Safe in-place partition fallback when transparent count exceeds stack scratch.
+        unsigned short write = first;
+        for (unsigned short i = first; i < last; ++i) {
+            unsigned short value = indices[i];
+            if (c_transparency_renderer::transparents.m_storage[value].has_plane) {
+                for (unsigned short j = i; j > write; --j)
+                    indices[j] = indices[j - 1];
+                indices[write++] = value;
+            }
+        }
+        *boundary = write;
+        return;
+    }
+    unsigned short enabled[c_transparency_renderer::k_maximum_transparent_count];
+    unsigned short disabled[c_transparency_renderer::k_maximum_transparent_count];
     unsigned short disabled_count = 0;
     unsigned short enabled_count = 0;
     for (unsigned short i = first; i < last; ++i) {
@@ -826,7 +850,7 @@ void c_player_view::setup_camera(long user, long count, long index, long control
     camera->window_title_safe_pixel_bounds.y1 -= y;
     camera->window_title_safe_pixel_bounds.y0 -= y;
     bool widescreen = rasterizer_main_get_video_mode()->fIsWideScreen != 0;
-    antialiasing_mode = k_interface_splitscreen_view_configs[widescreen != false][count - 1][user].extra;
+    antialiasing_mode = splitscreen_view_config(widescreen, count, user).extra;
     window_type = 0;
     switch (count)
     {
@@ -1025,9 +1049,9 @@ extern "C" void render_player_view_sort_transparents()
 {
     unsigned short buckets[4];
     unsigned short boundary;
-    unsigned short indices[1024];
+    unsigned short indices[c_transparency_renderer::k_maximum_transparent_count];
     s_transparent_sort_workspace workspace;
-    c_sorter<s_transparent_types, 1024> &order = c_transparency_renderer::transparent_sorted_order;
+    c_sorter<s_transparent_types, c_transparency_renderer::k_maximum_transparent_count> &order = c_transparency_renderer::transparent_sorted_order;
     long first = c_transparency_renderer::m_markers[c_transparency_renderer::m_current_marker_index].first_transparent_index;
     unsigned long count = c_transparency_renderer::m_total_transparent_count;
     order.sort((bool (*)(short, short, const void *))render_transparents_test_sort_order, first);
@@ -1102,9 +1126,17 @@ extern "C" void render_player_view_setup_first_person_camera(c_first_person_view
     render_camera *camera = &first_person_view->rasterizer_camera;
     memcpy(camera, first_person_view->original_camera, sizeof(render_camera));
     float width = (float)(camera->window_pixel_bounds.y1 - camera->window_pixel_bounds.y0);
+#if !defined(_XBOX) || defined(__clang__)
+    // PC (port/GAME-CHANGES.md, "Custom resolutions"): 1.8 is the 360's full screen, 1152x640: a view wider than the
+    // screen is a split-screen one (2 or 3 players), whose weapon is drawn with less field of view. At a custom
+    // resolution the screen is wider than 1.8 (21:9) or narrower (16:9), so the test is against the screen itself.
+    const float split_aspect_ratio = (float)c_rasterizer::render_globals.width / (float)c_rasterizer::render_globals.height;
+#else
+    const float split_aspect_ratio = 1.8f;
+#endif
     if (width > 0.0001f)
     {
-        if ((float)(camera->window_pixel_bounds.x1 - camera->window_pixel_bounds.x0) / width > 1.8f)
+        if ((float)(camera->window_pixel_bounds.x1 - camera->window_pixel_bounds.x0) / width > split_aspect_ratio)
         {
             if (camera->window_pixel_bounds.y0 > 0)
                 camera->vertical_field_of_view *= 0.7f;
@@ -1778,6 +1810,51 @@ void c_player_view::render_first_person()
 
 // @address 0x177218 player_view_resolve_depth_of_field_source
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/GAME-CHANGES.md, "Custom resolutions"): the window's depth-of-field source (the scope screens' scene
+// texture), retail's arithmetic as player_view_resolve_depth_of_field_source had it inline: the quarter-size centre of
+// a width x height window around its title-safe centre (window pixels), cropped to the scene texture's 9:5.
+static void player_view_depth_of_field_source_bounds(int width, int height, real center_x, real center_y,
+    rectangle2d *resolve_bounds)
+{
+    real aspect_ratio = (real)width / (real)height;
+    resolve_bounds->x0 = (short)(center_x - (real)(width / 4));
+    resolve_bounds->x1 = (short)(center_x + (real)(width / 4));
+    resolve_bounds->y0 = (short)(center_y - (real)(height / 4));
+    resolve_bounds->y1 = (short)(center_y + (real)(height / 4));
+
+    int resolve_width = resolve_bounds->x1 - resolve_bounds->x0;
+    int resolve_height = resolve_bounds->y1 - resolve_bounds->y0;
+    if (aspect_ratio > 1.801f) {
+        int crop = (resolve_width - (int)floorf((real)resolve_height * 1.8f + 0.5f)) / 2;
+        resolve_bounds->x0 += crop;
+        resolve_bounds->x1 -= crop;
+    } else if (aspect_ratio < 1.7989999f) {
+        int crop = (resolve_height - (int)floorf((real)resolve_width * 0.5555556f + 0.5f)) / 2;
+        resolve_bounds->y0 += crop;
+        resolve_bounds->y1 -= crop;
+    }
+}
+
+// The sizes c_render_surface_group::create gives the scene texture (55: the region) and the depth it is resolved through
+// (53, 54: the region aligned to 32 pixels) for the full-screen view, the largest. At 1152x640 they are retail's 288x160
+// and 320x192. The region in the depth's 4x view is half the window's (g_antialiasing_mode 0, the only one Halo 3 uses).
+extern "C" void player_view_depth_of_field_source_extents(const rectangle2d *window_bounds, const rectangle2d *title_safe_bounds,
+    long *resolve_width, long *resolve_height, long *width, long *height)
+{
+    rectangle2d bounds;
+    player_view_depth_of_field_source_bounds(window_bounds->x1 - window_bounds->x0, window_bounds->y1 - window_bounds->y0,
+        (real)(title_safe_bounds->x1 - title_safe_bounds->x0) * 0.5f + (real)title_safe_bounds->x0 - (real)window_bounds->x0,
+        (real)(title_safe_bounds->y1 - title_safe_bounds->y0) * 0.5f + (real)title_safe_bounds->y0 - (real)window_bounds->y0,
+        &bounds);
+    const long x0 = bounds.x0 / 2, y0 = bounds.y0 / 2, x1 = bounds.x1 / 2, y1 = bounds.y1 / 2;
+    *width = x1 - x0;
+    *height = y1 - y0;
+    *resolve_width = ((x1 + 31) & ~31) - (x0 & ~31);
+    *resolve_height = ((y1 + 31) & ~31) - (y0 & ~31);
+}
+#endif
+
 extern "C" void player_view_resolve_depth_of_field_source(long user_index, const rectangle2d *window_bounds, bool unused)
 {
     if (!TEST_BIT(g_uses_scene_texture, 0))
@@ -1787,6 +1864,30 @@ extern "C" void player_view_resolve_depth_of_field_source(long user_index, const
     int height = window_bounds->y1 - window_bounds->y0;
     rectangle2d resolve_bounds = *window_bounds;
     const c_player_view *player_view = c_player_view::get_current();
+#if !defined(_XBOX) || defined(__clang__)
+    player_view_depth_of_field_source_bounds(width, height,
+        (real)(player_view->rasterizer_camera.window_title_safe_pixel_bounds.x1 -
+                  player_view->rasterizer_camera.window_title_safe_pixel_bounds.x0) * 0.5f
+            + (real)player_view->rasterizer_camera.window_title_safe_pixel_bounds.x0
+            - (real)player_view->rasterizer_camera.window_pixel_bounds.x0,
+        (real)(player_view->rasterizer_camera.window_title_safe_pixel_bounds.y1 -
+                  player_view->rasterizer_camera.window_title_safe_pixel_bounds.y0) * 0.5f
+            + (real)player_view->rasterizer_camera.window_title_safe_pixel_bounds.y0
+            - (real)player_view->rasterizer_camera.window_pixel_bounds.y0,
+        &resolve_bounds);
+
+    // the copy into the scene texture (55) is the texture's size, through the depth resolve's (53) texels: retail's
+    // 288x160 and 1 / 320x192 at 1152x640 (rasterizer_render_targets_screen_size)
+    const c_render_surface *scene_texture = g_rasterizer_surface_groups[55].get_specialized_surface((c_rasterizer::e_surface)55);
+    const c_render_surface *depth_resolve = g_rasterizer_surface_groups[53].get_specialized_surface((c_rasterizer::e_surface)53);
+    const real texel_width = 1.0f / (real)depth_resolve->description.width;
+    const real texel_height = 1.0f / (real)depth_resolve->description.height;
+    real x_offset = 0.0f;
+    real y_offset = 0.0f;
+    real x_extent = (real)scene_texture->description.width;
+    real y_extent = (real)scene_texture->description.height;
+    long depth_surface = 5;
+#else
     real aspect_ratio = (real)width / (real)height;
     real center_x = (real)(player_view->rasterizer_camera.window_title_safe_pixel_bounds.x1 -
                              player_view->rasterizer_camera.window_title_safe_pixel_bounds.x0) * 0.5f
@@ -1818,6 +1919,7 @@ extern "C" void player_view_resolve_depth_of_field_source(long user_index, const
     real x_extent = 288.0f;
     real y_extent = 160.0f;
     long depth_surface = 5;
+#endif
     switch (g_antialiasing_mode) {
     case 0:
         resolve_bounds.x0 /= 2;
@@ -1828,14 +1930,22 @@ extern "C" void player_view_resolve_depth_of_field_source(long user_index, const
     case 1:
         resolve_bounds.x0 /= 2;
         x_offset = 0.0f;
+#if !defined(_XBOX) || defined(__clang__)
+        x_extent = (real)scene_texture->description.width * 0.5f;
+#else
         x_extent = 144.0f;
+#endif
         resolve_bounds.x1 /= 2;
         break;
     case 3:
         resolve_bounds.x0 /= 2;
         depth_surface = 6;
         x_offset = 0.0f;
+#if !defined(_XBOX) || defined(__clang__)
+        x_extent = (real)scene_texture->description.width * 0.5f;
+#else
         x_extent = 144.0f;
+#endif
         resolve_bounds.x1 /= 2;
         break;
     }
@@ -1866,7 +1976,11 @@ extern "C" void player_view_resolve_depth_of_field_source(long user_index, const
     c_rasterizer::set_depth_stencil_surface(c_rasterizer::_surface_none);
     c_screen_postprocess::setup_rasterizer_for_postprocess(false);
     c_rasterizer::set_aliased_surface_as_texture(1, (c_rasterizer::e_surface)54);
+#if !defined(_XBOX) || defined(__clang__)
+    real_rectangle2d texcoords = { x_offset * texel_width, x_extent * texel_width, y_offset * texel_height, y_extent * texel_height };
+#else
     real_rectangle2d texcoords = { x_offset * 0.003125f, x_extent * 0.003125f, y_offset * 0.0052083335f, y_extent * 0.0052083335f };
+#endif
     c_rasterizer::set_depth_stencil_surface(c_rasterizer::_surface_none);
     c_screen_postprocess::copy(60, (c_rasterizer::e_surface)53, (c_rasterizer::e_surface)55, (c_rasterizer::e_sampler_filter_mode)1,
         (c_rasterizer::e_sampler_address_mode)1, k_game_engine_invalid_dead_point.z, 1000.0f, k_game_engine_invalid_dead_point.z, 1.0f, &texcoords);

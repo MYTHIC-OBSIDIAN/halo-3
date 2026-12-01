@@ -70,6 +70,12 @@ class c_font_cache;
 template <long k_maximum_count> class c_static_wchar_string;
 #include "saved_games/content_catalogue_types.h"
 #include "interface/gui_screen_pregame_selection_dependencies.h"
+#include "interface/user_interface_sound.h"
+#include "saved_games/content_item_types.h"
+
+// PC: built-in content (port/sdk/kernel/content.h: the map variants shipped beside the game) can be played but not
+// renamed or deleted; port/sdk/online/xlive_offline.cpp answers whether a package is such content.
+extern "C" int port_xcontent_read_only(unsigned long user_index, const void *content_data);
 
 
 
@@ -276,13 +282,13 @@ void c_gui_screen_pregame_selection::shift_subitem_menu()
     if (focus_list != 0 && item_list != 0 && first_group != 0 && second_group != 0) {
         long item_count = item_list->get_item_count(true);
         long indexed_count = item_list->get_item_count(false);
-        long steps = focus_list->m_focused_item_index - (indexed_count - 1) / 2 - focus_list->m_scroll_position;
-        long first = steps < 0 ? 0 : steps;
+        if (item_count == 0)
+            return;
+        long category_row = focus_list->m_focused_item_index - focus_list->m_scroll_position;
         long max_steps = item_count - indexed_count;
-        if (first > max_steps) steps = max_steps; else if (steps < 0) steps = 0;
-#if !defined(_XBOX) || defined(__clang__)
-        if (m_selection_type == _gui_selected_item_map && item_count >= 2) {
-            // Measure the slot pitch in display coordinates. Bitmap and text extents can overhang a slot.
+        long steps = PIN(category_row - (indexed_count - 1) / 2, 0L, max_steps);
+        if ((m_selection_type == _gui_selected_item_map || m_selection_type == _gui_selected_item_game_variant) && item_count >= 2) {
+            // Slot origins are already in render coordinates. Child icon and text bounds can overhang them.
             c_gui_widget *first_item = gui_widget_find_child_by_name(item_list, _gui_list_item_widget);
             c_gui_widget *next_item = gui_widget_get_next_sibling_of_type(first_item, _gui_list_item_widget);
             real_rectangle2d first_bounds;
@@ -294,7 +300,6 @@ void c_gui_screen_pregame_selection::shift_subitem_menu()
             offset_widget_recursive(second_group, 0.0f, row_spacing * (steps + indexed_count));
             return;
         }
-#endif
         long step_size;
         {
             /* bounds is a short-lived temporary used only to derive the item height */
@@ -399,9 +404,44 @@ bool c_gui_screen_pregame_selection::is_current_category_recent_items_list()
 class c_content_catalogue;
 
 
+// PC: whether a saved-game item is read-only (built-in) content: listed like the stock variants (the Built In hint, no
+// Options), never renamed or deleted. It is found in the catalogue of whichever signed-in player lists it.
+static bool gui_screen_pregame_selection_item_read_only(const c_gui_selected_item *item)
+{
+    char path[256];
+    if (item == 0 || item->get_location() != _gui_stored_item_location_saved_game_file || !item->get_file_path(path, 256))
+        return false;
+    for (long controller = 0; controller < 4; controller++) {
+        c_content_catalogue *catalogue = &content_catalogues().catalogues[controller];
+        if (!content_catalogue_has_storage_device(catalogue))
+            continue;
+        s_file_reference reference;
+        const long index = content_catalogue_find_item_by_file_reference(catalogue,
+            file_reference_create_from_path(&reference, path, false));
+        const s_content_item *content_item = index != -1 ? content_catalogue_try_and_get_item(catalogue, index) : 0;
+        if (content_item != 0)
+            return port_xcontent_read_only((unsigned long)controller, &content_item->content_data) != 0;
+    }
+    return false;
+}
+
+// PC: whether the focused item of the subitem list is read-only (built-in) content.
+static bool gui_screen_pregame_selection_focused_item_read_only(c_gui_screen_widget *screen, e_controller_index controller)
+{
+    (void)controller;
+    c_gui_list_widget *list = (c_gui_list_widget *)screen->get_child_widget(_gui_list_widget, _string_id_subitem);
+    c_gui_data *data = list != 0 ? list->get_data() : 0;
+    return gui_screen_pregame_selection_item_read_only(
+        data != 0 ? data->get_gui_selected_item(list->get_focused_element_handle()) : 0);
+}
+
 // @address 0x4ca3c8 ?begin_deletion_of_selected_item@c_gui_screen_pregame_selection@@QAAXW4e_controller_index@@@Z
 void c_gui_screen_pregame_selection::begin_deletion_of_selected_item(e_controller_index controller)
 {
+    if (gui_screen_pregame_selection_focused_item_read_only(this, controller)) {
+        user_interface_play_sound(_ui_sound_error, -1);
+        return;
+    }
     c_gui_list_widget *list = (c_gui_list_widget *)this->get_child_widget(_gui_list_widget, _string_id_subitem);
     if (list != 0) {
         c_gui_data *data = (list)->get_data();
@@ -975,6 +1015,14 @@ bool c_gui_screen_pregame_selection::handle_dialog_result(const c_dialog_result_
     {
     case _string_id_pregame_selection_item_options:
         handled = true;
+        // PC: built-in content keeps its name and description and cannot be deleted
+        if (gui_screen_pregame_selection_focused_item_read_only(this, dialog_result_message->get_controller())) {
+            if (dialog_result_message->get_dialog_result() == _gui_dialog_choice_first ||
+                dialog_result_message->get_dialog_result() == _gui_dialog_choice_second ||
+                dialog_result_message->get_dialog_result() == 2)
+                user_interface_play_sound(_ui_sound_error, -1);
+            break;
+        }
         switch (dialog_result_message->get_dialog_result())
         {
         case _gui_dialog_choice_first:
@@ -1004,6 +1052,10 @@ bool c_gui_screen_pregame_selection::handle_dialog_result(const c_dialog_result_
         break;
     case _string_id_pregame_selection_item_options_corrupt:
         handled = true;
+        if (gui_screen_pregame_selection_focused_item_read_only(this, dialog_result_message->get_controller())) {
+            user_interface_play_sound(_ui_sound_error, -1);
+            break;
+        }
         if (dialog_result_message->get_dialog_result() == _gui_dialog_choice_first && m_pending_delete_task == -1)
         {
             void *allocation = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);
@@ -1150,7 +1202,9 @@ extern "C" void gui_screen_pregame_selection_update_list_ui(c_gui_screen_pregame
                 (screen->m_current_category_datasource)->get_gui_selected_item(subitem_list->get_focused_element_handle());
             if (selected_item != 0)
             {
-                if (selected_item->get_location() == _gui_stored_item_location_built_in)
+                // PC: built-in content (the variants shipped with the game) reads Built In, as the stock ones do
+                if (selected_item->get_location() == _gui_stored_item_location_built_in ||
+                    gui_screen_pregame_selection_item_read_only(selected_item))
                 {
                     long string_id = -1;
                     if ((screen->m_current_category_datasource)->get_string_id_value(-1, _string_id_item_built_in, &string_id))
@@ -1350,6 +1404,11 @@ bool c_gui_screen_pregame_selection::handle_controller_input_message(const c_con
                         s_gui_selected_items_block metadata;
                         s_saved_game_item_metadata dialog_compact;
                         s_saved_game_item_metadata file_compact;
+                        // PC: built-in content has no Options, as the stock variants have none
+                        if (gui_screen_pregame_selection_item_read_only(item)) {
+                            handled = true;
+                            break;
+                        }
                         switch (item->get_location()) {
                         case 1: {
                             long dialog_name = item->get_enabled()

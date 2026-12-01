@@ -93,7 +93,11 @@ typedef struct _XBOX_KRNL_VERSION {
     unsigned short Qfe;
 } XBOX_KRNL_VERSION;
 
+#if defined(_XBOX) && !defined(__clang__)
 extern "C" __declspec(dllimport) XBOX_KRNL_VERSION XboxKrnlVersion;
+#else
+extern "C" XBOX_KRNL_VERSION XboxKrnlVersion;
+#endif
 #endif // !_XTL_ && !_WINBASE_
 
 #endif // CSERIES_CRT_XDK_H

@@ -1,3 +1,5 @@
+// PC: the host's calculated statistics (EXP, rank and grade) carry the launcher's rank,
+// grade and the least EXP they take, as Xbox LIVE's stats gave them, so every service record and player screen shows them.
 // networkinglibxbox/network_session_membership.obj: from the records 0x3c95c8 0x3c96c8 0x3c9730 0x3c9868 0x3c9928 0x3c99d8 0x3c9c08 0x3c9c78 0x3c9d48 0x3c9e28 0x3c9ec8 0x3c9f90 0x3c9fe0 0x3ca038 0x3ca0e0 0x3ca298 0x3ca380 0x3ca410 0x3ca610 0x3ca6c8 0x3ca8a0 0x3ca988 0x3caa48 0x3caad8 0x3cabf8 0x3cac90 0x3cace0 0x3cad38 0x3cb3f0 0x3cbbb0 0x3cbc88 0x3cbd38 0x3cbda0 0x3cbfd8 0x3cc0b0 0x3cc438 0x3cc510 0x3cc5e0 0x3cc6c0 0x3cc748
 // @flags /TP /O2 /Oc
 #include "cseries/crt_xdk.h"
@@ -687,6 +689,24 @@ void c_network_session_membership::update_player_configuration_from_host(long pl
     memset(&calculated_statistics, 0, sizeof(calculated_statistics));
     multiplayer_game_hopper_build_calculated_stats(&player->configuration.client.global_statistics,
         &player->configuration.client.hopper_statistics, &calculated_statistics);
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the launcher's rank and grade, which the player's configuration carries (bungienet_user bits 8..12 rank + 1,
+    // 13..14 grade: port/sdk/online/xlive_offline.cpp port_profile_rank_flags), with the least EXP they take, as the
+    // stats Xbox LIVE kept would give them; the rank the stats compute is not kept, as a Playlist Rank chosen with it
+    // need not be one the stats reach it with
+    {
+        const unsigned long flags = (unsigned long)player->configuration.client.bungienet_user;
+        const long rank = (long)((flags >> 8) & 0x1f) - 1, grade = (long)((flags >> 13) & 3);
+        if (rank >= 0 && rank < 14)
+        {
+            const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
+            calculated_statistics.global_valid = true;
+            calculated_statistics.experience = experience > 0 ? experience : 0;
+            calculated_statistics.experience_rank = rank;
+            calculated_statistics.experience_grade = grade;
+        }
+    }
+#endif
     if (memcmp(&calculated_statistics, &player->configuration.host.calculated_statistics, sizeof(s_calculated_player_statistics)) != 0) {
         memcpy(&player->configuration.host.calculated_statistics, &calculated_statistics, sizeof(s_calculated_player_statistics));
         increment_update();

@@ -11,7 +11,8 @@
 //
 // Backends, in order (HALO3_AUDIO_BACKEND forces one): Linux: PulseAudio / PipeWire-pulse through
 // libpulse-simple.so.0, ALSA through libasound.so.2 (both dlopened, 32-bit), then a pw-cat / pacat child process fed
-// through a pipe (no 32-bit library needed), then null. Windows: winmm waveOut (float, else 16-bit PCM), then null.
+// through a pipe (no 32-bit library needed), then null. Windows: WASAPI shared-mode (event-driven, with mix-format
+// conversion fallback), then winmm waveOut (float, else 16-bit PCM), then null.
 // HALO3_AUDIO_BACKEND=wav:PATH renders as fast as the engine can into a WAV file (tests); wavrt:PATH writes the WAV
 // at the wall-clock rate, like a device, with silence where the engine fell behind (captures of a run). Channels: stereo unless
 // HALO3_AUDIO_CHANNELS=6 asks the host for 5.1 (FL FR FC LFE BL BR, the Xbox order).
@@ -23,7 +24,7 @@ extern "C" {
 #endif
 
 #define PORT_AUDIO_RATE 48000u
-#define PORT_AUDIO_RING_FRAMES 2048u // 42.7 ms: the engine renders at most this far ahead of the device
+#define PORT_AUDIO_RING_FRAMES 4096u // 85.3 ms: the engine renders at most this far ahead of the device
 
 // 1 when HALO3_NO_AUDIO=1: XAudioInitialize declines, as on a console with audio disabled.
 int PORT_MS_ABI port_audio_disabled(void);
@@ -32,17 +33,24 @@ int PORT_MS_ABI port_audio_disabled(void);
 unsigned PORT_MS_ABI port_audio_open(void);
 // Frames the ring can take now.
 unsigned PORT_MS_ABI port_audio_writable(void);
+// Waits up to timeout_ms for at least min_frames of free space in the ring (returns 1 if ready, 0 on timeout/closed).
+int PORT_MS_ABI port_audio_wait_writable(unsigned min_frames, unsigned timeout_ms);
+// Wakes any thread waiting in port_audio_wait_writable (used during engine shutdown).
+void PORT_MS_ABI port_audio_wake_writer(void);
 // Appends interleaved frames (at most port_audio_writable()); returns the count taken.
 unsigned PORT_MS_ABI port_audio_write(const float *frames, unsigned count);
 // Stops the drain thread and closes the device (any frames still queued are dropped).
 void PORT_MS_ABI port_audio_close(void);
-// "pulse", "alsa", "pipe", "winmm", "wav", "null": for the log.
+// "pulse", "alsa", "pipe", "wasapi", "winmm", "wav", "null": for the log.
 const char * PORT_MS_ABI port_audio_backend(void);
 // Plays the port's achievement sound (bin/media/achievement.wav, loaded by port_audio_open) from its start, mixed over
 // the game's audio. 0 when there is none (no file, or not a WAV it reads): the caller plays the game's own sound.
 int PORT_MS_ABI port_audio_overlay_play(void);
 // Frames the device asked for that the ring could not supply (heard as silence), since open.
 unsigned PORT_MS_ABI port_audio_underruns(void);
+// Elevates the calling audio thread's scheduling priority (best-effort; returns a host token for unboost).
+void * PORT_MS_ABI port_audio_thread_boost(void);
+void PORT_MS_ABI port_audio_thread_unboost(void *token);
 
 // ---- Waves DSP modules (WavesLibDLL, WaveShell-Xbox, l360, q10: PowerPC DLLs on the disc) ----
 // A module handle for one of the four names the game loads, or 0 for any other name. The modules export, by

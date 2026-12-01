@@ -75,7 +75,7 @@
 #include "interface/controller_types.h"
 #include "interface/controller_inline.h"
 #include "networking/online/online_globals_types.h"
-#include "interface/view_config_types.h"
+#include "../../port/probe/splitscreen_view.h"
 #include "rasterizer/rasterizer_video_mode_types.h"
 #include "cache/cache_file_globals.h"
 #include "networking/network_configuration.h"
@@ -155,6 +155,19 @@ static long user_interface_elapsed_milliseconds(float elapsed_seconds)
     remainder = milliseconds - (float)whole_milliseconds;
     return whole_milliseconds;
 }
+
+// tmp/probe (GAME-CHANGES "High-Hz camera"): this main-loop pass's time in the console's frames (one 60 Hz vertical
+// blank each), for c_gui_model_widget right-stick rotation at >60 Hz.
+static float g_user_interface_pass_console_frames = 1.0f;
+
+float user_interface_pass_console_frames()
+{
+    return g_user_interface_pass_console_frames;
+}
+#endif
+
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_guide_set_main_menu(int main_menu); // port/sdk/xam/guide.c
 #endif
 
 // @address 0x88fa0 ?user_interface_update@@YAXM@Z
@@ -163,6 +176,7 @@ void user_interface_update(float elapsed_seconds)
     s_user_interface_globals *clock = &g_user_interface_globals;
     __lwsync();
 #if !defined(_XBOX) || defined(__clang__)
+    g_user_interface_pass_console_frames = port_d3d_vertical_blank_rate() <= 60 ? 1.0f : elapsed_seconds * 60.0f;
     _InterlockedExchangeAdd(&clock->milliseconds.value, user_interface_elapsed_milliseconds(elapsed_seconds));
 #else
     _InterlockedExchangeAdd(&clock->milliseconds.value, (long)(elapsed_seconds * 1000.0f));
@@ -177,6 +191,10 @@ void user_interface_update(float elapsed_seconds)
     bool in_progress = false;
     if (game && game->game_in_progress && !game->initializing && game->map_active)
         in_progress = true;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the guide's Account item is offered on the main menu only (port/sdk/xam/guide.c)
+    port_guide_set_main_menu(game == 0 || !in_progress || game->options.game_mode == 3);
+#endif
     if (in_progress)
     {
         user_interface_controller_update();
@@ -689,10 +707,6 @@ void user_interface_initialize(void)
     g_user_interface_globals.flags.set_bit(3, true);
 }
 
-static __forceinline const view_config *get_view_bounds(long window,long count,bool wide) {
- const view_config (*aspect)[4] = k_interface_splitscreen_view_configs[wide];
- return &aspect[count-1][window];
-}
 // @address 0x46f3a8 user_interface_get_number_of_render_windows
 // match: 0x46f3a8: pointer __restrict qualifier prevents alias reload
 extern "C" void user_interface_get_number_of_render_windows(long user,long *__restrict horizontal,long *vertical) {
@@ -700,7 +714,7 @@ extern "C" void user_interface_get_number_of_render_windows(long user,long *__re
  if(count>1) {
   long window = player_get_user_from_controller(user_interface_controller_get_rumble_enabled(user));
   if(window<0 || window>=count) window=0;
-  const view_config *view=get_view_bounds(window,count,rasterizer_main_get_video_mode()->fIsWideScreen!=0);
+  const view_config *view=&splitscreen_view_config(rasterizer_main_get_video_mode()->fIsWideScreen!=0,count,window);
   *horizontal = view->x1-view->x0>0.5f ? 1:2;
   *vertical = view->y1-view->y0>0.5f ? 1:2;
  } else {

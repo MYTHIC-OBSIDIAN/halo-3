@@ -19,7 +19,8 @@ struct s_object_render_context {              // 0x10 bytes
     long parameters;
     struct {
       unsigned char stencil_index;
-      bool submit_instances;
+      // PC port: byte 1 receives 0xFF / LOD fade values from levels_word; bool triggers Clang !range !{0, 2} UB.
+      unsigned char submit_instances;
     };
   };
   const render_lighting *lighting;
@@ -38,9 +39,15 @@ struct s_context_mesh_part {
 };
 
 struct s_render_object_globals {
+#ifdef HALO3_64BIT
+  s_object_render_context contexts[2048];
+  union { long object_count; long current_a; };
+  s_context_mesh_part mesh_parts[16384];
+#else
   s_object_render_context contexts[1024];
   union { long object_count; long current_a; };
   s_context_mesh_part mesh_parts[8192];
+#endif
   union { long mesh_part_count; long current_b; };
   union { bool contexts_added; bool active; };
   union { long marker_depth; long marker; };

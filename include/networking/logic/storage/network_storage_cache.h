@@ -40,7 +40,12 @@ struct c_network_storage_cache {
   __forceinline s_storage() : m_dirty(false), m_write_handle(-1) {}
   s_network_storage_cache_entry entries[128];
   bool m_dirty;
+#ifdef HALO3_64BIT
+  // PC port: s_network_storage_cache_index is 0x4a04 bytes (long + 128*148); 0xa410-0x5a0d (0x4a03) overflows by 1 byte.
+  alignas(4) char m_write_buffer[0x4a04];
+#else
   char m_write_buffer[0xa410 - 0x5a0d];
+#endif
   long m_write_size;
   long m_write_handle;
   c_synchronized_long m_write_ready;

@@ -26,6 +26,13 @@
 // match: 0x59f9e0: SDK header adoption is blocked by this unit's current types/API arguments: 'DWORD' : redefinition; different basic types.
 #include "multithreading/interlocked_slist_push.h"
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/sdk/d3d/null_device.cpp): the rate of the D3D device's vertical blanks, which run at the frame rate
+// (HALO3_FPS) while the video mode reports the console's 60 Hz (the 30 Hz tick rate derives from it).
+extern "C" unsigned long port_d3d_vertical_blank_rate(void);
+extern "C" void rasterizer_main_wait_for_mirror_claim(unsigned long timeout_ms);
+#endif
+
 // @address 0x11df738 ?g_main_time_globals@@3PAUs_main_time_globals@@A
 __declspec(thread) s_main_time_globals *g_main_time_globals;
 
@@ -210,6 +217,13 @@ static __forceinline void main_time_wait_for_vblank()
 void main_time_throttle(__int64 target)
 {
     __int64 limit = target ? target - 2 : 0;
+#if !defined(_XBOX) || defined(__clang__)
+    if (port_d3d_vertical_blank_rate() >= 1000) {
+        g_main_time_throttle_swap_index = main_time_swap_index_get();
+        main_time_update_throttle_sample(target);
+        return;
+    }
+#endif
     if (main_time_is_throttled()) {
         volatile __int64 current = rasterizer_get_vblank_index();
         while (g_main_time_throttle_swap_index > 0 && current == g_main_time_throttle_swap_index) {
@@ -242,6 +256,38 @@ float main_time_update()
     __int64 vblank = initial_vblank;
     long game_time = game_in_progress() ? tls_game_time_globals()->time : 0;
     __int64 target_vblank = globals->vblank_index + 1;
+#if !defined(_XBOX) || defined(__clang__)
+    const unsigned long vblank_rate = port_d3d_vertical_blank_rate();
+    float elapsed = 0.0f;
+    static long long s_uncapped_freq = 0;
+    static long long s_uncapped_last = 0;
+    if (vblank_rate >= 1000) {
+        publish_waiting_gamestate();
+        __int64 now = 0;
+        if (!s_uncapped_freq)
+            QueryPerformanceFrequency((_LARGE_INTEGER *)&s_uncapped_freq);
+        QueryPerformanceCounter((_LARGE_INTEGER *)&now);
+        if (g_render_thread_enabled.peek() != 0 && g_restricted_regions[3].has_available_mirror()) {
+            rasterizer_main_wait_for_mirror_claim(2);
+            QueryPerformanceCounter((_LARGE_INTEGER *)&now);
+        }
+        if (s_uncapped_last > 0 && s_uncapped_freq > 0 && now > s_uncapped_last)
+            elapsed = (float)((double)(now - s_uncapped_last) / (double)s_uncapped_freq);
+        s_uncapped_last = now;
+        vblank = rasterizer_get_vblank_index();
+    } else {
+        s_uncapped_last = 0;
+        while (main_time_is_throttled() && vblank < target_vblank) {
+            publish_waiting_gamestate();
+            void *event = g_synch_globals.events[3].handle;
+            if (event)
+                WaitForSingleObjectEx(event, 0xffffffff, 0);
+            vblank = rasterizer_get_vblank_index();
+        }
+        float elapsed_vblanks = (float)(vblank - g_main_time_globals->vblank_index);
+        elapsed = elapsed_vblanks / (float)vblank_rate;
+    }
+#else
     while (main_time_is_throttled() && vblank < target_vblank) {
         publish_waiting_gamestate();
         void *event = g_synch_globals.events[3].handle;
@@ -249,13 +295,14 @@ float main_time_update()
             WaitForSingleObjectEx(event, 0xffffffff, 0);
         vblank = rasterizer_get_vblank_index();
     }
+    float elapsed_vblanks = (float)(vblank - g_main_time_globals->vblank_index);
+    float elapsed = elapsed_vblanks / (float)rasterizer_get_refresh_rate();
+#endif
     __int64 next_vblank = vblank;
     if (g_render_thread_enabled.peek() != 0)
         next_vblank += 4;
     else
         next_vblank += 2;
-    float elapsed_vblanks = (float)(vblank - g_main_time_globals->vblank_index);
-    float elapsed = elapsed_vblanks / (float)rasterizer_get_refresh_rate();
     elapsed = MAIN_TIME_MIN(MAIN_TIME_MAX(elapsed, 0.0f), 10.0f);
     s_main_time_globals *updated_globals = g_main_time_globals;
     updated_globals->game_time = game_time;

@@ -26,6 +26,7 @@ char *getenv(const char *name);
 #define PROFILE_ERROR_FILE_NOT_FOUND 2ul
 #define PROFILE_ERROR_PATH_NOT_FOUND 3ul
 #define PROFILE_ERROR_TOO_MANY_NAMES 68ul
+#define PROFILE_ERROR_TOO_MANY_PROFILES 82ul
 #define PROFILE_ERROR_INSUFFICIENT_BUFFER 122ul
 #define PROFILE_ERROR_INVALID_PARAMETER 87ul
 #define PROFILE_ERROR_INVALID_NAME 123ul
@@ -325,9 +326,9 @@ static unsigned long signed_in_mask(void)
 }
 
 // Signs `user` and the guests it sponsors out; returns their bits.
+// Callers invoke port_live_sign_out(user) after dropping profiles_lock so Live/LAN mutexes are never nested inside it.
 static unsigned long sign_out_locked(unsigned long user)
 {
-    port_live_sign_out(user);
     unsigned long changed = 0;
     if (g_profiles.users[user].kind == PORT_SIGNIN_PROFILE)
         for (unsigned long guest = 0; guest < PORT_PROFILE_USERS; guest++)
@@ -385,7 +386,7 @@ static void user_info_locked(unsigned long user, port_profile_user_info *info)
     port_profile_guest_name(g_profiles.catalog[sponsor->profile].gamertag, record->guest_number, info->name);
 }
 
-PORT_MS_ABI int port_profile_signed_in(unsigned long user_index)
+PORT_MS_ABI int port_profile_signed_in(unsigned int user_index)
 {
     if (user_index >= PORT_PROFILE_USERS)
         return 0;
@@ -414,25 +415,25 @@ int port_profile_user(unsigned long user_index, port_profile_user_info *info)
     return info->kind != PORT_SIGNIN_NONE;
 }
 
-PORT_MS_ABI int port_profile_user_is_guest(unsigned long user_index)
+PORT_MS_ABI int port_profile_user_is_guest(unsigned int user_index)
 {
     port_profile_user_info info;
     port_profile_user(user_index, &info);
     return info.kind == PORT_SIGNIN_GUEST;
 }
 
-PORT_MS_ABI unsigned long long port_profile_user_xuid(unsigned long user_index)
+PORT_MS_ABI unsigned long long port_profile_user_xuid(unsigned int user_index)
 {
     port_profile_user_info info;
     port_profile_user(user_index, &info);
     return info.xuid;
 }
 
-PORT_MS_ABI unsigned long port_profile_user_serial(unsigned long user_index)
+PORT_MS_ABI unsigned int port_profile_user_serial(unsigned int user_index)
 {
     port_profile_user_info info;
     port_profile_user(user_index, &info);
-    return info.serial;
+    return (unsigned int)info.serial;
 }
 
 unsigned long port_profile_sign_in(unsigned long user_index, unsigned long profile, unsigned long *changed)
@@ -465,6 +466,8 @@ unsigned long port_profile_sign_in(unsigned long user_index, unsigned long profi
         }
     }
     profiles_leave();
+    if (bits != 0)
+        port_live_sign_out(user_index);
     if (changed != 0)
         *changed = bits;
     return result;
@@ -502,6 +505,8 @@ unsigned long port_profile_sign_in_guest(unsigned long user_index, unsigned long
         }
     }
     profiles_leave();
+    if (bits != 0)
+        port_live_sign_out(user_index);
     if (changed != 0)
         *changed = bits;
     return result;
@@ -516,6 +521,8 @@ unsigned long port_profile_sign_out(unsigned long user_index, unsigned long *cha
     profiles_enter();
     const unsigned long bits = sign_out_locked(user_index);
     profiles_leave();
+    if (bits != 0)
+        port_live_sign_out(user_index);
     if (changed != 0)
         *changed = bits;
     return bits != 0 ? PROFILE_ERROR_SUCCESS : PROFILE_ERROR_NOT_LOGGED_ON;
@@ -595,7 +602,7 @@ static unsigned long create_error_locked(const char *gamertag, profile_qword xui
         name_taken(g_profiles.file, g_profiles.file_count, gamertag, xuid))
         return PROFILE_ERROR_ALREADY_EXISTS;
     if (g_profiles.file_count == PROFILE_CREATED_MAX || g_profiles.count == PORT_PROFILE_CATALOG_MAX)
-        return PROFILE_ERROR_TOO_MANY_NAMES;
+        return PROFILE_ERROR_TOO_MANY_PROFILES;
     return PROFILE_ERROR_SUCCESS;
 }
 

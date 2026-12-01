@@ -9,7 +9,7 @@
 //   - the keyboard and mouse of the game window (HALO3_WINDOW=1): window_linux.c / window_windows.c report key, button
 //     and wheel changes and pointer motion here (keyboard_mouse.c). In play they drive Halo 3's game actions directly,
 //     through their own bindings (kbm_bindings.h: halo3.ini's [bindings], the Guide's Settings > Keyboard & Mouse),
-//     never through a preset: the game's input abstraction (port/probe/tu/blamlibxbox/input_abstraction.cpp) reads them
+//     never through a preset: the game's input abstraction (tu/blamlibxbox/input_abstraction.cpp) reads them
 //     as a second device beside the controller's buttons (port_input_keyboard_actions), and player_control.cpp merges
 //     both per action, so a gamepad and the keyboard work at once and the controller's button layout has no effect on
 //     the keyboard. Only two bindings reach the game as controller buttons, because its menus read them so: Pause Menu
@@ -149,7 +149,7 @@ void port_input_keyboard_suppress(void);
 // controller 0, whose script gamepad port_input_keyboard_state reports).
 int port_input_script_state(unsigned long user, port_input_gamepad *out, int poll);
 
-// ---- the keyboard's game actions (the game's side: port/probe/tu/blamlibxbox) ----
+// ---- the keyboard's game actions (the game's side: tu/blamlibxbox) ----
 
 // What the keyboard's bindings hold in play, as of the last poll of controller 0.
 typedef struct port_input_kbm_state {
@@ -186,8 +186,9 @@ PORT_MS_ABI int port_input_keyboard_diag_preset(int joystick);
 // Whether Player 0's last active input source was keyboard or mouse (1) vs gamepad (0). Updated on key/mouse presses,
 // mouse movement past a small threshold (|dx| + |dy| >= 8), or gamepad button/trigger/stick activity past deadzone.
 PORT_MS_ABI int port_input_last_source_is_kbm(void);
-// Internal (xam.c): notes active gamepad input on Player 0.
+// Internal (xam.c / guide_ingame.c): notes active gamepad or keyboard/mouse input on Player 0.
 PORT_MS_ABI void port_input_note_gamepad_activity(void);
+PORT_MS_ABI void port_input_note_kbm_activity(void);
 // Writes the short human-readable primary bound key name (e.g. "E", "G", "LMB", "Space", "Ctrl", "Shift", "Up",
 // "Tab", "Esc") for `kbm_action` into `out` (`out_size` bytes, NUL-terminated) and returns 1 (0 if unbound or invalid).
 PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned int out_size);

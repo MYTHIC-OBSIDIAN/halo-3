@@ -234,11 +234,23 @@ port_dword PORT_MS_ABI xbox_enable_screen_saver(int enable)
     return XEnableScreenSaver(enable);
 }
 
-// pix_add_named_counter (xapilib pix.obj): a value plotted by an attached PIX capture. There is no PIX on a PC.
+// pix_add_named_counter / KeDebugMonitorData (xapilib pix.obj, xboxkrnl.exe): no PIX capture is attached on PC.
+typedef int (PORT_MS_ABI *port_pix_debug_monitor_callback)(int event, int value);
+port_pix_debug_monitor_callback *KeDebugMonitorData = 0;
+
 void PORT_MS_ABI pix_add_named_counter(float value, const char *name, ...)
 {
     (void)value; (void)name;
 }
+
+// XboxKrnlVersion (xboxkrnl.exe): XDK 6130 (2.0.6130.0, >= 0x15eb so input_set_gamepad_vibration keeps standard rumble).
+typedef struct port_xbox_krnl_version {
+    unsigned short Major;
+    unsigned short Minor;
+    unsigned short Build;
+    unsigned short Qfe;
+} port_xbox_krnl_version;
+port_xbox_krnl_version XboxKrnlVersion = { 2, 0, 0x17f2, 0 };
 
 // ---- cache-line copies ----
 //

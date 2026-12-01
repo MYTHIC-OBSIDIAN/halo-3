@@ -340,6 +340,14 @@ extern "C" {
 // @address 0xfa4f8 ?sound_definition_next_permutation_deterministic@@YAFPAUs_cache_file_sound_definition@@FFPAK1PA_N_N@Z
 
 }
+// PowerPC slw gives 0 for a shift count of 32..63; x86 shl takes the count mod 32, so 1 << 32 is 1 there. A pitch
+// range has up to 63 permutations and its played flags are one 32-bit word: with 32 permutations "every permutation
+// played" ((1 << 32) - 1, all ones on the Xbox) became 0 and the flags reset on every pick (GAME-CHANGES F111).
+#if defined(__clang__)
+#define SOUND_PERMUTATION_BIT(n) ((unsigned long)(n) < 32 ? 1UL << (n) : 0UL)
+#else
+#define SOUND_PERMUTATION_BIT(n) (1UL << (n))
+#endif
 short sound_definition_next_permutation_deterministic(struct s_cache_file_sound_definition *definition, short pitch_range_index,
     short last_permutation_index, unsigned long *permutation_flags, unsigned long *seed, bool *exhausted, bool invert_skip)
 {

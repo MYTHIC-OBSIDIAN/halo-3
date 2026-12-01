@@ -734,6 +734,9 @@ static __forceinline real_vector3d *vector_times_scale_3d(const real_vector3d *v
     return result;
 }
 // @address 0xa90 k_projectiles_angular_velocity_scale
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" const float k_projectiles_angular_velocity_scale = 1.57079637f;
+#endif
 
 static __forceinline real_vector3d *projectiles_grenade_scale_vector(const real_vector3d *vector, float scale, real_vector3d *result)
 {

@@ -161,17 +161,39 @@ c_restricted_section g_restricted_render_memory_section;
 // @address 0x449a48 ?render_initialize@@YAXXZ
 void render_initialize()
 {
-    g_restricted_render_memory=::_physical_memory_malloc((memory_stage)1, (char const *)(0), 0x80000, 0, (char const *)(0), -1);
-    g_restricted_render_memory_section.initialize(g_restricted_render_memory,0x80000,32);
+#ifdef HALO3_64BIT
+    // PC 64-bit: host g_cached_object_render_states (2048 entries, matching g_object_render_data_count)
+    // alongside expanded s_render_object_globals (~836 KB) and decal pools in Region 4 (6 MB),
+    // keeping Region 2 (game_state_buffer, 0x1d0000) free of overflow and deterministic.
+    const unsigned long k_restricted_render_bytes = 0x600000;
+    const long k_cached_object_render_state_count = 2048;
+    static_assert(
+        sizeof(s_render_object_globals) +
+            (size_t)k_cached_object_render_state_count * sizeof(s_visibility_cached_object_render_state) +
+            0x100000 <= k_restricted_render_bytes,
+        "Region 4 must fit s_render_object_globals, cached render states, and decals");
+#else
+    const unsigned long k_restricted_render_bytes = 0x80000;
+    const long k_cached_object_render_state_count = 384;
+#endif
+#ifdef HALO3_64BIT
+    // PC: the section is the game's for its whole run (render_dispose never frees it), so it is a static block outside
+    // the physical memory stages, which keep the 360 layout (the memory a map's resources get is the 360's)
+    alignas(4096) static char s_render_restricted_memory_storage[k_restricted_render_bytes];
+    g_restricted_render_memory = s_render_restricted_memory_storage;
+#else
+    g_restricted_render_memory=::_physical_memory_malloc((memory_stage)1, (char const *)(0), k_restricted_render_bytes, 0, (char const *)(0), -1);
+#endif
+    g_restricted_render_memory_section.initialize(g_restricted_render_memory,k_restricted_render_bytes,32);
     g_restricted_regions[4].initialize(4,&g_restricted_render_memory_section,31,0);
     ::restricted_region_lock_primary(4);
     c_render_globals::set_frame_index(0);
     c_render_globals::set_frame_time(0.0f);
-    g_cached_object_render_states=data_new("cached object render states",384,sizeof(s_visibility_cached_object_render_state),0,(c_allocation_base *)&g_cached_object_render_states_allocator);
+    g_cached_object_render_states=data_new("cached object render states",k_cached_object_render_state_count,sizeof(s_visibility_cached_object_render_state),0,(c_allocation_base *)&g_cached_object_render_states_allocator);
     render_object_globals.object_index=-1;
     g_render_object_globals =
         (s_render_object_globals *)g_render_object_globals_allocator.reserve_memory(
-            "render object", "globals", 0x3c040, 0);
+            "render object", "globals", sizeof(s_render_object_globals), 0);
 }
 // @address 0x449be8 ?render_initialize_for_new_map@@YAXXZ
 void render_initialize_for_new_map()

@@ -15,6 +15,7 @@
 #include "interface/gui_pregame_setup_manager.h"
 #include "bink/bink_playback.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/gui_screens/campaign/gui_screen_campaign_select_difficulty.h"
 #include "saved_games/content_catalogue.h"
 #include "interface/user_interface_error_manager.h"
@@ -172,7 +173,7 @@ bool c_gui_screen_campaign_select_difficulty::handle_dialog_result(const c_dialo
     bool handled = false;
     if (message->get_dialog_name() == 0x3001f) {
         if (message->get_dialog_result() == 0) {
-            saved_game_files_delete_personal_storage(message->get_controller());
+            user_interface_networking_delete_squad_saved_games(message->get_controller());
             difficulty_chosen_immediate(message->get_controller());
         }
         handled = true;
@@ -191,10 +192,9 @@ bool c_gui_screen_campaign_select_difficulty::handle_list_item_chosen(
     bool choice_handled = false;
     if (list_name == _string_id_difficulty)
     {
-        bool has_personal_storage_item = false;
-        if (saved_game_files_get_personal_storage_content_item(message->get_controller(), false) != -1)
-            has_personal_storage_item = true;
-        bool show_overwrite_dialog = has_personal_storage_item && user_interface_squad_get_player_count() == 1;
+        bool show_overwrite_dialog = (long)m_mode == 2
+            && user_interface_squad_exists()
+            && user_interface_networking_has_matching_saved_game(message->get_controller());
         if (show_overwrite_dialog != 0)
         {
             void *dialog_storage = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);

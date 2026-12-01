@@ -75,9 +75,9 @@ struct s_player_block
     long header_signature;
     s_observer_command *command;
     s_observer_command previous;
-    union { unsigned char flags; bool updated; };
-    union { bool pending; unsigned char reset; };
-    union { bool using_matrix; unsigned char command_id; };
+    union { unsigned char flags; unsigned char updated; };
+    union { unsigned char pending; unsigned char reset; };
+    union { unsigned char using_matrix; unsigned char command_id; };
     bool focus_offset_in_view_space;
     float interpolation, interpolation_rate;
     long parent_object_index, parent_unit_index;

@@ -37,16 +37,13 @@ ninja -t deps 2>/dev/null | awk -v repo="$repo" -v probe="$probe/include" '
 # Diagnostic bisection: PROBE_O0_UNITS=<extended regex over tu/-relative paths> compiles the matching units at -O0
 # (objects kept apart under obj-O0/), to find which units an optimization miscompiles.
 o0=${PROBE_O0_UNITS:-}
-hd_text_unit=graphicslibxbox/rasterizer_text.cpp
 { (cd "$probe/tu" && find . -name '*.cpp' | sed 's|^\./||'); cut -f1 "$out/header-units.tsv"
-  printf '%s\n' "$hd_text_unit"
   [ -z "$o0" ] || grep -o "^build CMakeFiles/halo3_game.dir$repo/tu/[^:]*\.cpp\.o:" build.ninja \
     | sed "s|^build CMakeFiles/halo3_game.dir$repo/tu/||; s|\.o:\$||" | grep -E "$o0" || true; } | sort -u > "$out/units.txt"
 while IFS= read -r rel <&3; do
   orig=$repo/tu/$rel
   src=$orig
   [ -f "$probe/tu/$rel" ] && src=$probe/tu/$rel
-  [ "$rel" != "$hd_text_unit" ] || src=$repo/port/probe/tu/$rel
   objrel=CMakeFiles/halo3_game.dir$repo/tu/$rel.o
   block=$(awk -v key="build $objrel:" 'index($0, key) == 1 { on = 1; next } on && /^build / { exit } on { print }' build.ninja)
   [ -n "$block" ] || { echo "probe: no build block for $rel" >&2; exit 1; }

@@ -25,7 +25,11 @@ struct phys_aabb_u32 {
 
 class phys_contact_point_material {
 public:
+#ifdef HALO3_64BIT
+    __forceinline void set_user_data(phys_ulong data) { m_user_data = static_cast<unsigned int>(data); }
+#else
     __forceinline void set_user_data(phys_ulong data) { m_user_data = data; }
+#endif
     enum bvh_flag {
         CONTACT_FLAG_FRESH = 1,
         CONTACT_FLAG_SOLVER_PATH2 = 2,
@@ -47,7 +51,12 @@ public:
         m_flags = CONTACT_FLAG_FRESH;
     }
 
+#ifdef HALO3_64BIT
+    // Retail stores 32-bit material user data (only ever zeroed); keeping 4 bytes avoids doubling contact atom sizes past 8192.
+    unsigned int m_user_data;
+#else
     phys_ulong m_user_data;
+#endif
     unsigned short m_contact_friction;
     unsigned char m_contact_restitution;
     unsigned char m_flags;
@@ -721,7 +730,7 @@ protected:
 typedef char phys_collide_size_aabb_u32[(sizeof(phys_aabb_u32) == 0x20) ? 1 : -1];
 typedef char phys_collide_size_sphere[(sizeof(phys_sphere) == 0x10) ? 1 : -1];
 typedef char phys_collide_size_contact[(sizeof(phys_contact_point) == 0x20) ? 1 : -1];
-typedef char phys_collide_size_contact_material[(sizeof(void *) != 4 || ((sizeof(phys_contact_point_material) == 8))) ? 1 : -1];
+typedef char phys_collide_size_contact_material[(sizeof(phys_contact_point_material) == 8) ? 1 : -1];
 typedef char phys_collide_size_shape[(sizeof(void *) != 4 || ((sizeof(phys_shape) == 0x10) )) ? 1 : -1];
 typedef char phys_collide_size_convex[(sizeof(void *) != 4 || ((sizeof(phys_convex_shape) == 0x14) )) ? 1 : -1];
 typedef char phys_collide_size_capsule[(sizeof(void *) != 4 || ((sizeof(phys_capsule_shape) == 0x40))) ? 1 : -1];

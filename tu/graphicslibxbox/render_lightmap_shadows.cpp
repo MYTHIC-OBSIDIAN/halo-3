@@ -437,6 +437,10 @@ bool g_debug_shadow_bounds_solid;
 // @address 0x8c483b g_debug_shadow_histencil
 bool g_debug_shadow_histencil;
 // @address 0x81da28 g_rasterizer_viewport_bounds
+#if defined(__clang__)
+#include "rasterizer/rasterizer_viewport_state.h"
+#define g_rasterizer_viewport_bounds (g_rasterizer_last_rectangles.viewport)
+#endif
 
 }
 
@@ -590,7 +594,11 @@ void c_lightmap_shadows_view::submit_visibility_and_render(float shadow_fade, fl
 {
     c_lightmap_shadows_view *view = this;
     long shadow_size = (long)((float)c_rasterizer::render_globals.shadow_size * resolution_scale);
+#if !defined(_XBOX) || defined(__clang__)
+    shadow_size = PIN(shadow_size, 16, c_rasterizer::render_globals.shadow_size);
+#else
     shadow_size = PIN(shadow_size, 16, 512);
+#endif
     ceil((float)(shadow_size + 1) * 0.125f);
     view->setup_camera(shadow_size, shadow_size);
     view->render_setup_internal();
@@ -897,9 +905,15 @@ void c_lightmap_shadows_view::submit_visibility_and_render(float shadow_fade, fl
     else
         quality = 0;
     long size = (long)((float)c_rasterizer::render_globals.shadow_size * scale);
+#if !defined(_XBOX) || defined(__clang__)
+    size = PIN(size, 16, c_rasterizer::render_globals.shadow_size);
+    long resolve_size = (long)((float)ceil((float)(size + 1) * 0.125f) * 8.0f);
+    resolve_size = PIN(resolve_size, 16, c_rasterizer::render_globals.shadow_size);
+#else
     size = PIN(size, 16, 512);
     long resolve_size = (long)((float)ceil((float)(size + 1) * 0.125f) * 8.0f);
     resolve_size = PIN(resolve_size, 16, 512);
+#endif
     setup_camera(size, size);
     render_setup_internal();
     render_lightmap_shadows_push_structure_marker();
@@ -1143,8 +1157,14 @@ void c_lightmap_shadows_view::render(long ignored_object_index)
                         long pixels = (long)render_camera_compute_projected_diameter(
                             (const render_projection *)&c_player_view::get_current()->render_projection_state,
                             &object->bounding_center, object->scale * object->bounding_radius);
+#if !defined(_XBOX) || defined(__clang__)
+                        scale = (float)pixels * g_player_render_tuning.shadow_resolution_scale / 512.0f;
+                        if (scale > 1.0f)
+                            scale = 1.0f;
+#else
                         long shadow_size = c_rasterizer::render_globals.shadow_size;
                         scale = (float)pixels * g_player_render_tuning.shadow_resolution_scale / (float)shadow_size;
+#endif
                     }
                     c_visible_items::push_marker();
                     compute_visibility(object_index, -1);

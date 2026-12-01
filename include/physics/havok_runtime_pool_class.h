@@ -5,6 +5,23 @@
 #include "phys/phys_critical_section.h"
 #include <stddef.h>
 
+enum
+{
+#ifdef HALO3_64BIT
+    k_runtime_pool_page_count = 512,
+    k_runtime_pool_page_size = 16384,
+    k_runtime_pool_row_count = 18,
+    k_runtime_pool_large_row_count = 16,
+#else
+    k_runtime_pool_page_count = 450,
+    k_runtime_pool_page_size = 8192,
+    k_runtime_pool_row_count = 17,
+    k_runtime_pool_large_row_count = 8,
+#endif
+    k_runtime_pool_small_page_limit = k_runtime_pool_page_size - 64,
+    k_runtime_pool_max_chunk_size = k_runtime_pool_page_size,
+};
+
 // Runtime page allocator.
 class c_runtime_pool : public phys_memory
 {
@@ -79,12 +96,12 @@ private:
             int chopped_size = row_size;
             if (row_size + m_page_next > m_page_end)
             {
-                if (get_total_page_count() < 450)
+                if (get_total_page_count() < k_runtime_pool_page_count)
                 {
                     char *page = m_pages[m_small_page_count++];
                     m_page_start = page;
                     m_page_next = m_page_start;
-                    m_page_end = m_page_next + 8128;
+                    m_page_end = m_page_next + k_runtime_pool_small_page_limit;
                     m_page_count++;
                 }
                 else
@@ -105,14 +122,14 @@ private:
         else
         {
             int row_size = m_row_sizes[row];
-            if (get_total_page_count() < 450)
+            if (get_total_page_count() < k_runtime_pool_page_count)
             {
                 m_large_page_count++;
-                char *page = m_pages[450 - m_large_page_count];
+                char *page = m_pages[k_runtime_pool_page_count - m_large_page_count];
                 m_page_count++;
                 int allocations_in_use = m_allocations_in_use[row].allocations_in_use;
                 char *chunk = page + row_size;
-                for (int chopped_size = row_size; chopped_size < 8192; chopped_size += row_size)
+                for (int chopped_size = row_size; chopped_size < k_runtime_pool_page_size; chopped_size += row_size)
                 {
                     putOnFreeList(record_chopped_allocation(chunk, row, false), row);
                     chunk += row_size;
@@ -135,10 +152,10 @@ public:
     char *m_page_start;
     char *m_page_end;
     char *m_page_next;
-    void *m_free_lists[17];
-    int m_row_sizes[17];
+    void *m_free_lists[k_runtime_pool_row_count];
+    int m_row_sizes[k_runtime_pool_row_count];
     signed char m_small_rows[513];
-    int m_large_rows[8];
+    int m_large_rows[k_runtime_pool_large_row_count];
     int m_page_count;
     int m_system_allocation_count;
     int m_system_allocation_size;
@@ -150,13 +167,13 @@ public:
         int allocations_in_use;
         __forceinline havok_runtime_pool_size_statistics() : allocations_in_use(0) {}
     };
-    havok_runtime_pool_size_statistics m_allocations_in_use[17];
-    __declspec(align(16)) char m_pages[450][8192];
+    havok_runtime_pool_size_statistics m_allocations_in_use[k_runtime_pool_row_count];
+    __declspec(align(16)) char m_pages[k_runtime_pool_page_count][k_runtime_pool_page_size];
     phys_critical_section m_critical_section;
     int m_small_page_count;
     int m_large_page_count;
-    int m_chopped_count[17];
-    int m_free_count[17];
+    int m_chopped_count[k_runtime_pool_row_count];
+    int m_free_count[k_runtime_pool_row_count];
 };
 
 typedef char runtime_pool_size[(sizeof(void *) != 4 || ((sizeof(c_runtime_pool) == 0x384e10))) ? 1 : -1];

@@ -214,6 +214,7 @@ static struct {
     int close_requested;
     int mode;                    // the window mode applied (port_window_mode; the window thread's)
     unsigned long mode_revision; // port_config_revision when it was asked for (port_window_pump's)
+    unsigned long extent_revision;
     w_rect windowed;             // the framed window's place, kept while it is borderless or fullscreen
 } g_w;
 
@@ -445,8 +446,9 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
     }
     case W_WM_SIZE: // the client area's new size: the frame is stretched over it (the guide's pointer)
         if ((l & 0xffff) != 0 && (((w_wparam)l >> 16) & 0xffff) != 0) {
-            g_w.width = (unsigned int)(l & 0xffff);
-            g_w.height = (unsigned int)(((w_wparam)l >> 16) & 0xffff);
+            __atomic_store_n(&g_w.width, (unsigned int)(l & 0xffff), __ATOMIC_RELEASE);
+            __atomic_store_n(&g_w.height, (unsigned int)(((w_wparam)l >> 16) & 0xffff), __ATOMIC_RELEASE);
+            __atomic_add_fetch(&g_w.extent_revision, 1ul, __ATOMIC_RELEASE);
         }
         return 0;
     case W_WM_MOUSEMOVE: {
@@ -861,8 +863,9 @@ static int window_open(const char *title, unsigned int width, unsigned int heigh
     if (!load())
         return 0;
     g_w.instance = host_GetModuleHandleA(0);
-    g_w.width = width;
-    g_w.height = height;
+    __atomic_store_n(&g_w.width, width, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_w.height, height, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_w.extent_revision, 1ul, __ATOMIC_RELEASE);
     g_w.pointer_known = 0;
     g_w.close_requested = 0;
     g_w.captured = 0;
@@ -910,6 +913,21 @@ void *port_window_native_display(void)
 __UINTPTR_TYPE__ port_window_native_window(void)
 {
     return (__UINTPTR_TYPE__)__atomic_load_n(&g_w.window, __ATOMIC_ACQUIRE);
+}
+
+void port_window_extent(unsigned int *width, unsigned int *height, unsigned long *revision)
+{
+    if (width != 0)
+        *width = __atomic_load_n(&g_w.width, __ATOMIC_ACQUIRE);
+    if (height != 0)
+        *height = __atomic_load_n(&g_w.height, __ATOMIC_ACQUIRE);
+    if (revision != 0)
+        *revision = __atomic_load_n(&g_w.extent_revision, __ATOMIC_ACQUIRE);
+}
+
+int port_window_has_viewporter(void)
+{
+    return 0;
 }
 
 // The pointer while the mouse aims (port_input_mouse_capture: raw mouse look, or HALO3_MOUSE_CAPTURE=1), the window has

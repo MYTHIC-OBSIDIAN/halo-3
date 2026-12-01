@@ -17,6 +17,8 @@
 
 extern "C" void byte_swap_element(element_type_t *type, char *data, void *definition, int *out_size, int *out_count)
 {
+    if (!BYTE_SWAP_HOST_IS_BIG_ENDIAN && data != 0)
+        return; // nothing to convert; only a measuring call (data 0) walks the definition
     int *codes = (int *)definition;
     int count = codes[1];
     int size = 0;

@@ -4239,6 +4239,8 @@ extern "C" long effect_new_with_damage_owner(c_tag_index definition_index, const
     return effect_new_from_creation_data(&creation_data);
 }
 // @address 0x234198 effect_create_damage_effect
+// PC: parameter order of the caller (effect_creation.h; retail 0x33a4e0 passes plane = 0 in r9, scales in f1/f2, color, field, flags,
+// deterministic in slots 11-14). With scale_a in slot 7 the x86 build read the caller's null plane as scale_a. GAME-CHANGES F147.
 extern "C" void effect_create_damage_effect(c_tag_index definition_index, const s_damage_owner *damage_owner, long parent_effect_index,
     const real_vector3d *velocity, long vector_count, const s_effect_vector *vectors, const real_plane3d *, const s_location *hint,
     float scale_a, float scale_b, long reserved54, long reserved58, long region_permutation_index, long)
@@ -4561,6 +4563,8 @@ void effects_notify_first_person(long user_index, long object_index, bool first_
 }
 
 // @address 0x233f30 effect_create_on_object
+// PC: parameter order of the caller (effect_creation.h; retail 0x34d410 passes owner = 0 in r4, the object in r5, scales in f1/f2,
+// the marker in slot 9). With the floats in slots 2 and 4 the x86 build read scale_a = 0 and scale_b = scale_a. GAME-CHANGES F147.
 extern "C" void effect_create_on_object(
     c_tag_index definition_index, const s_damage_owner *, long object_index, float scale_a, float scale_b,
     const real_rgb_color *, const effect_vector_field *, long, long marker_index)

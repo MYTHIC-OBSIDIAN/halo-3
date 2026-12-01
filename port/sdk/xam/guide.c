@@ -4,8 +4,9 @@
 // controller signs its own user in), any other request the pane of the controller that opened it. A pane is a stack of
 // pages (the first is the request's; the menu leads to others), each a list of items with one selected, built from the
 // state it shows (the profiles, the request) whenever it is drawn or acted on. Pages:
-//   menu           Resume Game, Profiles, Achievements, Settings, Sign Out
-//   sign-in        each profile (one signed in on another controller cannot be chosen), Sign in to SlopBoxLive (when a Live
+//   menu           Resume Game, Profiles, Achievements, Friends, Recent Players, Messages, Settings, Copy
+//                  Lobby Code, Join by Lobby Code, Sign Out
+//   sign-in        each profile (one signed in on another controller cannot be chosen), Sign in to SlopBox Live (when a Live
 //                  server is configured and this slot is offline), Create Profile, Sign in as Guest (when XShowSigninUI
 //                  or XEnableGuestSignin requests guest sign-in and a profile is signed in to sponsor one), Sign Out
 //   create         a gamertag, submitted to Live first when configured, or explicitly created offline
@@ -42,7 +43,9 @@ char *getenv(const char *name);
 #include "guide_ingame.h"
 #include "xam_profile.h"
 #include "xam_ui.h"
+#include "../input/port_input.h"
 #include "../online/invite.h"
+#include "../online/keyboard_ui_host.h"
 #include "../online/live.h"
 #include "../runtime/port_config.h"
 #include "../runtime/port_runtime.h"
@@ -87,6 +90,7 @@ char *getenv(const char *name);
 
 enum guide_page {
     PAGE_MENU,
+    PAGE_SIGNIN_GRID,
     PAGE_SIGNIN,
     PAGE_CREATE,
     PAGE_LIVE_CONNECT,
@@ -98,12 +102,14 @@ enum guide_page {
     PAGE_INVITE,     // a game invite received
     PAGE_FRIEND,     // a Live friend
     PAGE_KBM,        // Settings > Keyboard & Mouse
+    PAGE_KEYBOARD,   // XShowKeyboardUI: in-game virtual keyboard
 };
 
 enum guide_item_id {
     ITEM_INFO,       // shown, nothing to choose (an achievement)
     ITEM_RESUME,
     ITEM_PROFILES,
+    ITEM_SIGNIN_SLOT, // arg: player slot 0..3 on PAGE_SIGNIN_GRID
     ITEM_BLADE,      // arg: guide_blade
     ITEM_SIGN_OUT,
     ITEM_CLOSE_GAME,
@@ -133,6 +139,8 @@ enum guide_item_id {
     ITEM_KBM_PAGE,   // the Settings page's Keyboard & Mouse row: its page
     ITEM_BINDING,    // arg: port_kbm_action (the Keyboard & Mouse page): choosing it captures the next input
     ITEM_KBM_RESET,  // the Keyboard & Mouse page's bindings back to the preset's
+    ITEM_KEYBOARD_OK,     // XShowKeyboardUI: accept entered text
+    ITEM_KEYBOARD_CANCEL, // XShowKeyboardUI: cancel
 };
 
 typedef struct {
@@ -195,6 +203,7 @@ typedef struct {
     guide_repeat repeat;                       // ... and its left stick and D-pad's repeat
     int kbm_slot;                              // the Keyboard & Mouse page: the selected binding's input shown and
                                                // captured, 0 the primary, 1 the alternate (left / right)
+    int signin_user;                           // player slot (0..3) being edited by PAGE_SIGNIN/CREATE/LIVE_CONNECT, -1 own
 } guide_pane;
 
 static const char *const k_review_choices[] = {
@@ -247,6 +256,10 @@ static struct {
     // host microphones enumerated on the worker when the Settings page opens
     xhv_voice_device mic_devices[XHV_VOICE_MAX_DEVICES];
     unsigned mic_device_count;
+    // XShowKeyboardUI (GUIDE_KIND_KEYBOARD) options
+    unsigned int keyboard_max_length;
+    int keyboard_password;
+    int keyboard_highlight;
 } g_guide = { .interactive = -1, .trace = -1, .achievements_user = -1 };
 
 // The items of the page being drawn or acted on (build_items), under the lock: valid until the next build_items. A
@@ -267,10 +280,12 @@ static void guide_unlock(void) { __atomic_clear(&g_guide.busy, __ATOMIC_RELEASE)
 
 // What to do once the lock is released (see the top of the file).
 typedef struct {
-    int create_pane;        // >= 0: create the profile named create_name for that pane's user
+    int create_pane;        // >= 0: create the profile named create_name for create_user
+    unsigned long create_user;
     int create_online;
     char create_name[PORT_PROFILE_GAMERTAG_MAX + 1];
-    int connect_live_pane;  // >= 0: start async Live connect for that pane's user
+    int connect_live_pane;  // >= 0: start async Live connect for connect_live_user
+    unsigned long connect_live_user;
     char connect_live_name[PORT_PROFILE_GAMERTAG_MAX + 1];
     char connect_live_profile[PORT_PROFILE_GAMERTAG_MAX + 1];
     unsigned int connect_live_generation;
@@ -496,7 +511,7 @@ void guide_sound_post(int sound)
     }
 }
 
-PORT_MS_ABI int guide_sound_take(unsigned long now)
+PORT_MS_ABI int guide_sound_take(unsigned int now)
 {
     int sound = -1, stale = 0;
     sounds_lock();
@@ -528,7 +543,7 @@ PORT_MS_ABI int guide_sound_take(unsigned long now)
     return sound;
 }
 
-PORT_MS_ABI void guide_menu_timing(unsigned long hold_delay, unsigned long repeat_delay, unsigned long repeat_interval)
+PORT_MS_ABI void guide_menu_timing(unsigned int hold_delay, unsigned int repeat_delay, unsigned int repeat_interval)
 {
     if (hold_delay == 0 || repeat_interval == 0)
         return; // not a menu's timing: kept as it was
@@ -736,12 +751,22 @@ static void user_name(unsigned long user, char name[GUIDE_LABEL])
 
 static guide_level *pane_level(guide_pane *pane) { return &pane->stack[pane->depth - 1]; }
 
+static unsigned long pane_user(int pane_index)
+{
+    const guide_pane *pane = &g_guide.panes[pane_index];
+    const int page = pane->depth > 0 ? pane->stack[pane->depth - 1].page : PAGE_MENU;
+    if ((page == PAGE_SIGNIN || page == PAGE_CREATE || page == PAGE_LIVE_CONNECT) &&
+        pane->signin_user >= 0 && pane->signin_user < GUIDE_PANES)
+        return (unsigned long)pane->signin_user;
+    return (unsigned long)pane_index;
+}
+
 // One character per key, in display order. The editing keys use the same characters as their keyboard equivalents.
 enum { OSK_COLUMNS = 10, OSK_ROWS = 4 };
 static const char *osk_grid(const guide_pane *pane)
 {
     const int page = pane->stack[pane->depth - 1].page;
-    if (page == PAGE_CREATE || page == PAGE_LIVE_CONNECT)
+    if (page == PAGE_CREATE || page == PAGE_LIVE_CONNECT || page == PAGE_KEYBOARD)
         return pane->osk_shift ? "1234567890" "QWERTYUIOP" "ASDFGHJKL^" "ZXCVBNM \b\r"
                                : "1234567890" "qwertyuiop" "asdfghjkl^" "zxcvbnm \b\r";
     if (page == PAGE_JOIN_CODE)
@@ -794,11 +819,11 @@ static void add_live_signin(unsigned long user, const port_profile_user_info *in
         return;
     guide_item *item = &items[(*count)++];
     item->id = ITEM_CONNECT_LIVE;
-    copy(item->text, GUIDE_LABEL, "Sign in to SlopBoxLive");
+    copy(item->text, GUIDE_LABEL, "Sign in to SlopBox Live");
     item->enabled = !port_live_user_connecting((unsigned int)user);
     copy(item->detail, GUIDE_LABEL, item->enabled ? "Play online with this profile" : "Signing in...");
-    item->why = "Signing in to SlopBoxLive...";
-    copy(item->about, sizeof(item->about), "Link this profile to SlopBoxLive to play online with your gamertag.");
+    item->why = "Signing in to SlopBox Live...";
+    copy(item->about, sizeof(item->about), "Link this profile to SlopBox Live to play online with your gamertag.");
 }
 
 static void signin_items(unsigned long user, guide_item *items, int *count)
@@ -865,7 +890,7 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
         }
         if (item->enabled && online_only && !signin_user_on_live((unsigned long)sponsor)) {
             item->enabled = 0;
-            item->why = "A Live guest needs a sponsor signed in to Xbox Live.";
+            item->why = "A Live guest needs a sponsor signed in to SlopBox Live.";
         }
         if (item->enabled && info.kind == PORT_SIGNIN_GUEST && info.sponsor == (unsigned long)sponsor) {
             item->checked = 1;
@@ -1321,11 +1346,25 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     __builtin_memset(items, 0, sizeof(guide_item) * GUIDE_ITEMS);
     guide_pane *pane = &g_guide.panes[pane_index];
     const guide_request *request = &g_guide.request;
-    const unsigned long user = (unsigned long)pane_index;
+    const unsigned long user =
+        (level->page == PAGE_SIGNIN || level->page == PAGE_CREATE || level->page == PAGE_LIVE_CONNECT) &&
+        pane->signin_user >= 0 && pane->signin_user < GUIDE_PANES
+            ? (unsigned long)pane->signin_user
+            : (unsigned long)pane_index;
     int count = 0;
     port_profile_user_info info;
     port_profile_user(user, &info);
     switch (level->page) {
+    case PAGE_SIGNIN_GRID:
+        for (int q = 0; q < GUIDE_PANES; q++) {
+            guide_item *item = &items[count++];
+            item->id = ITEM_SIGNIN_SLOT;
+            item->arg = (unsigned long)q;
+            copy(item->text, GUIDE_LABEL, "Player ");
+            append_number(item->text, GUIDE_LABEL, (unsigned long)q + 1);
+            item->enabled = 1;
+        }
+        break;
     case PAGE_MENU: {
         static const struct {
             int id, blade;
@@ -1378,9 +1417,9 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         const int online = port_live_enabled();
         guide_item *item = &items[count++];
         item->id = create ? ITEM_CREATE_CONFIRM : ITEM_CONNECT_LIVE_CONFIRM;
-        copy(item->text, GUIDE_LABEL, create ? "Create and Sign In" : "Sign in to SlopBoxLive");
+        copy(item->text, GUIDE_LABEL, create ? "Create and Sign In" : "Sign in to SlopBox Live");
         if (create && online)
-            copy(item->detail, GUIDE_LABEL, "SlopBoxLive");
+            copy(item->detail, GUIDE_LABEL, "SlopBox Live");
         item->enabled = port_profile_gamertag_valid(pane->field) &&
                         (create || !port_live_user_connecting((unsigned int)user));
         item->why = "Use 1 to 15 letters, digits or spaces. Start with a letter.";
@@ -1508,6 +1547,17 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     case PAGE_KBM:
         kbm_items(pane_index, level->selected, items, &count);
         break;
+    case PAGE_KEYBOARD: {
+        guide_item *ok = &items[count++];
+        ok->id = ITEM_KEYBOARD_OK;
+        copy(ok->text, GUIDE_LABEL, "Done");
+        ok->enabled = 1;
+        guide_item *cancel = &items[count++];
+        cancel->id = ITEM_KEYBOARD_CANCEL;
+        copy(cancel->text, GUIDE_LABEL, "Cancel");
+        cancel->enabled = 1;
+        break;
+    }
     }
     return count;
 }
@@ -1707,9 +1757,10 @@ static void pane_view(int pane_index, guide_view_pane *view)
     guide_pane *pane = &g_guide.panes[pane_index];
     const guide_level *level = pane_level(pane);
     const guide_request *request = &g_guide.request;
-    copy(view->heading, GUIDE_LABEL, "Controller ");
-    append_number(view->heading, GUIDE_LABEL, (unsigned long)pane_index + 1);
-    user_name((unsigned long)pane_index, view->status);
+    const unsigned long user = pane_user(pane_index);
+    copy(view->heading, GUIDE_LABEL, "Player ");
+    append_number(view->heading, GUIDE_LABEL, user + 1);
+    user_name(user, view->status);
     guide_item *items = g_items;
     view->item_count = build_items(pane_index, items);
     for (int i = 0; i < view->item_count; i++) {
@@ -1731,8 +1782,10 @@ static void pane_view(int pane_index, guide_view_pane *view)
         copy(view->title, GUIDE_LABEL, "Guide");
         break;
     case PAGE_SIGNIN:
-        copy(view->title, GUIDE_LABEL, "Sign In");
-        copy(view->body, GUIDE_TEXT, "Choose a profile for this controller's player.");
+        copy(view->title, GUIDE_LABEL, "Choose Profile");
+        copy(view->body, GUIDE_TEXT, "Select a profile for Player ");
+        append_number(view->body, GUIDE_TEXT, user + 1);
+        append(view->body, GUIDE_TEXT, ".");
         break;
     case PAGE_CREATE:
         copy(view->title, GUIDE_LABEL, "Create Profile");
@@ -1788,6 +1841,21 @@ static void pane_view(int pane_index, guide_view_pane *view)
         copy(view->title, GUIDE_LABEL, k_blade_titles[level->blade]);
         blade_text(pane_index, level->blade, view);
         break;
+    case PAGE_KEYBOARD:
+        copy(view->title, GUIDE_LABEL, request->title[0] != 0 ? request->title : "Enter Text");
+        copy(view->body, GUIDE_TEXT, request->text);
+        if (g_guide.keyboard_password) {
+            unsigned long n = text_length(pane->field);
+            if (n >= GUIDE_FIELD)
+                n = GUIDE_FIELD - 1;
+            for (unsigned long k = 0; k < n; k++)
+                view->field[k] = '*';
+            view->field[n] = 0;
+        } else {
+            copy(view->field, GUIDE_FIELD, pane->field);
+        }
+        view->has_field = 1;
+        break;
     }
     if (level->page == PAGE_KBM) {
         copy(view->title, GUIDE_LABEL, "Keyboard & Mouse");
@@ -1833,6 +1901,68 @@ static void pane_view(int pane_index, guide_view_pane *view)
     }
 }
 
+static void signin_grid_view(int pane_index, guide_view *view, const char **grids, int *selected)
+{
+    guide_pane *pane = &g_guide.panes[pane_index];
+    const guide_level *level = pane_level(pane);
+    const int focus_slot = level->selected >= 0 && level->selected < GUIDE_PANES ? level->selected : 0;
+    view->pane_count = GUIDE_PANES;
+    for (int q = 0; q < GUIDE_PANES; q++) {
+        guide_view_pane *vp = &view->panes[q];
+        __builtin_memset(vp, 0, sizeof(*vp));
+        copy(vp->heading, GUIDE_LABEL, "Player ");
+        append_number(vp->heading, GUIDE_LABEL, (unsigned long)q + 1);
+        copy(vp->title, GUIDE_LABEL, "Sign In");
+        port_profile_user_info info;
+        port_profile_user((unsigned long)q, &info);
+        const int live = signin_user_on_live((unsigned long)q);
+        const int connected = port_xam_controller_connected((unsigned long)q);
+        if (info.kind == PORT_SIGNIN_PROFILE) {
+            user_name((unsigned long)q, vp->status);
+            copy(vp->body, GUIDE_TEXT,
+                 !connected ? "Controller Disconnected" : (live ? "SlopBox Live" : "Local Profile"));
+        } else if (info.kind == PORT_SIGNIN_GUEST) {
+            user_name((unsigned long)q, vp->status);
+            if (!connected) {
+                copy(vp->body, GUIDE_TEXT, "Controller Disconnected");
+            } else {
+                copy(vp->body, GUIDE_TEXT, "Guest");
+                if (info.sponsor < PORT_PROFILE_USERS) {
+                    char sponsor_name[GUIDE_LABEL];
+                    user_name(info.sponsor, sponsor_name);
+                    append(vp->body, GUIDE_TEXT, " of ");
+                    append(vp->body, GUIDE_TEXT, sponsor_name);
+                }
+            }
+        } else if (connected) {
+            copy(vp->status, GUIDE_LABEL, "Controller Connected");
+            copy(vp->body, GUIDE_TEXT, "Ready to Sign In");
+        } else {
+            copy(vp->status, GUIDE_LABEL, vp->heading);
+            copy(vp->body, GUIDE_TEXT, "Connect Controller");
+        }
+        vp->focused = q == focus_slot;
+        vp->depth = pane->depth - 1;
+        vp->item_count = 1;
+        vp->selected = vp->focused ? 0 : -1;
+        copy(vp->items[0].text, GUIDE_LABEL,
+             info.kind != PORT_SIGNIN_NONE ? "Manage" : "Sign In");
+        if (info.kind == PORT_SIGNIN_GUEST)
+            copy(vp->items[0].detail, GUIDE_LABEL, "Guest");
+        else if (info.kind == PORT_SIGNIN_PROFILE)
+            copy(vp->items[0].detail, GUIDE_LABEL, live ? "SlopBox Live" : "Local");
+        vp->items[0].enabled = 1;
+        vp->items[0].checked = (unsigned char)(info.kind != PORT_SIGNIN_NONE);
+        vp->items[0].name = (unsigned char)(connected != 0); // 1: controller connected to this slot
+        if (vp->focused && pane->notice[0] != 0)
+            copy(vp->hint, sizeof(vp->hint), pane->notice);
+        if (grids) {
+            grids[q] = 0;
+            selected[q] = 0;
+        }
+    }
+}
+
 static void view_build(guide_view *view, const char **grids, int *selected)
 {
     view->open = g_guide.open;
@@ -1844,6 +1974,12 @@ static void view_build(guide_view *view, const char **grids, int *selected)
     if (!g_guide.open)
         return;
     copy(view->caption, GUIDE_LABEL, "System Guide");
+    if (g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES && g_guide.panes[g_guide.focus].active &&
+        g_guide.panes[g_guide.focus].depth > 0 &&
+        pane_level(&g_guide.panes[g_guide.focus])->page == PAGE_SIGNIN_GRID) {
+        signin_grid_view(g_guide.focus, view, grids, selected);
+        return;
+    }
     for (int i = 0; i < GUIDE_PANES; i++) {
         if (!g_guide.panes[i].active)
             continue;
@@ -2023,10 +2159,11 @@ static void show_signed_in(int pane_index, guide_effects *fx)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
     pane->awaiting_live = 0;
-    const int online = signin_user_on_live((unsigned long)pane_index);
+    const unsigned long user = pane_user(pane_index);
+    const int online = signin_user_on_live(user);
     char name[GUIDE_LABEL];
-    user_name((unsigned long)pane_index, name);
-    copy(pane->notice, sizeof(pane->notice), online ? "Signed in to SlopBoxLive as " : "Signed in as ");
+    user_name(user, name);
+    copy(pane->notice, sizeof(pane->notice), online ? "Signed in to SlopBox Live as " : "Signed in as ");
     append(pane->notice, sizeof(pane->notice), name);
     append(pane->notice, sizeof(pane->notice), ".");
     while (pane->depth > 1 && pane_level(pane)->page != PAGE_SIGNIN)
@@ -2034,11 +2171,16 @@ static void show_signed_in(int pane_index, guide_effects *fx)
     if (g_guide.request.kind == GUIDE_KIND_SIGNIN) {
         if (signin_complete()) {
             if (online)
-                guide_toast_post(GUIDE_TOAST_SIGNIN, "Signed in to SlopBoxLive as", name, "", "");
+                guide_toast_post(GUIDE_TOAST_SIGNIN, "Signed in to SlopBox Live as", name, "", "");
             end_request(fx, GUIDE_RESULT_CHOSEN, 0);
+        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == PAGE_SIGNIN_GRID) {
+            pane->depth--; // return to the 2x2 grid for remaining players
+            pane->signin_user = -1;
         }
     } else if (pane->depth > 1 && (!port_live_enabled() || online)) {
-        pane->depth--; // from Profiles back to the menu
+        pane->depth--; // from Choose Profile back to the 2x2 Sign-In grid
+        if (pane_level(pane)->page == PAGE_SIGNIN_GRID || pane_level(pane)->page == PAGE_MENU)
+            pane->signin_user = -1;
     }
     changed(fx);
 }
@@ -2058,11 +2200,8 @@ static void error_notice(guide_pane *pane, const char *what, unsigned long error
     copy(pane->notice, sizeof(pane->notice), what);
     switch (error) {
     case 85: append(pane->notice, sizeof(pane->notice), ": that profile is signed in on another controller."); break;
-    case 68:
-        append(pane->notice, sizeof(pane->notice),
-               what[0] == 'C' && what[7] == 'c' ? ": maximum number of local profiles reached."
-                                                : ": that profile has 3 guests already.");
-        break;
+    case 68: append(pane->notice, sizeof(pane->notice), ": that profile has 3 guests already."); break;
+    case 82: append(pane->notice, sizeof(pane->notice), ": maximum number of local profiles reached."); break;
     case 183: append(pane->notice, sizeof(pane->notice), ": a profile has that gamertag already."); break;
     case 123: append(pane->notice, sizeof(pane->notice), ": that gamertag cannot be used."); break;
     case 1317: append(pane->notice, sizeof(pane->notice), ": no profile is signed in to sponsor a guest."); break;
@@ -2121,13 +2260,20 @@ static void choose(int pane_index, guide_effects *fx)
         return;
     }
     guide_sound_post(GUIDE_SOUND_A_BUTTON);
-    const unsigned long user = (unsigned long)pane_index;
+    const unsigned long user = pane_user(pane_index);
     unsigned long bits = 0, error = 0;
     switch (item->id) {
     case ITEM_RESUME:
         end_request(fx, GUIDE_RESULT_CHOSEN, 0);
         break;
     case ITEM_PROFILES:
+        pane->signin_user = -1;
+        push_page(pane_index, PAGE_SIGNIN_GRID, 0, fx);
+        pane_level(pane)->selected = pane_index;
+        changed(fx);
+        break;
+    case ITEM_SIGNIN_SLOT:
+        pane->signin_user = (int)item->arg;
         push_page(pane_index, PAGE_SIGNIN, 0, fx);
         break;
     case ITEM_BLADE:
@@ -2140,8 +2286,12 @@ static void choose(int pane_index, guide_effects *fx)
         signin_changed(bits);
         copy(pane->notice, sizeof(pane->notice), name);
         append(pane->notice, sizeof(pane->notice), " signed out.");
-        if (g_guide.request.kind == GUIDE_KIND_MENU)
-            end_request(fx, GUIDE_RESULT_CHOSEN, 0); // the console's guide closes once its player has signed out
+        if (g_guide.request.kind == GUIDE_KIND_MENU && level->page == PAGE_MENU) {
+            end_request(fx, GUIDE_RESULT_CHOSEN, 0); // the console's guide closes once its player signs out from main menu
+        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == PAGE_SIGNIN_GRID) {
+            pane->depth--; // return to 2x2 grid showing the signed-out slot
+            pane->signin_user = -1;
+        }
         changed(fx);
         break;
     }
@@ -2164,12 +2314,13 @@ static void choose(int pane_index, guide_effects *fx)
                 if (bits != 0)
                     g_guide.signins++;
                 fx->connect_live_pane = pane_index;
+                fx->connect_live_user = user;
                 copy(fx->connect_live_profile, sizeof(fx->connect_live_profile), cur.name);
                 copy(fx->connect_live_name, sizeof(fx->connect_live_name), cur.name);
                 fx->connect_live_generation = port_live_user_generation((unsigned int)user);
                 fx->session = g_guide.session;
                 pane->awaiting_live = 1;
-                copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBoxLive...");
+                copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
             } else {
                 signed_in(pane_index, bits, fx);
             }
@@ -2184,13 +2335,14 @@ static void choose(int pane_index, guide_effects *fx)
         if (port_live_enabled() && port_profile_user(user, &cur) && cur.kind == PORT_SIGNIN_PROFILE &&
             !port_live_user_signed_in((unsigned int)user) && !port_live_user_connecting((unsigned int)user)) {
             fx->connect_live_pane = pane_index;
+            fx->connect_live_user = user;
             copy(fx->connect_live_profile, sizeof(fx->connect_live_profile), cur.name);
             copy(fx->connect_live_name, sizeof(fx->connect_live_name),
                  item->id == ITEM_CONNECT_LIVE ? cur.name : pane->field);
             fx->connect_live_generation = port_live_user_generation((unsigned int)user);
             fx->session = g_guide.session;
             pane->awaiting_live = 1;
-            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBoxLive...");
+            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
             changed(fx);
         }
         break;
@@ -2210,10 +2362,11 @@ static void choose(int pane_index, guide_effects *fx)
     case ITEM_CREATE_OFFLINE:
         fx->create_online = item->id == ITEM_CREATE_CONFIRM && port_live_enabled();
         if (fx->create_online) {
-            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBoxLive...");
+            copy(pane->notice, sizeof(pane->notice), "Signing in to SlopBox Live...");
             changed(fx);
         }
         fx->create_pane = pane_index;
+        fx->create_user = user;
         copy(fx->create_name, sizeof(fx->create_name), pane->field);
         fx->session = g_guide.session;
         g_guide.working = 1;
@@ -2320,6 +2473,33 @@ static void choose(int pane_index, guide_effects *fx)
         changed(fx);
         break;
     }
+    case ITEM_KEYBOARD_OK: {
+        keyboard_ui_host_request *kb = (keyboard_ui_host_request *)g_guide.request.context;
+        if (kb != 0) {
+            const unsigned long max_units = g_guide.keyboard_max_length < KEYBOARD_UI_HOST_TEXT_MAX
+                                                ? g_guide.keyboard_max_length
+                                                : KEYBOARD_UI_HOST_TEXT_MAX;
+            unsigned long out = 0;
+            for (const unsigned char *s = (const unsigned char *)pane->field; *s != 0 && out < max_units; ) {
+                unsigned long code = *s++;
+                if (code >= 0x80) {
+                    int extra = code >= 0xf0 ? 3 : code >= 0xe0 ? 2 : code >= 0xc0 ? 1 : 0;
+                    code &= extra == 3 ? 0x07u : extra == 2 ? 0x0fu : 0x1fu;
+                    for (; extra > 0 && (*s & 0xc0) == 0x80; extra--)
+                        code = (code << 6) | (*s++ & 0x3fu);
+                    if (extra != 0 || code > 0xffff)
+                        code = '?';
+                }
+                kb->text[out++] = (unsigned short)code;
+            }
+            kb->text[out] = 0;
+        }
+        end_request(fx, GUIDE_RESULT_CHOSEN, 1);
+        break;
+    }
+    case ITEM_KEYBOARD_CANCEL:
+        end_request(fx, GUIDE_RESULT_CANCELLED, 0);
+        break;
     default:
         break;
     }
@@ -2427,6 +2607,9 @@ static void back(int pane_index, guide_effects *fx)
         pane->depth--;
         pane->awaiting_live = 0;
         pane->notice[0] = 0;
+        const int page = pane_level(pane)->page;
+        if (page == PAGE_SIGNIN_GRID || page == PAGE_MENU)
+            pane->signin_user = -1;
         changed(fx);
     } else {
         end_request(fx, GUIDE_RESULT_CANCELLED, 0);
@@ -2468,16 +2651,39 @@ static int switch_tab(int pane_index, int step, int keyboard, guide_effects *fx)
 // Whether a page accepts text input.
 static int text_page(int page)
 {
-    return page == PAGE_CREATE || page == PAGE_LIVE_CONNECT || page == PAGE_JOIN_CODE;
+    return page == PAGE_CREATE || page == PAGE_LIVE_CONNECT || page == PAGE_JOIN_CODE || page == PAGE_KEYBOARD;
 }
 
 // A character typed (or pasted) into the pane's field: a gamertag's letters, digits and spaces (at most 15), a lobby
-// code's letters, digits and dashes. Returns 1 when it was taken, -1 for a space or line break in a lobby code (which
-// a code's reader skips, so it is not kept and not refused), 0 when it was refused (not allowed, or the field full).
+// code's letters, digits and dashes, or any printable character for XShowKeyboardUI. Returns 1 when it was taken, -1
+// for a space or line break in a lobby code (which a code's reader skips, so it is not kept and not refused), 0 when it
+// was refused (not allowed, or the field full).
 static int type_character(int pane_index, unsigned long character, guide_effects *fx)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
-    const int code = pane_level(pane)->page == PAGE_JOIN_CODE;
+    const int page = pane_level(pane)->page;
+    if (page == PAGE_KEYBOARD) {
+        if (character < 0x20 || character >= 0x7f)
+            return 0;
+        if (g_guide.keyboard_highlight) {
+            pane->field[0] = 0;
+            g_guide.keyboard_highlight = 0;
+        }
+        const unsigned long n = text_length(pane->field);
+        const unsigned long limit = g_guide.keyboard_max_length < GUIDE_FIELD - 1
+                                        ? g_guide.keyboard_max_length
+                                        : (unsigned long)(GUIDE_FIELD - 1);
+        if (n >= limit)
+            return 0;
+        pane->field[n] = (char)character;
+        pane->field[n + 1] = 0;
+        pane->notice[0] = 0;
+        pane_level(pane)->selected = 0;
+        pane->osk_menu_focus = 0;
+        changed(fx);
+        return 1;
+    }
+    const int code = page == PAGE_JOIN_CODE;
     const unsigned long n = text_length(pane->field);
     const int alphanumeric = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
                              (character >= '0' && character <= '9');
@@ -2490,7 +2696,7 @@ static int type_character(int pane_index, unsigned long character, guide_effects
     pane->field[n + 1] = 0;
     if (osk_grid(pane)) {
         pane->notice[0] = 0;
-        if (pane_level(pane)->page == PAGE_CREATE) {
+        if (page == PAGE_CREATE) {
             pane_level(pane)->selected = 0;
             pane->osk_menu_focus = 0;
         }
@@ -2578,10 +2784,11 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
         return;
     guide_pane *pane = &g_guide.panes[pane_index];
     const int field = text_page(pane_level(pane)->page);
-    if (key == GUIDE_KEY_CHARACTER && !field) { // outside a text field: Space A, Q LB, E RB, ` Guide
+    if (key == GUIDE_KEY_CHARACTER && !field) { // outside a text field: Space A, Q LB, E RB, Y Sign Out, ` Guide
         key = character == ' '                     ? GUIDE_KEY_ACCEPT
               : character == 'q' || character == 'Q' ? GUIDE_KEY_PREVIOUS_TAB
               : character == 'e' || character == 'E' ? GUIDE_KEY_NEXT_TAB
+              : character == 'y' || character == 'Y' ? OSK_SHIFT
               : character == '`'                     ? GUIDE_KEY_CLOSE
                                                      : -1;
     }
@@ -2605,6 +2812,69 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
         key = osk_pad_key(pane_index, key, &character, &sound, fx);
         if (key < 0)
             return;
+    }
+    if (pane_level(pane)->page == PAGE_SIGNIN_GRID) {
+        guide_level *level = pane_level(pane);
+        if (level->selected < 0 || level->selected >= GUIDE_PANES)
+            level->selected = 0;
+        switch (key) {
+        case GUIDE_KEY_UP:
+        case GUIDE_KEY_DOWN:
+            level->selected ^= 2;
+            pane->notice[0] = 0;
+            changed(fx);
+            sound = GUIDE_SOUND_VERTICAL_NAVIGATION;
+            break;
+        case GUIDE_KEY_LEFT:
+        case GUIDE_KEY_RIGHT:
+            level->selected ^= 1;
+            pane->notice[0] = 0;
+            changed(fx);
+            sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION;
+            break;
+        case GUIDE_KEY_PREVIOUS_TAB:
+        case GUIDE_KEY_NEXT_TAB:
+        case GUIDE_KEY_SCROLL_UP:
+        case GUIDE_KEY_SCROLL_DOWN: {
+            const int step = (key == GUIDE_KEY_PREVIOUS_TAB || key == GUIDE_KEY_SCROLL_UP) ? GUIDE_PANES - 1 : 1;
+            level->selected = (level->selected + step) % GUIDE_PANES;
+            pane->notice[0] = 0;
+            changed(fx);
+            sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION;
+            break;
+        }
+        case GUIDE_KEY_ACCEPT:
+            choose(pane_index, fx);
+            break;
+        case OSK_SHIFT: { // Gamepad Y / keyboard Y: quick sign-out of the focused signed-in slot
+            const unsigned long slot = (unsigned long)level->selected;
+            port_profile_user_info info;
+            if (port_profile_user(slot, &info) && info.kind != PORT_SIGNIN_NONE) {
+                char name[GUIDE_LABEL];
+                user_name(slot, name);
+                unsigned long bits = 0;
+                port_profile_sign_out(slot, &bits);
+                signin_changed(bits);
+                copy(pane->notice, sizeof(pane->notice), name);
+                append(pane->notice, sizeof(pane->notice), " signed out.");
+                changed(fx);
+                sound = GUIDE_SOUND_A_BUTTON;
+            }
+            break;
+        }
+        case GUIDE_KEY_BACK:
+            back(pane_index, fx);
+            sound = GUIDE_SOUND_B_BUTTON;
+            break;
+        case GUIDE_KEY_CLOSE:
+            end_request(fx, GUIDE_RESULT_CANCELLED, 0);
+            sound = GUIDE_SOUND_START_BUTTON;
+            break;
+        default:
+            break;
+        }
+        guide_sound_post(sound);
+        return;
     }
     switch (key) {
     case GUIDE_KEY_UP:
@@ -2661,7 +2931,12 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
         break;
     case GUIDE_KEY_ERASE:
         if (pane->field[0] != 0) {
-            pane->field[text_length(pane->field) - 1] = 0;
+            if (pane_level(pane)->page == PAGE_KEYBOARD && g_guide.keyboard_highlight) {
+                pane->field[0] = 0;
+                g_guide.keyboard_highlight = 0;
+            } else {
+                pane->field[text_length(pane->field) - 1] = 0;
+            }
             if (osk_grid(pane))
                 pane->notice[0] = 0;
             changed(fx);
@@ -2765,7 +3040,7 @@ static const char *live_failure_notice(const port_live_auth_result *result)
     case PORT_LIVE_AUTH_GAMERTAG_TAKEN:
         return "That gamertag is already taken. Choose another name.";
     case PORT_LIVE_AUTH_INVALID_GAMERTAG:
-        return "Enter an Xbox Live gamertag with 1 to 15 letters, digits or spaces.";
+        return "Enter a SlopBox Live gamertag with 1 to 15 letters, digits or spaces.";
     case PORT_LIVE_AUTH_TOKEN_REJECTED:
         return "The saved Live token was rejected. Retry or choose another profile.";
     case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT:
@@ -2774,11 +3049,11 @@ static const char *live_failure_notice(const port_live_auth_result *result)
     case PORT_LIVE_AUTH_RATE_LIMITED:
         return "Rate limited. Wait a moment and try again.";
     case PORT_LIVE_AUTH_UNREACHABLE:
-        return "Could not reach SlopBoxLive. Check your connection and try again.";
+        return "Could not reach SlopBox Live. Check your connection and try again.";
     case PORT_LIVE_AUTH_STORAGE_ERROR:
         return result->detail;
     default:
-        return "The Xbox Live server could not sign you in. Try again later.";
+        return "The SlopBox Live server could not sign you in. Try again later.";
     }
 }
 
@@ -2796,17 +3071,24 @@ static void live_connect_done(unsigned int user_index, unsigned int generation, 
     const int ok = result.status == PORT_LIVE_AUTH_OK || result.status == PORT_LIVE_AUTH_RENAMED_SUFFIX;
     if (ok)
         signin_changed(1ul << user_index);
-    guide_pane *pane = &g_guide.panes[user_index];
+    int target_pane = (int)user_index;
+    for (int i = 0; i < GUIDE_PANES; i++) {
+        if (g_guide.panes[i].active && g_guide.panes[i].awaiting_live && pane_user(i) == user_index) {
+            target_pane = i;
+            break;
+        }
+    }
+    guide_pane *pane = &g_guide.panes[target_pane];
     if (g_guide.open && g_guide.session == session && pane->awaiting_live) {
         pane->awaiting_live = 0;
         if (ok) {
-            show_signed_in((int)user_index, &fx);
+            show_signed_in(target_pane, &fx);
         } else {
             guide_sound_post(GUIDE_SOUND_ERROR);
             if (result.status == PORT_LIVE_AUTH_GAMERTAG_TAKEN && pane_level(pane)->page != PAGE_LIVE_CONNECT) {
-                push_page((int)user_index, PAGE_LIVE_CONNECT, 0, &fx);
+                push_page(target_pane, PAGE_LIVE_CONNECT, 0, &fx);
                 copy(pane->notice, sizeof(pane->notice), pane->field);
-                append(pane->notice, sizeof(pane->notice), " is taken on SlopBoxLive. Pick an online gamertag:");
+                append(pane->notice, sizeof(pane->notice), " is taken on SlopBox Live. Pick an online gamertag:");
             } else {
                 copy(pane->notice, sizeof(pane->notice), live_failure_notice(&result));
             }
@@ -2825,17 +3107,18 @@ static void run_effects_now(guide_effects *fx)
     for (;;) {
         if (fx->connect_live_pane >= 0) {
             const int pane_index = fx->connect_live_pane;
+            const unsigned long user = fx->connect_live_user;
             fx->connect_live_pane = -1;
-            const int started = port_live_connect_user_async((unsigned int)pane_index, fx->connect_live_profile,
+            const int started = port_live_connect_user_async((unsigned int)user, fx->connect_live_profile,
                 fx->connect_live_name, fx->connect_live_generation, live_connect_done, (void *)(__SIZE_TYPE__)fx->session);
             if (started != 0) {
                 guide_lock();
                 if (g_guide.open && g_guide.session == fx->session && g_guide.panes[pane_index].awaiting_live &&
-                    fx->connect_live_generation == port_live_user_generation((unsigned int)pane_index)) {
+                    fx->connect_live_generation == port_live_user_generation((unsigned int)user)) {
                     g_guide.panes[pane_index].awaiting_live = 0;
                     guide_sound_post(GUIDE_SOUND_ERROR);
                     copy(g_guide.panes[pane_index].notice, sizeof(g_guide.panes[pane_index].notice),
-                         "Could not start SlopBoxLive sign-in.");
+                         "Could not start SlopBox Live sign-in.");
                     changed(fx);
                 }
                 guide_unlock();
@@ -2844,6 +3127,7 @@ static void run_effects_now(guide_effects *fx)
         }
         if (fx->create_pane >= 0) {
             const int pane_index = fx->create_pane;
+            const unsigned long user = fx->create_user;
             char name[PORT_PROFILE_GAMERTAG_MAX + 1];
             copy(name, sizeof(name), fx->create_name);
             fx->create_pane = -1;
@@ -2864,18 +3148,18 @@ static void run_effects_now(guide_effects *fx)
                     guide_sound_post(GUIDE_SOUND_ERROR);
                     copy(pane->notice, sizeof(pane->notice),
                         auth.status == PORT_LIVE_AUTH_UNREACHABLE && !signin_online_only()
-                        ? "Could not reach SlopBoxLive. Try again or choose Offline Only." : live_failure_notice(&auth));
+                        ? "Could not reach SlopBox Live. Try again or choose Offline Only." : live_failure_notice(&auth));
                 } else if (error) {
                     error_notice(pane, "Cannot create the profile", error);
                 } else {
                     unsigned long bits = 0;
-                    error = port_profile_sign_in((unsigned long)pane_index, index, &bits);
+                    error = port_profile_sign_in(user, index, &bits);
                     if (error) {
                         error_notice(pane, "Cannot sign in", error);
                     } else {
                         if (online)
-                            activated = port_live_activate_profile((unsigned int)pane_index,
-                                port_live_user_generation((unsigned int)pane_index), name, &account, &auth);
+                            activated = port_live_activate_profile((unsigned int)user,
+                                port_live_user_generation((unsigned int)user), name, &account, &auth);
                         signed_in(pane_index, bits, fx);
                     }
                 }
@@ -2883,7 +3167,7 @@ static void run_effects_now(guide_effects *fx)
             }
             guide_unlock();
             if (activated)
-                port_live_finish_signin((unsigned int)pane_index);
+                port_live_finish_signin((unsigned int)user);
             continue;
         }
         if (fx->load_achievements >= 0) {
@@ -3125,8 +3409,13 @@ static void run_effects_now(guide_effects *fx)
     }
     if (fx->ended) {
         port_xam_guide_end();
-        if (fx->finished.done != 0)
+        if (fx->finished.kind == GUIDE_KIND_KEYBOARD && fx->finished.context != 0) {
+            keyboard_ui_host_request *kb = (keyboard_ui_host_request *)fx->finished.context;
+            if (kb->done != 0)
+                kb->done(kb, fx->result == GUIDE_RESULT_CHOSEN ? 1 : 0);
+        } else if (fx->finished.done != 0) {
             fx->finished.done(&fx->finished, fx->result, fx->value);
+        }
     }
     if (fx->accepted) // XN_LIVE_INVITE_ACCEPTED after the guide's XN_SYS_UI (0)
         port_invite_accept(fx->accept_user, &fx->accept);
@@ -3170,6 +3459,7 @@ static void effects_take_slow(guide_effects *fx, guide_effects *job)
     effects_init(job);
     job->session = fx->session;
     job->create_pane = fx->create_pane;
+    job->create_user = fx->create_user;
     job->create_online = fx->create_online;
     copy(job->create_name, sizeof(job->create_name), fx->create_name);
     fx->create_pane = -1;
@@ -3296,10 +3586,29 @@ static unsigned long complete_at_once(const guide_request *request)
     return GUIDE_ERROR_SUCCESS;
 }
 
-PORT_MS_ABI unsigned long guide_open(const guide_request *request)
+static void kbd_utf16_to_utf8(const unsigned short *from, char *to, unsigned long capacity)
+{
+    unsigned long out = 0;
+    for (unsigned long i = 0; from != 0 && from[i] != 0 && out + 1 < capacity; i++) {
+        const unsigned long code = from[i];
+        if (code >= 0x20 && code < 0x7f)
+            to[out++] = (char)code;
+        else if (code >= 0x80 && code < 0x800 && out + 2 < capacity) {
+            to[out++] = (char)(0xc0 | (code >> 6));
+            to[out++] = (char)(0x80 | (code & 0x3f));
+        } else if (code >= 0x800 && (code < 0xd800 || code > 0xdfff) && out + 3 < capacity) {
+            to[out++] = (char)(0xe0 | (code >> 12));
+            to[out++] = (char)(0x80 | ((code >> 6) & 0x3f));
+            to[out++] = (char)(0x80 | (code & 0x3f));
+        }
+    }
+    to[out] = 0;
+}
+
+PORT_MS_ABI unsigned int guide_open(const guide_request *request)
 {
     if (request == 0 || request->user >= GUIDE_PANES || request->kind < GUIDE_KIND_MENU ||
-        request->kind > GUIDE_KIND_BLADE ||
+        request->kind > GUIDE_KIND_KEYBOARD ||
         (request->kind == GUIDE_KIND_SIGNIN && request->panes != 1 && request->panes != 2 && request->panes != 4) ||
         (request->kind == GUIDE_KIND_BLADE && (request->blade < 0 || request->blade >= GUIDE_BLADE_COUNT)))
         return GUIDE_ERROR_INVALID_PARAMETER;
@@ -3328,26 +3637,42 @@ PORT_MS_ABI unsigned long guide_open(const guide_request *request)
     g_guide.achievements_user = -1;
     g_guide.friends_state = k_friends_none;
     g_guide.friend_count = 0;
+    g_guide.keyboard_max_length = GUIDE_FIELD - 1;
+    g_guide.keyboard_password = 0;
+    g_guide.keyboard_highlight = 0;
     keys_reset(); // a key held as the guide opens acts only once let go and pressed again
     g_guide.session++;
     __atomic_store_n(&g_guide.open, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < GUIDE_PANES; i++) {
         guide_pane *pane = &g_guide.panes[i];
         pane->buttons = GUIDE_BUTTONS_UNKNOWN;
-        // the sign-in UI: a pane per controller, or (one pane) the asking controller's only; any other page: its own
-        pane->active = request->kind == GUIDE_KIND_SIGNIN ? request->panes != 1 || i == (int)request->user
-                                                          : i == (int)request->user;
+        pane->signin_user = -1;
+        pane->active = i == (int)request->user;
         if (!pane->active)
             continue;
         int page = PAGE_MENU, blade = 0;
         switch (request->kind) {
-        case GUIDE_KIND_SIGNIN: page = PAGE_SIGNIN; break;
+        case GUIDE_KIND_SIGNIN:
+            page = request->panes > 1 ? PAGE_SIGNIN_GRID : PAGE_SIGNIN;
+            if (page == PAGE_SIGNIN)
+                pane->signin_user = (int)request->user;
+            break;
         case GUIDE_KIND_MESSAGE_BOX: page = PAGE_MESSAGE_BOX; break;
         case GUIDE_KIND_DEVICE_SELECTOR: page = PAGE_DEVICES; break;
         case GUIDE_KIND_BLADE: page = PAGE_BLADE; blade = request->blade; break;
+        case GUIDE_KIND_KEYBOARD: page = PAGE_KEYBOARD; break;
         default: break;
         }
         push_page(i, page, blade, &fx);
+        if (page == PAGE_KEYBOARD && request->context != 0) {
+            const keyboard_ui_host_request *kb = (const keyboard_ui_host_request *)request->context;
+            g_guide.keyboard_max_length = kb->max_length < GUIDE_FIELD - 1 ? kb->max_length : (unsigned int)(GUIDE_FIELD - 1);
+            g_guide.keyboard_password = kb->password != 0;
+            g_guide.keyboard_highlight = kb->highlight != 0;
+            kbd_utf16_to_utf8(kb->default_text, pane->field, g_guide.keyboard_max_length + 1);
+        }
+        if (page == PAGE_SIGNIN_GRID)
+            pane->stack[0].selected = (int)request->user;
         if (page == PAGE_MESSAGE_BOX && request->focus < copy_of->button_count)
             pane->stack[0].selected = (int)request->focus;
         if (page == PAGE_MENU && (request->flags & GUIDE_MENU_INVITE) != 0) {
@@ -3377,6 +3702,24 @@ PORT_MS_ABI unsigned long guide_open(const guide_request *request)
     }
     run_effects(&fx);
     return GUIDE_ERROR_SUCCESS;
+}
+
+PORT_MS_ABI int port_guide_show_keyboard(keyboard_ui_host_request *request, unsigned int user)
+{
+    if (request == 0)
+        return (int)GUIDE_ERROR_INVALID_PARAMETER;
+    if (!guide_interactive() || !guide_ingame_wanted())
+        return -1;
+    guide_request gr;
+    __builtin_memset(&gr, 0, sizeof(gr));
+    gr.kind = GUIDE_KIND_KEYBOARD;
+    gr.user = user < GUIDE_PANES ? user : port_xam_last_used_controller();
+    if (gr.user >= GUIDE_PANES)
+        gr.user = 0;
+    gr.context = request;
+    kbd_utf16_to_utf8(request->title, gr.title, sizeof(gr.title));
+    kbd_utf16_to_utf8(request->description, gr.text, sizeof(gr.text));
+    return (int)guide_open(&gr);
 }
 
 int guide_button(unsigned long user)
@@ -3444,7 +3787,17 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
     guide_lock();
     keys_step(now, &fx); // a held arrow key repeats on the polls
     guide_pane *pane = &g_guide.panes[user];
-    if (g_guide.open && pane->active) {
+    int target_pane = pane->active ? (int)user : -1;
+    if (target_pane < 0 && g_guide.open && g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES &&
+        g_guide.panes[g_guide.focus].active && g_guide.panes[g_guide.focus].depth > 0) {
+        const guide_pane *fp = &g_guide.panes[g_guide.focus];
+        const int fpage = fp->stack[fp->depth - 1].page;
+        if (fpage == PAGE_SIGNIN_GRID ||
+            ((fpage == PAGE_SIGNIN || fpage == PAGE_CREATE || fpage == PAGE_LIVE_CONNECT) &&
+             fp->signin_user == (int)user))
+            target_pane = g_guide.focus;
+    }
+    if (g_guide.open && target_pane >= 0) {
         unsigned long state = buttons;
         if (trigger_down(&pane->trigger_threshold[0], left_trigger))
             state |= GUIDE_PAD_LEFT_TRIGGER;
@@ -3469,7 +3822,9 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
             dpad_poll(&pane->dpad, state & ~pane->stale, now);
             const unsigned long pressed = state & ~previous;
             if ((pressed & GUIDE_PAD_GUIDE) != 0) {
-                act((int)user, GUIDE_KEY_CLOSE, 0, 0, &fx);
+                if (user == 0)
+                    port_input_note_gamepad_activity();
+                act(target_pane, GUIDE_KEY_CLOSE, 0, 0, &fx);
             } else {
                 int key = -2; // -2: no button went down
                 for (unsigned i = 0; i < sizeof(k_button_order) / sizeof(k_button_order[0]) && key == -2; i++)
@@ -3481,8 +3836,15 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
                     for (int d = 0; d < k_dpad_count; d++)
                         pane->dpad.fresh[d] = 0; // a D-pad press at the same poll is lost, as the game's
                 }
-                if (key >= 0)
-                    act((int)user, key, 0, 0, &fx);
+                if (key >= 0) {
+                    if (user == 0)
+                        port_input_note_gamepad_activity();
+                    guide_pane *tp = &g_guide.panes[target_pane];
+                    if (target_pane != (int)user && (key == GUIDE_KEY_ACCEPT || key == OSK_SHIFT) && tp->depth > 0 &&
+                        pane_level(tp)->page == PAGE_SIGNIN_GRID)
+                        pane_level(tp)->selected = (int)user;
+                    act(target_pane, key, 0, 0, &fx);
+                }
             }
         }
     }
@@ -3624,6 +3986,26 @@ static void pointer_at(int pane, int item, int choose_it, int hover)
     guide_effects fx;
     effects_init(&fx);
     guide_lock();
+    if (g_guide.open && !g_guide.working && g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES &&
+        g_guide.panes[g_guide.focus].active && g_guide.panes[g_guide.focus].depth > 0 &&
+        pane_level(&g_guide.panes[g_guide.focus])->page == PAGE_SIGNIN_GRID) {
+        if (pane >= 0 && pane < GUIDE_PANES) {
+            guide_pane *active_pane = &g_guide.panes[g_guide.focus];
+            guide_level *level = pane_level(active_pane);
+            if (level->selected != pane) {
+                level->selected = pane;
+                active_pane->notice[0] = 0;
+                changed(&fx);
+                if (hover)
+                    guide_sound_post(GUIDE_SOUND_HORIZONTAL_NAVIGATION);
+            }
+            if (choose_it && item >= 0)
+                choose(g_guide.focus, &fx);
+        }
+        guide_unlock();
+        run_effects(&fx);
+        return;
+    }
     int index = -1;
     for (int i = 0, shown = 0; i < GUIDE_PANES && index < 0; i++)
         if (g_guide.panes[i].active && shown++ == pane)

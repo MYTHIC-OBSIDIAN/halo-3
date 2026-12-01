@@ -1,4 +1,9 @@
 // interfacelibxbox/c_gui_widget.obj: from the records 0x1981e8 0x482a48 0x482ad8 0x483540 0x485ee8 0x485fb0 0x489570 0x489610 0x4896b0 0x489738 0x489840 0x4898b8 0x4898c0 0x489948 0x489a40 0x489af0 0x489b58 0x489ba8 0x489bf8 0x489f08 0x48a150 0x48a288 0x48a3b0 0x48a410 0x48a510 0x48a580 0x48a608 0x48a6d8 0x48a820 0x48ac58 0x48acd0 0x48ade8 0x48ae38 0x48aeb8 0x48af38 0x48af88 0x48afd8 0x48b028 0x48b098 0x48b228 0x48b298 0x48b310 0x48b390 0x48b420 0x48b540 0x48b648 0x48b6d0 0x48b738 0x48b7a0 0x48b808 0x48b870 0x48b8d8 0x48b9f8 0x48baf0 0x48bb58 0x48bbc0 0x48bc60 0x48bce8 0x48bd90 0x48bdc8 0x48bdf8 0x48be98 0x48bf08 0x48bfa0 0x48c0c8 0x48c120 0x48c178 0x48c1e8 0x48c258 0x48c2c8 0x48c890 0x48c970 0x48cb08 0x48cc38 0x48ce38 0x48cf68 0x48d128 0x48d4c0 0x48d528 0x48d538 0x48d6c0 0x48d7b8 0x48d940 0x48da38 0x48dbe8 0x48dbf0 0x48dd88 0x48de58 0x48df28 0x48e050 0x48e0a8 0x48e160 0x4ae6d8 0x4e32e0 0x4e4c10 0x4e7d38 0x4e87a0 0x57f558
+//
+// PC: the main menu's list (main_menu, 0x10080) has six item widgets in mainmenu.map, a row for
+// each retail entry; this build adds QUIT under THEATER (port/probe/tu/interfacelibxbox/gui_screen_main_menu.cpp), so
+// the list gets a seventh row, the sixth's definition one row (the sixth's step from the fifth) lower, and shows QUIT
+// without scrolling.
 // @flags /TP /O2 /Oc
 #include "interface/gui_widget_tree.h"
 #include "interface/gui_list_widget_queries.h"
@@ -682,15 +687,35 @@ extern "C" c_gui_widget *gui_widget_create_and_add_child_list_widget(c_gui_widge
     return child;
 }
 
+// PC: the main menu's extra row (above). Its definition is built here, outside tag memory: only its fields are read
+// (c_gui_list_item_widget::initialize copies them).
+static s_list_item_widget_block g_main_menu_extra_row;
+
 // @address 0x48a410 ?create_and_add_child_list_item_widgets@c_gui_widget@@QAAXPBUs_tag_block@@J@Z
 void c_gui_widget::create_and_add_child_list_item_widgets(const s_tag_block *list_items_block, long gui_skin_tag_index)
 {
     if (gui_skin_tag_index != -1)
     {
         const s_gui_skin_definition *gui_skin = (const s_gui_skin_definition *)tag_get('skn3', gui_skin_tag_index);
-        for (long list_item_index = 0; list_item_index < list_items_block->count; list_item_index++)
+        long item_count = list_items_block->count;
+        const s_list_item_widget_block *items = (const s_list_item_widget_block *)list_items_block->address;
+        c_gui_screen_widget *screen = get_parent_screen();
+        if (m_name == 0x10080 && screen != 0 && screen->m_name == 0x10080 && item_count == 6 && items != 0)
         {
-            const s_list_item_widget_block *list_item_block = &((const s_list_item_widget_block *)list_items_block->address)[list_item_index];
+            g_main_menu_extra_row = items[5];
+            for (long r = 0; r < 2; r++)
+            {
+                const short step = (short)(items[5].core.bounds[r].top - items[4].core.bounds[r].top);
+                g_main_menu_extra_row.core.bounds[r].top = (short)(items[5].core.bounds[r].top + step);
+                if (items[5].core.bounds[r].bottom != 0)
+                    g_main_menu_extra_row.core.bounds[r].bottom = (short)(items[5].core.bounds[r].bottom + step);
+            }
+            item_count = 7;
+        }
+        for (long list_item_index = 0; list_item_index < item_count; list_item_index++)
+        {
+            const s_list_item_widget_block *list_item_block =
+                list_item_index < list_items_block->count ? &items[list_item_index] : &g_main_menu_extra_row;
             c_gui_screen_widget *parent_screen = get_parent_screen();
             c_gui_list_item_widget *list_item_widget = parent_screen ?
                 parent_screen->create_list_item_widget(list_item_block) :

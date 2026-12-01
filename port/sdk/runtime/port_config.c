@@ -97,7 +97,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "splitscreen_symmetric_hud", "HALO3_SPLITSCREEN_SYMMETRIC_HUD", k_kind_flag, 1, 0, 0, 0, "1",
       "split-screen HUD margins: 0 (retail TV overscan) or 1 (symmetric margins in each player's view)" },
     { k_section_audio, "backend", "HALO3_AUDIO_BACKEND", k_kind_text, 0, 0, 0, 0, "auto",
-      "auto (the system's sound), null (no sound), pulse, alsa or pipe (Linux), winmm (Windows)" },
+      "auto (the system's sound), null (no sound), pulse, alsa or pipe (Linux), wasapi or winmm (Windows)" },
     { k_section_audio, "microphone", "HALO3_MIC_DEVICE", k_kind_text, 1, 0, 0, 0, "off",
       "voice chat microphone: off (disabled), default (system default microphone), or a capture device name/ID" },
     { k_section_network, "lan", "HALO3_LAN", k_kind_flag, 0, 0, 0, 0, "1",
@@ -1363,7 +1363,7 @@ PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void) { return flag_now(PO
 
 PORT_MS_ABI int port_config_coop_4p(void) { return flag_now(PORT_SETTING_COOP_4P, 1); }
 
-PORT_MS_ABI unsigned long port_config_mic_device(char *out, unsigned long capacity)
+PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity)
 {
     char value[PORT_CONFIG_VALUE];
     config_lock();

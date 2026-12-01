@@ -124,6 +124,9 @@
 #include "game/map_variant_files.h"
 #include "sound/sound_cache_inline.h"
 #include "tag_files/string_ids.h"
+#include "game/game_state_accessors.h"
+#include "interface/user_interface_session.h"
+#include "saved_games/campaign_autosave.h"
 
 // @flags /TP /O2 /Oc
 // @address 0x1b7030 ?in_use@c_controller_interface@@QBA_NXZ
@@ -544,25 +547,41 @@ extern "C" {
 // 0x1e75c8
 
 
+extern "C" long saved_game_files_get_max_coop_players(void)
+{
+    return port_coop_4p_enabled() ? 4 : 2;
+}
+
+extern "C" bool saved_game_files_controller_can_persist(long controller_index)
+{
+    if ((unsigned long)controller_index >= 4)
+        return false;
+    c_controller_interface *controller = (c_controller_interface *)&controller_globals().controllers[controller_index];
+    return controller->is_signed_in_to_machine()
+        && !controller->is_unsigned_in_user()
+        && !controller->is_guest()
+        && port_profile_user_is_guest((unsigned int)controller_index) == 0;
+}
+
+static long saved_game_files_get_active_player_count(void);
+unsigned long g_saved_game_personal_storage_generation = 1;
+
 // @address 0x1e7b48 saved_game_files_delete_personal_storage
 extern "C" void saved_game_files_delete_personal_storage(long controller_index)
 {
-    if (((c_controller_interface *)&controller_globals().controllers[controller_index])->is_signed_in_to_machine()) {
-        c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
-        long content_item = saved_game_files_get_personal_storage_content_item((e_controller_index)controller_index, false);
-        if (content_item != -1) {
-            content_catalogue_close_item(catalogue, content_item, true);
-            content_catalogue_delete_item(catalogue, content_item, true);
-        }
-    }
+    long player_count = saved_game_files_get_active_player_count();
+    if (player_count >= 1)
+        saved_game_files_delete_personal_storage_for_player_count(controller_index, player_count);
 }
 
 // @address 0x1eba38 saved_game_files_delete_content_item
 void saved_game_files_delete_content_item(long controller_index, long content_item_index)
 {
+    saved_game_files_wait_for_async_autosave(controller_index);
     c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
     content_catalogue_close_item(catalogue, content_item_index, true);
     content_catalogue_delete_item(catalogue, content_item_index, true);
+    ++g_saved_game_personal_storage_generation;
 }
 
 // 0x1e7be8
@@ -1308,10 +1327,10 @@ char const * saved_game_files_get_saved_game_file_name(enum e_saved_game_file_ty
 // @address 0x1e9d80 ?saved_game_files_get_personal_storage_content_item@@YAJW4e_controller_index@@_N@Z
 long saved_game_files_get_personal_storage_content_item(e_controller_index controller_index, bool create)
 {
-    c_controller_interface *controller = (c_controller_interface *)&controller_globals().controllers[controller_index];
     long result = -1;
 
-    if (controller->is_signed_in_to_machine()) {
+    if (saved_game_files_controller_can_persist((long)controller_index)) {
+        c_controller_interface *controller = (c_controller_interface *)&controller_globals().controllers[controller_index];
         c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
         const wchar_t *display_name = controller->get_display_name();
         result = catalogue->try_and_get_item_by_type_and_display_name(display_name);
@@ -1875,57 +1894,679 @@ struct s_synchronization_globals;
 
 
 class c_content_catalogue;
+
+static void saved_game_files_get_slot_file_names(
+    long player_count,
+    const char **out_header_name,
+    const char **out_state_name,
+    const char **out_tmp_header_name,
+    const char **out_tmp_state_name,
+    const char **out_legacy_tmp_header_name,
+    const char **out_legacy_tmp_state_name)
+{
+    const char *header_name = "gamestate.hdr";
+    const char *state_name = "mmiof.bmf";
+    const char *tmp_header_name = "gamestate.hdr.tmp";
+    const char *tmp_state_name = "mmiof.bmf.tmp";
+    const char *legacy_tmp_header_name = "gamestate.tmp";
+    const char *legacy_tmp_state_name = "mmiof.tmp";
+    switch (player_count) {
+    case 2:
+        header_name = "gamestate_2p.hdr";
+        state_name = "mmiof_2p.bmf";
+        tmp_header_name = "gamestate_2p.hdr.tmp";
+        tmp_state_name = "mmiof_2p.bmf.tmp";
+        legacy_tmp_header_name = "gamestate_2p.tmp";
+        legacy_tmp_state_name = "mmiof_2p.tmp";
+        break;
+    case 3:
+        header_name = "gamestate_3p.hdr";
+        state_name = "mmiof_3p.bmf";
+        tmp_header_name = "gamestate_3p.hdr.tmp";
+        tmp_state_name = "mmiof_3p.bmf.tmp";
+        legacy_tmp_header_name = "gamestate_3p.tmp";
+        legacy_tmp_state_name = "mmiof_3p.tmp";
+        break;
+    case 4:
+        header_name = "gamestate_4p.hdr";
+        state_name = "mmiof_4p.bmf";
+        tmp_header_name = "gamestate_4p.hdr.tmp";
+        tmp_state_name = "mmiof_4p.bmf.tmp";
+        legacy_tmp_header_name = "gamestate_4p.tmp";
+        legacy_tmp_state_name = "mmiof_4p.tmp";
+        break;
+    default:
+        break;
+    }
+    if (out_header_name)
+        *out_header_name = header_name;
+    if (out_state_name)
+        *out_state_name = state_name;
+    if (out_tmp_header_name)
+        *out_tmp_header_name = tmp_header_name;
+    if (out_tmp_state_name)
+        *out_tmp_state_name = tmp_state_name;
+    if (out_legacy_tmp_header_name)
+        *out_legacy_tmp_header_name = legacy_tmp_header_name;
+    if (out_legacy_tmp_state_name)
+        *out_legacy_tmp_state_name = legacy_tmp_state_name;
+}
+
+static bool saved_game_files_build_xbox_path(
+    const char *container_root,
+    const char *file_name,
+    char out_path[256])
+{
+    if (!container_root || !file_name || !out_path)
+        return false;
+    csstrnzcpy(out_path, container_root, 256);
+    csstrnzcat(out_path, file_name, 256);
+    return strlen(out_path) < 255;
+}
+
+static void saved_game_files_delete_xbox_path_if_exists(const char *xbox_path)
+{
+    if (!xbox_path || xbox_path[0] == 0)
+        return;
+    s_file_reference ref;
+    file_reference_create_from_path(&ref, xbox_path, false);
+    if (file_exists(&ref))
+        file_delete(&ref);
+}
+
+static bool saved_game_files_xbox_path_exists(const char *xbox_path)
+{
+    if (!xbox_path || xbox_path[0] == 0)
+        return false;
+    s_file_reference ref;
+    file_reference_create_from_path(&ref, xbox_path, false);
+    return file_exists(&ref);
+}
+
+static long saved_game_files_count_game_options_players(const game_options *options)
+{
+    if (!options)
+        return 0;
+    long count = 0;
+    for (long player_index = 0; player_index < 16; ++player_index) {
+        if (options->players[player_index].valid)
+            ++count;
+    }
+    return count;
+}
+
+static long saved_game_files_get_active_player_count(void)
+{
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if (game_in_progress() && tls_game_globals() && tls_game_globals()->options.game_mode == 1) {
+        long active_players = saved_game_files_count_game_options_players(&tls_game_globals()->options);
+        if (active_players >= 1 && active_players <= max_coop_players)
+            return active_players;
+        return 0;
+    }
+    if (user_interface_squad_exists()) {
+        long squad_players = user_interface_squad_get_player_count();
+        long local_players = user_interface_squad_get_local_player_count();
+        if (squad_players > 0) {
+            if (squad_players <= max_coop_players && local_players == squad_players)
+                return squad_players;
+            return 0;
+        }
+    }
+    long active_controllers = 0;
+    for (long controller_index = 0; controller_index < 4; ++controller_index) {
+        c_controller_interface *controller = (c_controller_interface *)&controller_globals().controllers[controller_index];
+        if (controller->is_signed_in_to_machine() || controller->is_unsigned_in_user())
+            ++active_controllers;
+    }
+    if (active_controllers >= 1 && active_controllers <= max_coop_players)
+        return active_controllers;
+    return 0;
+}
+
+static bool saved_game_files_container_has_any_save(
+    e_controller_index controller_index,
+    const char *container_root)
+{
+    if ((unsigned long)controller_index >= 4 || !container_root)
+        return false;
+    for (long slot = 1; slot <= 4; ++slot) {
+        const char *header_name = 0;
+        const char *state_name = 0;
+        saved_game_files_get_slot_file_names(slot, &header_name, &state_name, 0, 0, 0, 0);
+        char header_path[256];
+        char state_path[256];
+        if (saved_game_files_build_xbox_path(container_root, header_name, header_path) &&
+            saved_game_files_build_xbox_path(container_root, state_name, state_path) &&
+            saved_game_files_xbox_path_exists(header_path) &&
+            saved_game_files_xbox_path_exists(state_path))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void saved_game_files_cleanup_slot_temps(
+    const char *container_root,
+    long player_count)
+{
+    if (!container_root || player_count < 1 || player_count > 4)
+        return;
+    const char *names[4] = { 0, 0, 0, 0 };
+    saved_game_files_get_slot_file_names(player_count, 0, 0, &names[0], &names[1], &names[2], &names[3]);
+    for (long i = 0; i < 4; ++i) {
+        char path[256];
+        if (names[i] && saved_game_files_build_xbox_path(container_root, names[i], path))
+            saved_game_files_delete_xbox_path_if_exists(path);
+    }
+}
+
+struct s_saved_game_async_autosave_target
+{
+    long controller_index;
+    long content_item;
+    long player_count;
+    char tmp_header_xbox_path[256];
+    char tmp_state_xbox_path[256];
+    char header_xbox_path[256];
+    char state_xbox_path[256];
+    char legacy_tmp_header_xbox_path[256];
+    char legacy_tmp_state_xbox_path[256];
+    bool succeeded;
+};
+
+struct s_saved_game_async_autosave_state
+{
+    long target_count;
+    long valid_players;
+    const void *buffer;
+    c_synchronized_long in_flight;
+    c_synchronized_long done;
+    c_synchronized_long finalized;
+    s_saved_game_async_autosave_target targets[4];
+};
+
+static s_saved_game_async_autosave_state g_saved_game_async_autosave_state;
+
+static bool saved_game_files_is_async_autosave_busy_for_controller(long controller_index)
+{
+    long target_count = g_saved_game_async_autosave_state.target_count;
+    bool in_flight = g_saved_game_async_autosave_state.in_flight.peek() != 0;
+    if (!in_flight && target_count <= 0)
+        return false;
+    if (controller_index < 0)
+        return true;
+    for (long i = 0; i < target_count && i < 4; ++i) {
+        if (g_saved_game_async_autosave_state.targets[i].controller_index == controller_index)
+            return true;
+    }
+    return false;
+}
+
+static bool saved_game_files_write_atomic_target(
+    const s_saved_game_async_autosave_target *target,
+    const game_state_header *header,
+    const void *buffer)
+{
+    if (!target || !header || !buffer)
+        return false;
+
+    saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
+    saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
+    saved_game_files_delete_xbox_path_if_exists(target->legacy_tmp_header_xbox_path);
+    saved_game_files_delete_xbox_path_if_exists(target->legacy_tmp_state_xbox_path);
+
+    if (port_storage_write_file_durable(target->tmp_state_xbox_path, buffer, 0x7e0000u) != 0) {
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
+        return false;
+    }
+    if (port_storage_write_file_durable(target->tmp_header_xbox_path, header, (unsigned int)sizeof(game_state_header)) != 0) {
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
+        return false;
+    }
+
+    if (port_storage_rename_replace(target->tmp_state_xbox_path, target->state_xbox_path) != 0) {
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_state_xbox_path);
+        return false;
+    }
+    if (port_storage_rename_replace(target->tmp_header_xbox_path, target->header_xbox_path) != 0) {
+        saved_game_files_delete_xbox_path_if_exists(target->tmp_header_xbox_path);
+        return false;
+    }
+    return true;
+}
+
+static long saved_game_files_collect_autosave_targets(
+    const game_state_header *header,
+    s_saved_game_async_autosave_target (&targets)[4],
+    long *out_valid_players)
+{
+    if (out_valid_players)
+        *out_valid_players = 0;
+    if (!header || !game_state_saved_game_header_valid(header))
+        return 0;
+
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    const long valid_players = saved_game_files_count_game_options_players(&header->game_options);
+    if (valid_players < 1 || valid_players > max_coop_players)
+        return 0;
+    if (out_valid_players)
+        *out_valid_players = valid_players;
+
+    const char *header_name = 0;
+    const char *state_name = 0;
+    const char *tmp_header_name = 0;
+    const char *tmp_state_name = 0;
+    const char *legacy_tmp_header_name = 0;
+    const char *legacy_tmp_state_name = 0;
+    saved_game_files_get_slot_file_names(
+        valid_players, &header_name, &state_name,
+        &tmp_header_name, &tmp_state_name,
+        &legacy_tmp_header_name, &legacy_tmp_state_name);
+
+    long target_count = 0;
+    for (long controller_index = 0; controller_index < 4; ++controller_index) {
+        if (!saved_game_files_controller_can_persist(controller_index))
+            continue;
+
+        s_controller *controller = &controller_globals().controllers[controller_index];
+        s_player_identifier identifier_storage;
+        const s_player_identifier *identifier = ((c_controller_interface *)controller)->get_player_identifier(&identifier_storage);
+        bool matches = false;
+        for (unsigned long player_index = 0; player_index < 16; ++player_index) {
+            const game_player_options *player = &header->game_options.players[player_index];
+            if (player->valid && memcmp(&player->player_identifier, identifier, sizeof(s_player_identifier)) == 0) {
+                matches = true;
+                break;
+            }
+        }
+        if (!matches)
+            continue;
+
+        c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
+        long content_item = saved_game_files_get_personal_storage_content_item((e_controller_index)controller_index, true);
+        if (content_item != -1 && ((s_content_item *)catalogue)->make_ready_for_access(content_item, true)) {
+            char container_root[256];
+            if (content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1)) {
+                s_saved_game_async_autosave_target &target = targets[target_count];
+                target.controller_index = controller_index;
+                target.content_item = content_item;
+                target.player_count = valid_players;
+                target.succeeded = false;
+                if (saved_game_files_build_xbox_path(container_root, tmp_header_name, target.tmp_header_xbox_path) &&
+                    saved_game_files_build_xbox_path(container_root, tmp_state_name, target.tmp_state_xbox_path) &&
+                    saved_game_files_build_xbox_path(container_root, header_name, target.header_xbox_path) &&
+                    saved_game_files_build_xbox_path(container_root, state_name, target.state_xbox_path) &&
+                    saved_game_files_build_xbox_path(container_root, legacy_tmp_header_name, target.legacy_tmp_header_xbox_path) &&
+                    saved_game_files_build_xbox_path(container_root, legacy_tmp_state_name, target.legacy_tmp_state_xbox_path))
+                {
+                    ++target_count;
+                }
+            }
+        }
+    }
+    return target_count;
+}
+
+static void saved_game_files_finalize_autosave_targets(
+    const s_saved_game_async_autosave_target *targets,
+    long target_count,
+    long valid_players)
+{
+    const __int64 played_time = _time64(0);
+    const long cooperative = valid_players > 1 ? 1 : 0;
+    for (long index = 0; index < target_count; ++index) {
+        const s_saved_game_async_autosave_target &target = targets[index];
+        c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[target.controller_index];
+        if (target.succeeded) {
+            content_catalogue_flush_item(catalogue, target.content_item, true);
+            if (saved_game_files_controller_can_persist(target.controller_index)) {
+                s_controller *controller = &controller_globals().controllers[target.controller_index];
+                c_player_profile_interface *profile = controller->get_player_profile_interface();
+                if (profile) {
+                    profile->set_last_campaign_played_time((e_campaign_game_mode)cooperative, played_time, false);
+                }
+            }
+        } else {
+            char container_root[256];
+            if (!saved_game_files_xbox_path_exists(target.header_xbox_path) &&
+                (!content_catalogue_get_item_container_path(catalogue, target.content_item, container_root, sizeof(container_root), 1) ||
+                 !saved_game_files_container_has_any_save((e_controller_index)target.controller_index, container_root)))
+            {
+                content_catalogue_close_item(catalogue, target.content_item, true);
+                content_catalogue_delete_item(catalogue, target.content_item, true);
+            }
+        }
+    }
+    if (target_count > 0)
+        ++g_saved_game_personal_storage_generation;
+}
+
+static e_async_completion saved_game_files_commit_async_autosave_callback(s_async_task *)
+{
+    const void *buffer = g_saved_game_async_autosave_state.buffer;
+    const game_state_header *header = (const game_state_header *)buffer;
+    if (buffer != 0) {
+        for (long index = 0; index < g_saved_game_async_autosave_state.target_count; ++index) {
+            s_saved_game_async_autosave_target &target = g_saved_game_async_autosave_state.targets[index];
+            target.succeeded = saved_game_files_write_atomic_target(&target, header, buffer);
+        }
+    }
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 1);
+    return (e_async_completion)1;
+}
+
+extern "C" void saved_game_files_wait_for_async_autosave(long controller_index)
+{
+    if (!saved_game_files_is_async_autosave_busy_for_controller(controller_index))
+        return;
+
+    if (g_saved_game_async_autosave_state.in_flight.peek() != 0) {
+        while (g_saved_game_async_autosave_state.done.peek() == 0)
+            SwitchToThread();
+        saved_game_files_finish_async_autosave();
+    } else {
+        saved_game_files_cancel_async_autosave();
+    }
+}
+
+extern "C" void saved_game_files_prepare_async_autosave(const game_state_header *header)
+{
+    saved_game_files_wait_for_async_autosave(-1);
+    g_saved_game_async_autosave_state.buffer = 0;
+    g_saved_game_async_autosave_state.valid_players = 0;
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.in_flight.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.finalized.value, 0);
+
+    long valid_players = 0;
+    long target_count = saved_game_files_collect_autosave_targets(
+        header, g_saved_game_async_autosave_state.targets, &valid_players);
+    g_saved_game_async_autosave_state.valid_players = valid_players;
+    g_saved_game_async_autosave_state.target_count = target_count;
+}
+
+extern "C" bool saved_game_files_has_prepared_async_autosave(void)
+{
+    return g_saved_game_async_autosave_state.target_count > 0 ||
+        g_saved_game_async_autosave_state.in_flight.peek() != 0;
+}
+
+extern "C" void saved_game_files_cancel_async_autosave(void)
+{
+    if (g_saved_game_async_autosave_state.in_flight.peek() != 0) {
+        saved_game_files_wait_for_async_autosave(-1);
+        return;
+    }
+    g_saved_game_async_autosave_state.target_count = 0;
+    g_saved_game_async_autosave_state.valid_players = 0;
+    g_saved_game_async_autosave_state.buffer = 0;
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.finalized.value, 0);
+}
+
+extern "C" bool saved_game_files_start_async_autosave_commit(const void *hashed_buffer)
+{
+    if (g_saved_game_async_autosave_state.target_count <= 0 || hashed_buffer == 0) {
+        saved_game_files_cancel_async_autosave();
+        return false;
+    }
+    g_saved_game_async_autosave_state.buffer = hashed_buffer;
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.finalized.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.in_flight.value, 1);
+
+    s_async_task task;
+    memset(&task, 0, sizeof(task));
+    long task_id = ::async_task_add_ex(_async_priority_blocking_generic, &task, _async_category_saved_games,
+        saved_game_files_commit_async_autosave_callback, &g_saved_game_async_autosave_state.done, true);
+    if (task_id == -1) {
+        saved_game_files_commit_async_autosave_callback(&task);
+        saved_game_files_finish_async_autosave();
+        return false;
+    }
+    return true;
+}
+
+extern "C" bool saved_game_files_is_async_autosave_commit_done(void)
+{
+    long done = g_saved_game_async_autosave_state.done.value;
+    __lwsync();
+    return done != 0;
+}
+
+extern "C" void saved_game_files_finish_async_autosave(void)
+{
+    if (_InterlockedCompareExchange(&g_saved_game_async_autosave_state.finalized.value, 1, 0) == 0) {
+        if (g_saved_game_async_autosave_state.target_count > 0) {
+            saved_game_files_finalize_autosave_targets(
+                g_saved_game_async_autosave_state.targets,
+                g_saved_game_async_autosave_state.target_count,
+                g_saved_game_async_autosave_state.valid_players);
+        }
+    }
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.in_flight.value, 0);
+    g_saved_game_async_autosave_state.target_count = 0;
+    g_saved_game_async_autosave_state.valid_players = 0;
+    g_saved_game_async_autosave_state.buffer = 0;
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.done.value, 0);
+    __lwsync();
+    _InterlockedExchange(&g_saved_game_async_autosave_state.finalized.value, 0);
+}
+
+extern "C" void saved_game_files_delete_personal_storage_for_player_count(long controller_index, long player_count)
+{
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if ((unsigned long)controller_index >= 4 || player_count < 1 || player_count > max_coop_players)
+        return;
+    saved_game_files_wait_for_async_autosave(controller_index);
+    if (!saved_game_files_controller_can_persist(controller_index))
+        return;
+
+    c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
+    long content_item = saved_game_files_get_personal_storage_content_item((e_controller_index)controller_index, false);
+    if (content_item != -1 && ((s_content_item *)catalogue)->make_ready_for_access(content_item, true)) {
+        char container_root[256];
+        if (content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1)) {
+            const char *header_name = 0;
+            const char *state_name = 0;
+            saved_game_files_get_slot_file_names(player_count, &header_name, &state_name, 0, 0, 0, 0);
+            char header_path[256];
+            char state_path[256];
+            if (saved_game_files_build_xbox_path(container_root, header_name, header_path))
+                saved_game_files_delete_xbox_path_if_exists(header_path);
+            if (saved_game_files_build_xbox_path(container_root, state_name, state_path))
+                saved_game_files_delete_xbox_path_if_exists(state_path);
+            saved_game_files_cleanup_slot_temps(container_root, player_count);
+
+            if (!saved_game_files_container_has_any_save((e_controller_index)controller_index, container_root)) {
+                saved_game_files_delete_content_item(controller_index, content_item);
+            } else {
+                content_catalogue_flush_item(catalogue, content_item, true);
+                ++g_saved_game_personal_storage_generation;
+            }
+        }
+    }
+}
+
+extern "C" void saved_game_files_delete_campaign_session_saved_game_state(const game_options *options)
+{
+    if (!options || options->game_mode != 1 || options->game_playback)
+        return;
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    const long session_player_count = saved_game_files_count_game_options_players(options);
+    if (session_player_count < 1 || session_player_count > max_coop_players)
+        return;
+
+    for (long controller_index = 0; controller_index < 4; ++controller_index) {
+        if (!saved_game_files_controller_can_persist(controller_index))
+            continue;
+        s_controller *controller = &controller_globals().controllers[controller_index];
+        s_player_identifier identifier_storage;
+        const s_player_identifier *identifier = ((c_controller_interface *)controller)->get_player_identifier(&identifier_storage);
+        bool matches = false;
+        for (long player_index = 0; player_index < 16; ++player_index) {
+            const game_player_options *player = &options->players[player_index];
+            if (player->valid && memcmp(&player->player_identifier, identifier, sizeof(s_player_identifier)) == 0) {
+                matches = true;
+                break;
+            }
+        }
+        if (matches)
+            saved_game_files_delete_personal_storage_for_player_count(controller_index, session_player_count);
+    }
+}
+
+static bool saved_game_files_get_game_state_options_for_player_count(
+    e_controller_index controller_index,
+    long player_count,
+    void *buffer,
+    long buffer_size)
+{
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if ((unsigned long)controller_index >= 4 || player_count < 1 || player_count > max_coop_players ||
+        !buffer || buffer_size < (long)sizeof(game_state_header))
+    {
+        return false;
+    }
+    if (!saved_game_files_controller_can_persist((long)controller_index))
+        return false;
+
+    c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
+    long content_item = saved_game_files_get_personal_storage_content_item(controller_index, false);
+    if (content_item == -1 || !((s_content_item *)catalogue)->make_ready_for_access(content_item, true))
+        return false;
+
+    char container_root[256];
+    if (!content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1))
+        return false;
+
+    if (!saved_game_files_is_async_autosave_busy_for_controller((long)controller_index))
+        saved_game_files_cleanup_slot_temps(container_root, player_count);
+
+    const char *header_name = 0;
+    const char *state_name = 0;
+    saved_game_files_get_slot_file_names(player_count, &header_name, &state_name, 0, 0, 0, 0);
+
+    char header_path[256];
+    char state_path[256];
+    if (!saved_game_files_build_xbox_path(container_root, header_name, header_path) ||
+        !saved_game_files_build_xbox_path(container_root, state_name, state_path))
+    {
+        return false;
+    }
+
+    s_file_reference header_file;
+    s_file_reference state_file;
+    file_reference_create_from_path(&header_file, header_path, false);
+    file_reference_create_from_path(&state_file, state_path, false);
+    if (!file_exists(&header_file) || !file_exists(&state_file))
+        return false;
+
+    bool result = false;
+    unsigned long open_error = 0;
+    if (file_open(&header_file, 1, &open_error)) {
+        result = file_read(&header_file, sizeof(game_state_header), false, buffer);
+        file_close(&header_file);
+        if (result && !game_state_saved_game_header_valid((const game_state_header *)buffer))
+            result = false;
+    }
+    return result;
+}
+
+extern "C" bool saved_game_files_read_game_options_for_player_count(
+    e_controller_index controller_index,
+    long player_count,
+    game_options *options)
+{
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if (!options || player_count < 1 || player_count > max_coop_players)
+        return false;
+    game_state_header header;
+    if (!saved_game_files_get_game_state_options_for_player_count(
+            controller_index, player_count, &header, (long)sizeof(header)))
+    {
+        return false;
+    }
+    if (header.game_options.game_mode != 1 || header.game_options.game_playback)
+        return false;
+    if (saved_game_files_count_game_options_players(&header.game_options) != player_count)
+        return false;
+    memcpy(options, &header.game_options, sizeof(*options));
+    return true;
+}
+
 // @address 0x1e75c8 saved_game_files_get_game_state_options
 bool saved_game_files_get_game_state_options(e_controller_index controller_index, void *buffer, long buffer_size)
 {
-    s_controller *controller = &controller_globals().controllers[controller_index];
-    s_file_reference file;
-    unsigned long open_error;
-    long content_item;
-    bool result = false;
-
-    if (((c_controller_interface *)controller)->is_signed_in_to_machine()) {
-        content_item = saved_game_files_get_personal_storage_content_item(controller_index, false);
-        if (content_item != -1 &&
-            ((s_content_item *)((c_content_catalogue *)&content_catalogues().catalogues[
-                controller - controller_globals().controllers]))->make_ready_for_access(content_item, true))
-            {
-            if (::saved_game_files_create_saved_game_file_reference(controller_index, (wchar_t const *)(controller->display_name),
-                (char const *)("gamestate.hdr"), &file, false, false) &&
-                file_open(&file, 1, &open_error)) {
-                result = file_read(&file, 0xf998, false, buffer);
-                file_close(&file);
-            }
-            if (!result)
-                saved_game_files_delete_content_item(controller_index, content_item);
-        }
-    }
-    return result;
+    long player_count = saved_game_files_get_active_player_count();
+    if (player_count < 1)
+        return false;
+    return saved_game_files_get_game_state_options_for_player_count(
+        controller_index, player_count, buffer, buffer_size);
 }
 // @address 0x1e76f8 ?saved_game_files_get_saved_game_state_header@@YA_NW4e_controller_index@@PAUgame_state_header@@J@Z
 bool saved_game_files_get_saved_game_state_header(e_controller_index controller_index, game_state_header *header, long header_size)
 {
-    s_controller *controller = &controller_globals().controllers[controller_index];
-    s_file_reference file;
-    unsigned long open_error;
-    long content_item;
-    bool result = false;
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if ((unsigned long)controller_index >= 4 || !header || header_size < 0x7e0000)
+        return false;
+    saved_game_files_wait_for_async_autosave((long)controller_index);
+    long player_count = saved_game_files_get_active_player_count();
+    if (player_count < 1 || player_count > max_coop_players)
+        return false;
+    if (!saved_game_files_controller_can_persist((long)controller_index))
+        return false;
 
-    if (((c_controller_interface *)controller)->is_signed_in_to_machine()) {
-        content_item = saved_game_files_get_personal_storage_content_item(controller_index, false);
-        if (content_item != -1 &&
-            ((s_content_item *)((c_content_catalogue *)&content_catalogues().catalogues[
-                controller - controller_globals().controllers]))->make_ready_for_access(content_item, true))
-            {
-            if (::saved_game_files_create_saved_game_file_reference(controller_index, (wchar_t const *)(controller->display_name),
-                (char const *)("mmiof.bmf"), &file, false, false) &&
-                file_open(&file, 1, &open_error)) {
-                result = file_read(&file, 0x7e0000, false, header);
-                file_close(&file);
-            }
-            if (!result)
-                saved_game_files_delete_content_item(controller_index, content_item);
-        }
+    c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller_index];
+    long content_item = saved_game_files_get_personal_storage_content_item(controller_index, false);
+    if (content_item == -1 || !((s_content_item *)catalogue)->make_ready_for_access(content_item, true))
+        return false;
+
+    char container_root[256];
+    if (!content_catalogue_get_item_container_path(catalogue, content_item, container_root, sizeof(container_root), 1))
+        return false;
+
+    saved_game_files_cleanup_slot_temps(container_root, player_count);
+
+    const char *header_name = 0;
+    const char *state_name = 0;
+    saved_game_files_get_slot_file_names(player_count, &header_name, &state_name, 0, 0, 0, 0);
+
+    char header_path[256];
+    char state_path[256];
+    if (!saved_game_files_build_xbox_path(container_root, header_name, header_path) ||
+        !saved_game_files_build_xbox_path(container_root, state_name, state_path))
+    {
+        return false;
+    }
+
+    s_file_reference header_file;
+    s_file_reference state_file;
+    file_reference_create_from_path(&header_file, header_path, false);
+    file_reference_create_from_path(&state_file, state_path, false);
+    if (!file_exists(&header_file) || !file_exists(&state_file))
+        return false;
+
+    bool result = false;
+    unsigned long open_error = 0;
+    if (file_open(&state_file, 1, &open_error)) {
+        result = file_read(&state_file, 0x7e0000, false, header);
+        file_close(&state_file);
     }
     return result;
 }
@@ -1934,80 +2575,16 @@ bool saved_game_files_get_saved_game_state_header(e_controller_index controller_
 // @address 0x1e7820 ?saved_game_files_write_saved_game_state@@YAXPBUgame_state_header@@JPBXJ@Z
 void saved_game_files_write_saved_game_state(const game_state_header *header, long header_size, const void *buffer, long buffer_size)
 {
-    long signed_in_count = 0;
-    if (game_state_saved_game_header_valid(header)) {
-        long controller_index = 0;
-        do {
-            if (((c_controller_interface *)&controller_globals().controllers[controller_index])->is_signed_in_to_machine())
-                signed_in_count++;
-            long next_controller_index = -1;
-            if ((unsigned long)controller_index <= 2)
-                next_controller_index = controller_index + 1;
-            controller_index = next_controller_index;
-        } while (controller_index != -1);
-        controller_index = 0;
-        do {
-            s_controller *controller = &controller_globals().controllers[controller_index];
-            if (((c_controller_interface *)controller)->is_signed_in_to_machine()) {
-                s_player_identifier identifier_storage;
-                const s_player_identifier *identifier = ((c_controller_interface *)controller)->get_player_identifier(&identifier_storage);
-                bool matches = false;
-                for (unsigned long player_index = 0; player_index < 16; player_index++) {
-                    const game_player_options *player = &header->game_options.players[player_index];
-                    if (player->valid && memcmp(&player->player_identifier, identifier, sizeof(s_player_identifier)) == 0) {
-                        matches = true;
-                        break;
-                    }
-                }
-                if (matches) {
-                    const char *header_name = "gamestate.hdr";
-                    const char *state_name = "mmiof.bmf";
-                    c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[controller - controller_globals().controllers];
-                    long content_item = saved_game_files_get_personal_storage_content_item((e_controller_index)controller_index, true);
-                    if (content_item != -1 &&
-                        ((s_content_item *)catalogue)->make_ready_for_access(content_item, true)) {
-                        s_file_reference header_file;
-                        s_file_reference state_file;
-                        unsigned long open_error;
-                        bool success = false;
-                        if (saved_game_files_create_saved_game_file_reference((e_controller_index)controller_index, controller->display_name,
-                            header_name, &header_file, false, true) &&
-                            saved_game_files_create_saved_game_file_reference((e_controller_index)controller_index, controller->display_name,
-                                state_name, &state_file, false, true))
-                            {
-                            file_delete(&header_file);
-                            file_delete(&state_file);
-                            content_catalogue_flush_item(catalogue, content_item, true);
-                            if (file_create(&header_file) && file_open(&header_file, 2, &open_error)) {
-                                success = file_write(&header_file, sizeof(game_state_header), header);
-                                file_close(&header_file);
-                            }
-                            if (success) {
-                                success = false;
-                                if (file_create(&state_file) && file_open(&state_file, 2, &open_error)) {
-                                    success = file_write(&state_file, 0x7e0000, buffer);
-                                    file_close(&state_file);
-                                }
-                            }
-                        }
-                        if (!success)
-                            saved_game_files_delete_content_item(controller_index, content_item);
-                    }
-                    c_player_profile_interface *profile = controller->get_player_profile_interface();
-                    if (profile) {
-                        __int64 time = _time64(0);
-                        long cooperative = signed_in_count > 1 ? 1 : 0;
-                        profile->dirty_or(false);
-                        profile->campaign.last_campaign_played_time[cooperative] = time;
-                    }
-                }
-            }
-            long next_controller_index = -1;
-            if ((unsigned long)controller_index <= 2)
-                next_controller_index = controller_index + 1;
-            controller_index = next_controller_index;
-        } while (controller_index != -1);
-    }
+    (void)header_size;
+    if (!header || !buffer || buffer_size < 0x7e0000)
+        return;
+    saved_game_files_wait_for_async_autosave(-1);
+    s_saved_game_async_autosave_target local_targets[4];
+    long valid_players = 0;
+    long target_count = saved_game_files_collect_autosave_targets(header, local_targets, &valid_players);
+    for (long index = 0; index < target_count; ++index)
+        local_targets[index].succeeded = saved_game_files_write_atomic_target(&local_targets[index], header, buffer);
+    saved_game_files_finalize_autosave_targets(local_targets, target_count, valid_players);
 }
 // @address 0x1e7be8 saved_game_files_read
 extern "C" long saved_game_files_read(long catalogue_index, long content_item_index, void *buffer, unsigned long size,
@@ -2813,10 +3390,13 @@ extern "C" long saved_game_files_write_screenshot(s_saved_game_files_write_buffe
 bool saved_game_files_create_saved_game_file_reference(
     enum e_controller_index p0, wchar_t const *p1, char const *p2, struct s_file_reference *p3, bool p4, bool p5)
 {
+    (void)p4;
+    if (!saved_game_files_controller_can_persist((long)p0) || !p1 || !p2 || !p3)
+        return false;
     c_content_catalogue *catalogue = (c_content_catalogue *)&content_catalogues().catalogues[p0];
     long content_item_index = catalogue->try_and_get_item_by_type_and_display_name(p1);
     bool success = false;
-    if (content_item_index == -1)
+    if (content_item_index == -1 && p5)
         content_item_index = content_catalogue_new_item(catalogue, p1, 0, 2, 1, 0xa00000, true);
     if (content_item_index != -1)
     {

@@ -68,6 +68,7 @@ enum e_vulkan_window_system {
     k_vulkan_window_system_xlib = 2,     /* VK_KHR_xlib_surface */
     k_vulkan_window_system_xcb = 3,      /* VK_KHR_xcb_surface */
     k_vulkan_window_system_headless = 4, /* VK_EXT_headless_surface: a swapchain with no window (testing) */
+    k_vulkan_window_system_wayland = 5,  /* VK_KHR_wayland_surface */
 };
 
 struct s_vulkan_backend_create_info {
@@ -647,6 +648,9 @@ uint32_t vulkan_format_blendable_filterable(s_vulkan_backend *backend, uint32_t 
  * (A2B10G10R10_UNORM, same size, made with STORAGE use) as a 2_10_10_10 surface over the same EDRAM reads it: the 7e3
  * bits of each color as 10-bit unorm values (edram_7e3.hlsl). */
 void vulkan_cmd_reinterpret_7e3(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination);
+/* Reverse 7e3 EDRAM alias (edram_decode_7e3.hlsl): decodes source (A2B10G10R10_UNORM holding 10-bit 7e3 codewords)
+ * back into destination (R16G16B16A16_SFLOAT, same size, made with STORAGE use). Returns 1 on success, 0 on failure. */
+uint32_t vulkan_cmd_decode_7e3(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination);
 /* The Xenos 8_8_8_8 <-> 8_8_8_8_GAMMA conversion (pwl_convert.hlsl) of source into destination (made with storage use;
  * the overlapping size): encode != 0 writes the PWL gamma codes of source's linear RGB, 0 the PWL degamma of its codes.
  * Alpha is copied. Returns 0 (nothing recorded) without shaderStorageImageWriteWithoutFormat or storage use. */
@@ -725,6 +729,7 @@ void vulkan_cmd_readback(s_vulkan_backend *backend, s_vulkan_render_target *targ
 VkResult vulkan_surface_create_win32(s_vulkan_backend *backend, void *hinstance, void *hwnd);
 VkResult vulkan_surface_create_xlib(s_vulkan_backend *backend, void *display, unsigned long window);
 VkResult vulkan_surface_create_xcb(s_vulkan_backend *backend, void *connection, uint32_t window);
+VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, void *display, void *surface);
 VkResult vulkan_surface_create_headless(s_vulkan_backend *backend);
 void vulkan_surface_destroy(s_vulkan_backend *backend);
 /* Creates (or re-creates, after VK_ERROR_OUT_OF_DATE_KHR) the swapchain; width and height are used when the surface

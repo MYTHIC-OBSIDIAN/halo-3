@@ -47,7 +47,8 @@ struct joint_state_datum {
     union { short member_count; short participant_count; };
     union
     {
-        bool active;
+        // PC port: status/phase store 0..3; bool folds status==3 into 1 under Clang !range !{0, 2}.
+        unsigned char active;
         unsigned char phase;
         struct
         {

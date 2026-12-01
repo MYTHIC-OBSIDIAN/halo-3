@@ -621,3 +621,7 @@ bool biped_perch_default_finished(long object_index, c_motor_task *)
     motor->origin = translation;
     return true;
 }
+
+// tmp/probe (GAME-CHANGES F52): external names for the retail motor tables (retail 0x38bb18, 0x38bc88).
+e_motor_result probe_perch_bunker_close_submit(long object_index, const c_motor_request *request) { return biped_bunker_close_submit(object_index, request); }
+e_motor_result probe_perch_bunker_open_submit(long object_index, const c_motor_request *request) { return biped_bunker_open_submit(object_index, request); }

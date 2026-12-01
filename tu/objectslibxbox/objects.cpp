@@ -4626,6 +4626,29 @@ void object_deactivate(long object_index, bool deactivate_children)
 }
 
 // @address 0x73cb08 ?object_deleted_procs@@3PAP6AXJ@ZA
+#if !defined(_XBOX) || defined(__clang__)
+void lights_handle_deleted_object(long object_index);
+void ai_handle_deleted_object(long deleted_object_index);
+extern "C" void players_handle_object_deletion(long player_index);
+void first_person_weapons_handle_deleted_object(long object_index);
+void game_engine_handle_deleted_object(long object_index);
+void hs_handle_deleted_object(long object_index);
+void effects_handle_deleted_object(long object_index);
+
+void (*object_deleted_procs[11])(long) = {
+    objects_handle_deleted_object,
+    lights_handle_deleted_object,
+    ai_handle_deleted_object,
+    players_handle_object_deletion,
+    first_person_weapons_handle_deleted_object,
+    game_engine_handle_deleted_object,
+    hs_handle_deleted_object,
+    effects_handle_deleted_object,
+    object_recycling_group_remove_object,
+    game_engine_update_user_directors,
+    objects_untrack_object,
+};
+#endif
 // @address 0x31a730 ?object_pre_delete_recursive@@YAXJ_N@Z
 void object_pre_delete_recursive(long object_index, bool recursive)
 {

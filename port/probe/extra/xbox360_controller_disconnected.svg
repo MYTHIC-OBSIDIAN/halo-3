@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 184" width="384" height="276">
+  <defs>
+    <linearGradient id="bodyFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4874a8" stop-opacity="0.46"/>
+      <stop offset="55%" stop-color="#25446b" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#112036" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="strokeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c4dcf7" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#769bc9" stop-opacity="0.86"/>
+    </linearGradient>
+    <filter id="softGlow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="2.2" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Subtle shoulder bumper accents (clean-room Xbox 360 profile) -->
+  <path d="M 42 29 C 52 17, 68 13, 81 15"
+        fill="none" stroke="#9fc2eb" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.58"/>
+  <path d="M 214 29 C 204 17, 188 13, 175 15"
+        fill="none" stroke="#9fc2eb" stroke-width="2.6" stroke-linecap="round" stroke-opacity="0.58"/>
+
+  <!-- Smooth unfiltered gradient fill (kept out of feGaussianBlur so Cairo doesn't 8-bit premultiply-band it) -->
+  <path d="M 128 31
+           C 108 31, 95 27, 82 21
+           C 69 15, 49 18, 37 33
+           C 24 50, 14 86, 11 122
+           C 9 144, 15 162, 27 167
+           C 40 172, 54 162, 68 144
+           C 79 131, 92 124, 128 124
+           C 164 124, 177 131, 188 144
+           C 202 162, 216 172, 229 167
+           C 241 162, 247 144, 245 122
+           C 242 86, 232 50, 219 33
+           C 207 18, 187 15, 174 21
+           C 161 27, 148 31, 128 31 Z"
+        fill="url(#bodyFill)"
+        stroke="none"/>
+
+  <!-- Glowing outline drawn separately on top -->
+  <path d="M 128 31
+           C 108 31, 95 27, 82 21
+           C 69 15, 49 18, 37 33
+           C 24 50, 14 86, 11 122
+           C 9 144, 15 162, 27 167
+           C 40 172, 54 162, 68 144
+           C 79 131, 92 124, 128 124
+           C 164 124, 177 131, 188 144
+           C 202 162, 216 172, 229 167
+           C 241 162, 247 144, 245 122
+           C 242 86, 232 50, 219 33
+           C 207 18, 187 15, 174 21
+           C 161 27, 148 31, 128 31 Z"
+        fill="none"
+        stroke="url(#strokeGrad)"
+        stroke-width="4.0"
+        stroke-linejoin="round"
+        filter="url(#softGlow)"/>
+
+  <!-- Subtle inner top bridge contour -->
+  <path d="M 94 31 C 106 37, 150 37, 162 31"
+        fill="none" stroke="#a8caee" stroke-width="2.0" stroke-linecap="round" stroke-opacity="0.48"/>
+
+  <!-- Halo 2-style centered question mark -->
+  <path d="M 114 66
+           C 114 55, 121 49, 130 49
+           C 139 49, 145 55, 145 63
+           C 145 70, 140 74, 134 78
+           C 129 81, 128 84, 128 90
+           L 128 93"
+        fill="none" stroke="#d8e4f5" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"
+        filter="url(#softGlow)"/>
+  <circle cx="128" cy="107" r="4.2" fill="#d8e4f5" filter="url(#softGlow)"/>
+</svg>

@@ -43,6 +43,7 @@
 #include "cache/physical_memory_map.h"
 #include "memory/physical_memory_map_types.h"
 #include "saved_games/game_state.h"
+#include "saved_games/campaign_autosave.h"
 #include "scenario/scenario_definitions.h"
 #include "scenario/scenario_tag.h"
 #include "scenario/scenario_bsp_state_out_types.h"
@@ -100,6 +101,9 @@ long g_loaded_language_index = -1;
 
 #include "game/game_system_types.h"
 #include "physics/havok_monitor_storage.h"
+extern "C" char *getenv(const char *name); // tmp/probe: the host C library's
+extern "C" long atol(const char *text);
+extern "C" int port_coop_4p_enabled(void); // tmp/coop_4p: port/sdk/xam/xam.c (HALO3_COOP_4P)
 
 // Slot 3 of the map memory callbacks has nothing to initialize.
 // @address 0x5bec98 ?map_memory_initialize_empty@@YAXW4e_map_memory_configuration@@@Z
@@ -301,7 +305,106 @@ void main_menu_build_game_options(game_options *options)
     levels_map_datum map = g_level_globals.default_map;
     internal_critical_section_leave(22);
     csstrnzcpy(options->scenario_path, map.name, sizeof(options->scenario_path));
+    // tmp/probe: HALO3_PROBE_MAP=<campaign map file> (010_jungle) launches that campaign level (map id 3000 + its
+    // number, as the campaign's level ids run), normal difficulty, first insertion point, instead of the main menu:
+    // the probe's stand-in for the campaign lobby. The level list is not enumerated yet at the first launch.
+    if (const char *probe_map = getenv("HALO3_PROBE_MAP")) {
+        long number = atol(probe_map);
+        if (number > 0) {
+            options->game_mode = 1;
+            options->campaign_id = (e_campaign_id)1;
+            options->map_id = (e_map_id)(3000 + number);
+            options->campaign_difficulty = 1;
+            options->campaign_insertion_point = 0;
+            if (const char *probe_difficulty = getenv("HALO3_PROBE_DIFFICULTY")) {
+                const long diff = atol(probe_difficulty);
+                if (diff >= 0 && diff < 4)
+                    options->campaign_difficulty = (short)diff;
+            }
+            if (const char *probe_p_skulls = getenv("HALO3_PROBE_PRIMARY_SKULLS"))
+                options->primary_skulls = (long)strtoul(probe_p_skulls, 0, 0);
+            if (const char *probe_s_skulls = getenv("HALO3_PROBE_SECONDARY_SKULLS"))
+                options->secondary_skulls = (long)strtoul(probe_s_skulls, 0, 0);
+            if (const char *probe_meta = getenv("HALO3_PROBE_METAGAME")) {
+                if (atol(probe_meta) != 0) {
+                    options->campaign_metagame_scoring = 1;
+                    options->campaign_metagame_enabled = true;
+                }
+            }
+            if (const char *probe_film = getenv("HALO3_PROBE_RECORD_FILM"))
+                options->record_saved_film = atol(probe_film) != 0;
+            // tmp/coop_4p: HALO3_PROBE_INSERTION=<n> (0..3) starts at the level's insertion point n (010_jungle: 0 Mission
+            // Start, 1 Rally Point Alpha, 2 Rally Point Bravo; the startup script runs that insertion's script) with the
+            // insertion's zone set, as the campaign lobby's launch does (life_cycle_handler_in_game) once the level list is
+            // enumerated (until then the level starts in zone set 0 and its insertion script switches).
+            if (const char *probe_insertion = getenv("HALO3_PROBE_INSERTION")) {
+                const long insertion_point = atol(probe_insertion);
+                if (insertion_point >= 0 && insertion_point < 4) {
+                    options->campaign_insertion_point = (short)insertion_point;
+                    levels_insertion_datum insertion;
+                    if (levels_try_and_get_insertion(options->map_id, &insertion) && insertion_point < insertion.insertion_count &&
+                        insertion.zone_sets[insertion_point] != 0xff)
+                        options->initial_zone_set_index = insertion.zone_sets[insertion_point];
+                }
+            }
+            csnzprintf(options->scenario_path, sizeof(options->scenario_path), "%s%s", "d:\\maps\\", probe_map);
+        }
+        // tmp/mp_bringup: HALO3_PROBE_MAP=<multiplayer map file> (riverworld) starts a local multiplayer game on that
+        // map (map id from maps/info/<map>.mapinfo) with the default variant of HALO3_PROBE_ENGINE (slayer unless given:
+        // ctf, slayer, oddball, king, sandbox (Forge), vip, juggernaut, territories, assault, infection) and the map's
+        // default map variant: the probe's stand-in for the Custom Games and Forge lobbies.
+        static const struct { const char *name; long map_id; } k_probe_multiplayer_maps[] = {
+            { "zanzibar", 30 }, { "construct", 300 }, { "deadlock", 310 }, { "guardian", 320 }, { "isolation", 330 },
+            { "riverworld", 340 }, { "salvation", 350 }, { "snowbound", 360 }, { "chill", 380 }, { "cyberdyne", 390 },
+            { "shrine", 400 },
+        };
+        static const char *const k_probe_engines[] = {
+            "", "ctf", "slayer", "oddball", "king", "sandbox", "vip", "juggernaut", "territories", "assault", "infection",
+        };
+        for (long index = 0; index < NUMBEROF(k_probe_multiplayer_maps); index++) {
+            if (strcmp(probe_map, k_probe_multiplayer_maps[index].name) != 0)
+                continue;
+            long engine = _game_engine_slayer;
+            if (const char *probe_engine = getenv("HALO3_PROBE_ENGINE")) {
+                for (long candidate = 1; candidate < NUMBEROF(k_probe_engines); candidate++)
+                    if (strcmp(probe_engine, k_probe_engines[candidate]) == 0)
+                        engine = candidate;
+            }
+            options->game_mode = 2;
+            options->map_id = (e_map_id)k_probe_multiplayer_maps[index].map_id;
+            csnzprintf(options->scenario_path, sizeof(options->scenario_path), "%s%s", "d:\\maps\\", probe_map);
+            game_engine_variant_initialize_default(&options->game_variant, engine);
+            options->map_variant.create_default(options->map_id);
+            if (const char *probe_film = getenv("HALO3_PROBE_RECORD_FILM"))
+                options->record_saved_film = atol(probe_film) != 0;
+        }
+    }
     game_options_setup_default_players(1, options);
+    // Match retail Campaign Lobby's user_interface_controller_get_campaign_progress() default (4 = none)
+    // instead of memset's 0 (Easy completed), which breaks 040_voi's campaign_is_finished_normal check.
+    if (getenv("HALO3_PROBE_MAP") != 0)
+        options->players[0].configuration.client.bungienet_user_role = 4;
+    // tmp/rumble_splitscreen + tmp/coop_4p: with HALO3_PROBE_MAP, HALO3_LOCAL_PLAYERS=2..4 adds local players 1..N-1
+    // (split screen), player n on user n and controller n with its own identifier (and in multiplayer its own team), as
+    // each local player who joins the lobby is: the probe's stand-in for signing in on controllers 2..4 in the lobby.
+    // Retail's game_options_setup_default_players always makes one player. A campaign takes as many local players as
+    // the campaign lobby lets start (LIFE_CYCLE_PRE_GAME_MAXIMUM_CAMPAIGN_LOCAL_PLAYERS): 2, or 4 with HALO3_COOP_4P=1.
+    const char *local_players = getenv("HALO3_LOCAL_PLAYERS");
+    if (getenv("HALO3_PROBE_MAP") != 0 && local_players != 0) {
+        long count = atol(local_players);
+        const long maximum_campaign_local_players = port_coop_4p_enabled() ? 4 : 2;
+        if (options->game_mode == 1 && count > maximum_campaign_local_players)
+            count = maximum_campaign_local_players;
+        for (long player_index = 1; player_index < count && player_index < k_number_of_controllers; player_index++) {
+            game_player_options *player = &options->players[player_index];
+            *player = options->players[0];
+            player->user_index = (short)player_index;
+            player->controller_index = player_index;
+            player->player_identifier.data[0] = (unsigned char)player_index;
+            if (options->game_mode == 2)
+                player->configuration.host.team = player_index;
+        }
+    }
 }
 
 void main_menu_launch(void)
@@ -698,6 +801,11 @@ void main_game_reset_map(bool reset_random_seed)
     players_detach_from_map();
     data_mine_insert_single_player_game_options("map reset");
     memcpy(&options, &tls_game_globals()->options, sizeof(game_options));
+    if (options.game_mode == 1 && !options.game_playback && !game_is_predicted()
+        && network_squad_session_get_peer_count() <= 1)
+    {
+        game_state_delete_campaign_session_autosave(&options);
+    }
     if (reset_random_seed)
         options.random_seed = generate_random_seed();
     game_globals_storage *game_globals = tls_game_globals();
@@ -737,6 +845,10 @@ void main_game_reset_map(bool reset_random_seed)
 // @address 0x119a3f0 g_main_game_previous_game_mode
 long g_main_game_previous_game_mode;
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+static long main_game_load_scenario_failed_step; // PC: for the log line when loading fails
+#endif
 // @address 0x1e3a10 main_game_load_scenario
 extern "C" unsigned char main_game_load_scenario(game_options *options)
 {
@@ -780,8 +892,17 @@ extern "C" unsigned char main_game_load_scenario(game_options *options)
     if ((unsigned char)phase != 0) {
         main_game_physical_memory_stage_push();
         main_game_globals.status = 1;
+#if !defined(_XBOX) || defined(__clang__)
+        main_game_load_scenario_failed_step = 1;
+#endif
         if (scenario_tags_try_and_load(options->campaign_id, options->map_id, path) != 0) {
+#if !defined(_XBOX) || defined(__clang__)
+            main_game_load_scenario_failed_step = 2;
+#endif
             unsigned long populate = main_game_initialize_map_resources(options);
+#if !defined(_XBOX) || defined(__clang__)
+            if (populate & 1) main_game_load_scenario_failed_step = 3;
+#endif
             main_game_globals.status = 2;
             csstrnzcpy(main_game_globals.scenario_path, path, sizeof(main_game_globals.scenario_path));
             if ((populate & 1) != 0) {
@@ -817,6 +938,15 @@ extern "C" unsigned char main_game_load_scenario(game_options *options)
             main_game_globals.status = 0;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (!result) {
+        // PC: say which step failed before the game stops (the 360 shows only the disc error)
+        port_write_error(!phase ? "port: map load: the map could not be loaded from its cache file\n"
+            : main_game_load_scenario_failed_step == 1 ? "port: map load: the map's tags could not be loaded\n"
+            : main_game_load_scenario_failed_step == 2 ? "port: map load: the map's resources could not be initialized\n"
+            : "port: map load: the map's zone set's resources could not be loaded\n");
+    }
+#endif
     if (!result)
         main_halt_and_display_errors();
     input_abstraction_globals.last_update_milliseconds = GetTickCount();
@@ -858,7 +988,8 @@ static __forceinline void main_game_effects_flush_messages()
 bool main_game_change_immediate(const game_options *options)
 {
     bool success = false;
-    unsigned long lock = ::_internal_halt_render_thread_and_lock_resources("..\\main\\main_game.cpp", 526);
+    // The shared halt signals the render thread before acquiring the map's regions and device.
+    const unsigned long lock = ::_internal_halt_render_thread_and_lock_resources("..\\main\\main_game.cpp", 526);
     g_object_message_queue->clear();
     main_render_purge_effect_messages(0);
     g_decal_message_queue->clear();
@@ -892,7 +1023,7 @@ bool main_game_change_immediate(const game_options *options)
                     data_mine_insert_single_player_game_options("game start");
                     if (options->game_mode == 1 && options->map_id != -1)
                         user_interface_set_last_campaign_level(options->campaign_id, options->map_id);
-                    if (!options->game_playback && !game_campaign_has_multiple_players())
+                    if (!options->game_playback && !game_is_predicted() && network_squad_session_get_peer_count() <= 1)
                     {
                         long controller_index = g_user_interface_globals.active_controller.peek();
                         if (controller_index != -1)
@@ -917,6 +1048,7 @@ bool main_game_change_immediate(const game_options *options)
             main_game_load_panic();
         }
     }
+    // The shared resume signals after releasing the regions and restoring the render state.
     unlock_resources_and_resume_render_thread(lock);
     return success;
 }

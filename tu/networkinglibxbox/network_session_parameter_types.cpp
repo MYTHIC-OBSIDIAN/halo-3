@@ -147,5 +147,5 @@ void network_session_parameter_types_register(c_network_session_parameter_type_c
 {
     c_network_session_parameter_type_collection **home = &parameter_types;
     (void)home;
-    network_session_parameter_types_register_all(g_network_session_parameter_types);
+    network_session_parameter_types_register_all(parameter_types);
 }

@@ -86,10 +86,17 @@ if [[ $target == shell ]]; then
 fi
 
 # Locate retail default.pe, or fall back to default.xex from the retail disc (unpacked inside the container).
+# In a git worktree, also fall back to the main worktree's local/ and build-pc/ directories.
+main_repo=""
+if git_common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+  main_repo=$(cd "$git_common/.." && pwd)
+  [[ $main_repo == "$repo" ]] && main_repo=""
+fi
 retail=${HALO3_RETAIL_PE:-}
 xex=""
 if [[ -z $retail ]]; then
-  for cand in "$repo/local/reference/default.pe" "$repo/build-pc/default.pe"; do
+  for cand in "$repo/local/reference/default.pe" "$repo/build-pc/default.pe" \
+              ${main_repo:+"$main_repo/local/reference/default.pe" "$main_repo/build-pc/default.pe"}; do
     if [[ -f $cand ]]; then retail=$cand; break; fi
   done
 fi
@@ -98,10 +105,14 @@ if [[ -n $retail && ! -f $retail ]]; then
   exit 1
 fi
 if [[ -z $retail ]]; then
-  disc=${HALO3_DISC:-$repo/local/h3disc}
-  if [[ -f "$disc/default.xex" ]]; then
-    xex=$(cd "$(dirname "$disc/default.xex")" && pwd)/default.xex
-  else
+  for disc_cand in ${HALO3_DISC:+"$HALO3_DISC"} "$repo/local/h3disc" \
+                   ${main_repo:+"$main_repo/local/h3disc"} "$HOME/.local/share/halo3/disc"; do
+    if [[ -f "$disc_cand/default.xex" ]]; then
+      xex=$(cd "$(dirname "$disc_cand/default.xex")" && pwd)/default.xex
+      break
+    fi
+  done
+  if [[ -z $xex ]]; then
     echo "build.sh: no retail default.pe or disc default.xex found." >&2
     echo "          Set HALO3_RETAIL_PE=/path/to/default.pe or HALO3_DISC=/path/to/halo3-disc." >&2
     exit 1
@@ -558,6 +569,7 @@ EOF
       echo "==> Building deterministic Flatpak bundle ($app_id, runtime org.freedesktop.Platform/x86_64/$fp_rt)..."
       flatpak build-finish "$fpdir" \
         --share=ipc \
+        --socket=wayland \
         --socket=x11 \
         --socket=pulseaudio \
         --device=all \
@@ -659,7 +671,14 @@ EOF
       mkdir -p "$dist"
       local out_zip="$dist/Halo3-Windows-Portable.zip"
       local tmp_zip="/tmp/Halo3-Windows-Portable.zip"
+      printf "%s\r\n%s\r\n" \
+        "Portable mode marker: keeps Halo 3 data and halo3.ini in .\\data next to Halo3.exe." \
+        "Delete this file to use %LOCALAPPDATA%\\halo3 and %APPDATA%\\Halo3\\halo3.ini instead." \
+        > "$WIN_STAGE/portable.txt"
+      chmod 0644 "$WIN_STAGE/portable.txt"
+      touch -h -d "@$SOURCE_DATE_EPOCH" "$WIN_STAGE/portable.txt"
       (cd "$WIN_STAGE_PARENT" && find Halo3-Windows-Portable -type f | LC_ALL=C sort | zip -9 -X -q "$tmp_zip" -@)
+      rm -f "$WIN_STAGE/portable.txt"
       cp "$tmp_zip" "$out_zip"
       touch -d "@$SOURCE_DATE_EPOCH" "$out_zip"
       unzip -tq "$out_zip"

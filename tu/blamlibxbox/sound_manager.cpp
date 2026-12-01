@@ -3435,11 +3435,83 @@ static __forceinline void sound_manager_channel_update_properties(short channel_
     sound_manager_platform_source_update_properties(channel->source_index, properties, &properties->submit_parameters, force);
 }
 
+// tmp/probe (audio sweep): HALO3_AUDIO_TRACE=1 adds one "game: impulse" line per impulse sound the channel starts,
+// keyed by the hardware source index the engine's "audio: start/end" lines print as src=.
+extern "C" int port_audio_trace_enabled(void);
+extern "C" unsigned port_audio_trace_time_ms(void);
+extern "C" void port_audio_log(const char *text);
+static void probe_audio_trace_impulse(short channel_index, const sound_datum *sound,
+    const s_cache_file_sound_permutation *permutation, real_decibel gain_db, const s_sound_channel_properties *properties)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = port_audio_trace_enabled();
+    if (!enabled)
+        return;
+    static bool classes_dumped = false;
+    if (!classes_dumped) {
+        classes_dumped = true;
+        for (short i = 0; i < 54; i++) {
+            const sound_class_definition *c = inl_sound_class_get(i);
+            char text[400];
+            csnzprintf(text, sizeof(text),
+                "game: class %d max=%d/%d prio=%d iflags=%x flags=%x normal=%.2f/%.2f/%.2f/%.2f alt=%.2f/%.2f/%.2f/%.2f "
+                "dist_off=%.2f dist=%.2f/%.2f/%.2f/%.2f scale=%.2f/%.2f duck0=%.2f env_floor=%.2f doppler=%.2f stereo=%d "
+                "trans=%.2f rates=%.2f/%.2f\n",
+                (int)i, (int)c->maximum_sounds_per_tag, (int)c->maximum_sounds_per_object, (int)c->priority,
+                (unsigned)c->internal_flags, (unsigned)c->flags, c->normal[0], c->normal[1], c->normal[2], c->normal[3],
+                c->alternate[0], c->alternate[1], c->alternate[2], c->alternate[3], c->distance_offset.value,
+                c->silence_distance, c->attack_distance, c->minimum_distance, c->maximum_distance,
+                c->scale_gain_lower.value, c->scale_gain_upper.value, c->duckers[0].gain_db.value, c->environment_floor,
+                c->doppler, (int)c->stereo_playback_type, c->transmission_multiplier, c->direct_rate, c->reverb_rate);
+            port_audio_log(text);
+        }
+        long histogram[65] = {0};
+        s_sound_cache_file_gestalt_definition *gestalt = sound_manager_gestalt_get();
+        for (long i = 0; i < gestalt->pitch_ranges.count(); i++) {
+            long count = sound_manager_pitch_range_get_permutation_count(&gestalt->pitch_ranges[i]);
+            histogram[count > 64 ? 64 : count]++;
+        }
+        char text[600];
+        long n = 0;
+        n += strlen(csnzprintf(text, sizeof(text), "game: permutation counts (pitch ranges %ld):", gestalt->pitch_ranges.count()));
+        for (long c = 0; c <= 64; c++)
+            if (histogram[c] != 0 && n < 560)
+                n += strlen(csnzprintf(text + n, sizeof(text) - n, " %ld:%ld", c, histogram[c]));
+        csnzprintf(text + n, sizeof(text) - n, "\n");
+        port_audio_log(text);
+    }
+    const sound_channel_datum *channel = sound_manager_channel_get_view(channel_index);
+    const s_cache_file_sound_definition *definition = TAG_GET('snd!', const s_cache_file_sound_definition, sound->definition_index);
+    const s_cache_file_sound_pitch_range *pitch_range = sound_manager_definition_get_pitch_range(definition, sound->pitch_range_index);
+    const s_platform_sound_source_properties &p = properties->source_properties;
+    const sound_class_definition *sound_class = inl_sound_class_get(definition->sound_class);
+    float distance = sqrtf(source_distance_squared(sound->listener_index, &sound->source));
+    char line[640];
+    csnzprintf(line, sizeof(line),
+        "game: impulse %u src=%d tag=%d class=%d perm=%d/%d pr=%d permgain=%d skip=%u in_db=%.2f gain_db=%.2f "
+        "cls_reverb=%.2f cls_speaker=%.2f dist_db=%.2f spatial_db=%.2f pan=%.2f/%.2f cone=%.3f "
+        "xform=%.2f/%.2f/%.2f/%.2f d=%.2f flags=%x spat=%d cls_flags=%x cls_gain=%.2f/%.2f/%.2f/%.2f cls_dist=%.2f/%.2f "
+        "pitch=%.1f rate=%d\n",
+        port_audio_trace_time_ms(), (int)channel->source_index, (int)(sound->definition_index & 0xffff),
+        (int)definition->sound_class, (int)sound->permutation_index,
+        (int)sound_manager_pitch_range_get_permutation_count(pitch_range), (int)sound->pitch_range_index,
+        (int)permutation->gain, (unsigned)permutation->skip_fraction, gain_db.value, p.gain_db.value,
+        p.gain.value, p.reverb_gain.value, p.distance.value, p.output_gain.value, p.lower.value, p.upper.value,
+        p.cone_attenuation, p.transform.silence_distance, p.transform.attack_distance, p.transform.minimum_distance,
+        p.transform.maximum_distance, distance, (unsigned)p.flags.get_unsafe(), (int)sound->source.current_spatialization,
+        (unsigned)sound_class->flags, sound_class->normal[0], sound_class->normal[1], sound_class->normal[2],
+        sound_class->normal[3], sound_class->minimum_distance, sound_class->maximum_distance, p.pitch,
+        (int)p.samples_per_second);
+    port_audio_log(line);
+}
+
 static __forceinline void sound_manager_impulse_start(short channel_index, sound_datum *sound,
     s_cache_file_sound_permutation *permutation, real_decibel gain_db, s_sound_channel_properties *properties)
 {
     properties->source_properties.gain_db = sound_manager_impulse_get_permutation_gain_db(gain_db, permutation);
     channel_initialize(channel_index, properties);
+    probe_audio_trace_impulse(channel_index, sound, permutation, gain_db, properties);
     sound_manager_impulse_queue_permutation(channel_index, sound, permutation);
     if (sound->playback_controller_index != -1)
     {

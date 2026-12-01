@@ -399,23 +399,6 @@ const void *get_entity_vtable()
 }
 
 
-#if !defined(_MSC_VER) || defined(__clang__)
-// hkMaxSizeMotion vtable owned by hkEntity.obj; the PC link needs this definition, while the Xbox
-// build takes the bytes from the image splice (address tag in hkRigidBody.cpp). The words
-// below are the shipped .rdata bytes (code addresses) for the link only.
-extern "C" {
-const void *phys_max_size_motion_vtable[28] = {
-    (const void *)0x8263c5f0, (const void *)0x825bec98, (const void *)0x8264fce8, (const void *)0x8264fcf0,
-    (const void *)0x8264ff08, (const void *)0x8264ff30, (const void *)0x8264fcf8, (const void *)0x8264fd00,
-    (const void *)0x8264ff58, (const void *)0x8264ff80, (const void *)0x8264c098, (const void *)0x8264c0a8,
-    (const void *)0x8264c0b8, (const void *)0x8264c0c8, (const void *)0x8264c0e0, (const void *)0x8264c140,
-    (const void *)0x8264c150, (const void *)0x8264fd08, (const void *)0x8264fd10, (const void *)0x8264fd18,
-    (const void *)0x8264fd28, (const void *)0x8264fd20, (const void *)0x8264fd30, (const void *)0x8264c260,
-    (const void *)0x8264fd38, (const void *)0x8264fd40, 0, (const void *)0x8205b598
-};
-}
-#endif
-
 const phys_type_desc phys_entity_type_desc = phys_type_desc("hkEntity", fixup_loaded_entity,
     destroy_loaded_entity, get_entity_vtable());
 

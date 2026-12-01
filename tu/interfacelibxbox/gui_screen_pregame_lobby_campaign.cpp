@@ -41,6 +41,7 @@
 #include "saved_games/content_catalogue_types.h"
 #include "saved_games/content_item_storage.h"
 #include "interface/user_interface_clock.h"
+#include "saved_games/campaign_autosave.h"
 
 class c_message;
 struct s_data_array;
@@ -217,8 +218,14 @@ long c_gui_screen_pregame_lobby_campaign::get_start_button_name()
 {
     bool resume = false;
     e_controller_index controller = user_interface_networking_get_saved_game_controller();
-    if ((unsigned long)controller <= 3 && m_player_count == 1)
-        resume = gui_screen_pregame_lobby_campaign_controller_has_saved_game_state(controller);
+    const long max_coop_players = saved_game_files_get_max_coop_players();
+    if ((unsigned long)controller <= 3 &&
+        m_player_count >= 1 &&
+        m_player_count <= max_coop_players &&
+        user_interface_squad_get_local_player_count() == m_player_count)
+    {
+        resume = true;
+    }
     return resume ? _pregame_lobby_campaign_string_start_campaign_resume : _pregame_lobby_campaign_string_start_campaign_new;
 }
 
@@ -255,10 +262,25 @@ void c_gui_screen_pregame_lobby_campaign::update(unsigned long milliseconds)
                 players.identifiers[player_index] = *identifier;
             }
         }
-        if (m_player_count != -1 && player_count == 1 && memcmp(&players, &m_players, sizeof(players)) != 0)
+        if (m_player_count != -1 &&
+            (player_count != m_player_count || memcmp(&players, &m_players, sizeof(players)) != 0))
         {
-            global_preferences_get_mode_setup(&g_pregame_setup_manager, 0);
-            controller = controller_get_first_signed_in_controller();
+            const long max_coop_players = saved_game_files_get_max_coop_players();
+            if (player_count >= 1 && player_count <= max_coop_players &&
+                user_interface_squad_get_local_player_count() == player_count)
+            {
+                global_preferences_get_mode_setup(&g_pregame_setup_manager, 0);
+                controller = user_interface_networking_get_saved_game_controller();
+                if (controller == _controller_index_none) {
+                    m_saved_game_controller = _controller_index_none;
+                    __lwsync();
+                    _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
+                }
+            } else {
+                m_saved_game_controller = _controller_index_none;
+                __lwsync();
+                _InterlockedExchange(&g_user_interface_globals.active_controller.value, -1);
+            }
         }
         m_player_count = player_count;
         memcpy(&m_players, &players, sizeof(m_players));

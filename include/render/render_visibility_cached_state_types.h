@@ -29,6 +29,9 @@ struct s_visibility_cached_object_render_state
     s_shader_extern_info shader_info;
     char lod;
     char region_data[4][16];
+#ifdef HALO3_64BIT
+    unsigned long last_access_frame;
+#endif
 };
 
 typedef char visibility_cached_target_lighting_offset[(offsetof(s_visibility_cached_object_render_state, target_lighting) == 0x20) ? 1 : -1];

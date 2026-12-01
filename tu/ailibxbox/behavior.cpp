@@ -495,6 +495,7 @@ struct behavior13_friend_state : public c_behavior_state {
 };
 struct behavior13_prop_iterator { long current_index, next_index; };
 struct behavior13_dive_option { long impulse; short axis, unused; float bias; };
+#if defined(_XBOX) && !defined(__clang__)
 struct behavior13_dive_options_base
 {
     behavior13_dive_option options[7];
@@ -503,6 +504,7 @@ struct behavior13_dive_options_base
 };
 struct behavior13_dive_minimum_base { const float minimum; };
 struct behavior13_dive_pool : behavior13_dive_options_base, behavior13_dive_minimum_base {};
+#endif
 #include "math/real_literal_pool.h"
 #include "ai/character_evasion_properties.h"
 /* ---------------------------------------------------------------- vehicle ram perform (0x52f7a8) */

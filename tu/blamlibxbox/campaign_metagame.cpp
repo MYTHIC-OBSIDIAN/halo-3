@@ -1,4 +1,5 @@
 // blamlibxbox/campaign_metagame.obj: from the records 0x118e90 0x1194c0 0x217650 0x217698 0x2176b0 0x217740 0x217770 0x217890 0x2179d8 0x217ad0 0x217bd0 0x217e10 0x217e98 0x217ee8 0x218020 0x2180e8 0x2187f0 0x218940 0x218a58 0x218b28 0x218bb0 0x218ce8 0x218da8 0x218f58 0x219140 0x219228 0x219288 0x2192b0 0x219360 0x219420 0x2195d8 0x2c8540 0x2c85d0 0x2c8640 0x2c86b0 0x4d8e00 0x4d8f08 0x4d8fb0 0x4d90b8 0x4d9118 0x4d9188 0x4d9270 0x4d92c8 0x4d9350 0x4d93d8 0x707f80 0x70bae0
+// PC: completing Halo checks Vidmaster Challenge: Annual (game_results_check_annual).
 // @flags /TP /O2
 #include "game/campaign_metagame_globals.h"
 #include "memory/tls_data_arrays.h"
@@ -212,6 +213,8 @@ void campaign_metagame_update_object_score(long object_index, short score_delta)
 
 // @address 0x2a6618 ?game_grant_achievement_to_local_player@@YAXW4e_controller_index@@W4e_achievement@@_N@Z
 
+extern "C" void game_results_check_annual(long controller_index); // port/probe/tu/blamlibxbox/game_results.cpp
+
 // @address 0x2179d8 campaign_metagame_grant_map_achievement
 extern "C" void campaign_metagame_grant_map_achievement(long player_index, long key)
 {
@@ -228,6 +231,8 @@ extern "C" void campaign_metagame_grant_map_achievement(long player_index, long 
             long achievement = pairs[i].achievement;
             if (achievement != -1)
                 game_grant_achievement_to_local_player((e_controller_index)player_index, (e_achievement)achievement, false);
+            if (key == 0xc30)
+                game_results_check_annual(player_index); // PC: Vidmaster Challenge: Annual, on completing Halo
             return;
         }
     }

@@ -14,6 +14,8 @@ public:
     union
     {
         unsigned char flags;
+        // synchronized_sound_count is the high six bits (flags >> 2), synchronized_sounds_ready bit 0 (flags & 1), the
+        // unknown flag bit 1 (flags &= 0xfd); MSB-first on the console, LSB-first on x86.
         struct
         {
             // The console allocates bit-fields from the most significant bit, the PC compilers from the least:

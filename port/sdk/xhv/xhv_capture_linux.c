@@ -2,9 +2,9 @@
 //
 // The microphone is recorded at 16 kHz mono 16-bit through the first backend that opens (each loaded at run time,
 // RTLD_LOCAL, so a desktop lacking either library still runs):
-//   pulse  libpulse-simple.so.0 (+ libpulse.so.0 for source enumeration): PulseAudio, or PipeWire's pulse server;
+//   pulse  libpulse.so.0 (async mainloop + stream, plus source enumeration): PulseAudio, or PipeWire's pulse server;
 //   alsa   libasound.so.2: "default" or a specific capture PCM ("alsa:<name>"), 40 ms of buffer.
-// Reads block on the device, which paces the capture thread; a read is one 20 ms frame.
+// Reads wait at most 100 ms on the device before yielding to check stop; a read is one 20 ms frame.
 #define _GNU_SOURCE
 #include "xhv_host.h"
 #include "../runtime/port_config.h"
@@ -115,7 +115,7 @@ int xhv_host_thread_start(void (*main)(void))
 
 void xhv_host_thread_join(void) { pthread_join(g_thread, 0); }
 
-// ---- PulseAudio (simple API + libpulse introspection for source enumeration) ----
+// ---- PulseAudio (libpulse.so.0 async mainloop + stream, bounded 100 ms waits, zero UAF on stop) ----
 
 typedef struct {
     int format;
@@ -126,7 +126,7 @@ typedef struct {
     unsigned maxlength, tlength, prebuf, minreq, fragsize;
 } pa_buffer_attr_t;
 #define PA_SAMPLE_S16LE 3
-#define PA_STREAM_RECORD 2
+#define PA_STREAM_ADJUST_LATENCY 0x2000
 
 // Prefix of pa_source_info (pulse/introspect.h): stable across PulseAudio and PipeWire.
 typedef struct {
@@ -138,16 +138,10 @@ typedef struct {
 #define PA_CONTEXT_READY 4
 #define PA_CONTEXT_FAILED 5
 #define PA_CONTEXT_TERMINATED 6
+#define PA_STREAM_READY 2
+#define PA_STREAM_FAILED 3
+#define PA_STREAM_TERMINATED 4
 #define PA_OPERATION_RUNNING 0
-
-static struct {
-    void *library;
-    void *stream;
-    void *(*simple_new)(const char *, const char *, int, const char *, const char *, const pa_sample_spec_t *,
-        const void *, const pa_buffer_attr_t *, int *);
-    int (*simple_read)(void *, void *, size_t, int *);
-    void (*simple_free)(void *);
-} g_pulse;
 
 static struct {
     void *library;
@@ -155,6 +149,9 @@ static struct {
     void *(*mainloop_new)(void);
     void (*mainloop_free)(void *);
     void *(*mainloop_get_api)(void *);
+    int (*mainloop_prepare)(void *, int);
+    int (*mainloop_poll)(void *);
+    int (*mainloop_dispatch)(void *);
     int (*mainloop_iterate)(void *, int, int *);
     void *(*context_new)(void *, const char *);
     void (*context_unref)(void *);
@@ -164,7 +161,68 @@ static struct {
     void *(*context_get_source_info_list)(void *, void (*)(void *, const pa_source_info_head_t *, int, void *), void *);
     int (*operation_get_state)(const void *);
     void (*operation_unref)(void *);
-} g_pa_enum;
+    void *(*stream_new)(void *, const char *, const pa_sample_spec_t *, const void *);
+    void (*stream_unref)(void *);
+    int (*stream_connect_record)(void *, const char *, const pa_buffer_attr_t *, int);
+    int (*stream_disconnect)(void *);
+    int (*stream_get_state)(const void *);
+    int (*stream_peek)(void *, const void **, size_t *);
+    int (*stream_drop)(void *);
+} g_pa;
+
+static struct {
+    void *ml;
+    void *ctx;
+    void *stream;
+    size_t peek_offset;
+} g_pulse;
+
+static int load_pulse(void)
+{
+    if (!g_pa.tried) {
+        g_pa.tried = 1;
+        g_pa.library = dlopen("libpulse.so.0", RTLD_NOW | RTLD_LOCAL);
+        if (g_pa.library != 0) {
+            *(void **)&g_pa.mainloop_new = dlsym(g_pa.library, "pa_mainloop_new");
+            *(void **)&g_pa.mainloop_free = dlsym(g_pa.library, "pa_mainloop_free");
+            *(void **)&g_pa.mainloop_get_api = dlsym(g_pa.library, "pa_mainloop_get_api");
+            *(void **)&g_pa.mainloop_prepare = dlsym(g_pa.library, "pa_mainloop_prepare");
+            *(void **)&g_pa.mainloop_poll = dlsym(g_pa.library, "pa_mainloop_poll");
+            *(void **)&g_pa.mainloop_dispatch = dlsym(g_pa.library, "pa_mainloop_dispatch");
+            *(void **)&g_pa.mainloop_iterate = dlsym(g_pa.library, "pa_mainloop_iterate");
+            *(void **)&g_pa.context_new = dlsym(g_pa.library, "pa_context_new");
+            *(void **)&g_pa.context_unref = dlsym(g_pa.library, "pa_context_unref");
+            *(void **)&g_pa.context_connect = dlsym(g_pa.library, "pa_context_connect");
+            *(void **)&g_pa.context_disconnect = dlsym(g_pa.library, "pa_context_disconnect");
+            *(void **)&g_pa.context_get_state = dlsym(g_pa.library, "pa_context_get_state");
+            *(void **)&g_pa.context_get_source_info_list = dlsym(g_pa.library, "pa_context_get_source_info_list");
+            *(void **)&g_pa.operation_get_state = dlsym(g_pa.library, "pa_operation_get_state");
+            *(void **)&g_pa.operation_unref = dlsym(g_pa.library, "pa_operation_unref");
+            *(void **)&g_pa.stream_new = dlsym(g_pa.library, "pa_stream_new");
+            *(void **)&g_pa.stream_unref = dlsym(g_pa.library, "pa_stream_unref");
+            *(void **)&g_pa.stream_connect_record = dlsym(g_pa.library, "pa_stream_connect_record");
+            *(void **)&g_pa.stream_disconnect = dlsym(g_pa.library, "pa_stream_disconnect");
+            *(void **)&g_pa.stream_get_state = dlsym(g_pa.library, "pa_stream_get_state");
+            *(void **)&g_pa.stream_peek = dlsym(g_pa.library, "pa_stream_peek");
+            *(void **)&g_pa.stream_drop = dlsym(g_pa.library, "pa_stream_drop");
+        }
+    }
+    return g_pa.mainloop_new && g_pa.mainloop_free && g_pa.mainloop_get_api && g_pa.mainloop_prepare &&
+           g_pa.mainloop_poll && g_pa.mainloop_dispatch && g_pa.mainloop_iterate && g_pa.context_new &&
+           g_pa.context_unref && g_pa.context_connect && g_pa.context_disconnect && g_pa.context_get_state;
+}
+
+static int pa_step(void *ml, int timeout_us)
+{
+    if (g_pa.mainloop_prepare(ml, timeout_us) < 0)
+        return -1;
+    int rc = g_pa.mainloop_poll(ml);
+    if (rc < 0)
+        return errno == EINTR ? 0 : -1;
+    if (g_pa.mainloop_dispatch(ml) < 0)
+        return -1;
+    return 1;
+}
 
 typedef struct {
     xhv_capture_device *out;
@@ -200,87 +258,78 @@ static void pa_source_cb(void *ctx, const pa_source_info_head_t *info, int eol, 
 
 static unsigned enum_pulse(xhv_capture_device *out, unsigned capacity)
 {
-    if (!g_pa_enum.tried) {
-        g_pa_enum.tried = 1;
-        g_pa_enum.library = dlopen("libpulse.so.0", RTLD_NOW | RTLD_LOCAL);
-        if (g_pa_enum.library != 0) {
-            *(void **)&g_pa_enum.mainloop_new = dlsym(g_pa_enum.library, "pa_mainloop_new");
-            *(void **)&g_pa_enum.mainloop_free = dlsym(g_pa_enum.library, "pa_mainloop_free");
-            *(void **)&g_pa_enum.mainloop_get_api = dlsym(g_pa_enum.library, "pa_mainloop_get_api");
-            *(void **)&g_pa_enum.mainloop_iterate = dlsym(g_pa_enum.library, "pa_mainloop_iterate");
-            *(void **)&g_pa_enum.context_new = dlsym(g_pa_enum.library, "pa_context_new");
-            *(void **)&g_pa_enum.context_unref = dlsym(g_pa_enum.library, "pa_context_unref");
-            *(void **)&g_pa_enum.context_connect = dlsym(g_pa_enum.library, "pa_context_connect");
-            *(void **)&g_pa_enum.context_disconnect = dlsym(g_pa_enum.library, "pa_context_disconnect");
-            *(void **)&g_pa_enum.context_get_state = dlsym(g_pa_enum.library, "pa_context_get_state");
-            *(void **)&g_pa_enum.context_get_source_info_list =
-                dlsym(g_pa_enum.library, "pa_context_get_source_info_list");
-            *(void **)&g_pa_enum.operation_get_state = dlsym(g_pa_enum.library, "pa_operation_get_state");
-            *(void **)&g_pa_enum.operation_unref = dlsym(g_pa_enum.library, "pa_operation_unref");
-        }
-    }
-    if (!g_pa_enum.mainloop_new || !g_pa_enum.mainloop_free || !g_pa_enum.mainloop_get_api ||
-        !g_pa_enum.mainloop_iterate || !g_pa_enum.context_new || !g_pa_enum.context_unref ||
-        !g_pa_enum.context_connect || !g_pa_enum.context_disconnect || !g_pa_enum.context_get_state ||
-        !g_pa_enum.context_get_source_info_list || !g_pa_enum.operation_get_state || !g_pa_enum.operation_unref)
+    if (!load_pulse() || !g_pa.context_get_source_info_list || !g_pa.operation_get_state || !g_pa.operation_unref)
         return 0;
 
-    void *ml = g_pa_enum.mainloop_new();
+    void *ml = g_pa.mainloop_new();
     if (ml == 0)
         return 0;
-    void *api = g_pa_enum.mainloop_get_api(ml);
-    void *ctx = api ? g_pa_enum.context_new(api, "Halo 3") : 0;
+    void *api = g_pa.mainloop_get_api(ml);
+    void *ctx = api ? g_pa.context_new(api, "Halo 3") : 0;
     if (ctx == 0) {
-        g_pa_enum.mainloop_free(ml);
+        g_pa.mainloop_free(ml);
         return 0;
     }
     pa_enum_ctx state = {out, capacity, 0, 0};
-    if (g_pa_enum.context_connect(ctx, 0, 0, 0) == 0) {
+    if (g_pa.context_connect(ctx, 0, 0, 0) == 0) {
         unsigned start = xhv_host_time_ms();
         int ready = 0;
         while ((unsigned)(xhv_host_time_ms() - start) < 500u) {
-            int s = g_pa_enum.context_get_state(ctx);
+            int s = g_pa.context_get_state(ctx);
             if (s == PA_CONTEXT_READY) {
                 ready = 1;
                 break;
             }
             if (s == PA_CONTEXT_FAILED || s == PA_CONTEXT_TERMINATED)
                 break;
-            if (g_pa_enum.mainloop_iterate(ml, 0, 0) <= 0)
+            if (g_pa.mainloop_iterate(ml, 0, 0) <= 0)
                 xhv_host_sleep_ms(2);
         }
         if (ready) {
-            void *op = g_pa_enum.context_get_source_info_list(ctx, pa_source_cb, &state);
+            void *op = g_pa.context_get_source_info_list(ctx, pa_source_cb, &state);
             if (op != 0) {
                 while (!state.done && (unsigned)(xhv_host_time_ms() - start) < 500u) {
-                    int s = g_pa_enum.context_get_state(ctx);
+                    int s = g_pa.context_get_state(ctx);
                     if (s == PA_CONTEXT_FAILED || s == PA_CONTEXT_TERMINATED)
                         break;
-                    if (g_pa_enum.operation_get_state(op) != PA_OPERATION_RUNNING)
+                    if (g_pa.operation_get_state(op) != PA_OPERATION_RUNNING)
                         break;
-                    if (g_pa_enum.mainloop_iterate(ml, 0, 0) <= 0)
+                    if (g_pa.mainloop_iterate(ml, 0, 0) <= 0)
                         xhv_host_sleep_ms(2);
                 }
-                g_pa_enum.operation_unref(op);
+                g_pa.operation_unref(op);
             }
         }
-        g_pa_enum.context_disconnect(ctx);
+        g_pa.context_disconnect(ctx);
     }
-    g_pa_enum.context_unref(ctx);
-    g_pa_enum.mainloop_free(ml);
+    g_pa.context_unref(ctx);
+    g_pa.mainloop_free(ml);
     return state.count;
+}
+
+static void close_pulse_handles(void)
+{
+    if (g_pulse.stream != 0) {
+        g_pa.stream_disconnect(g_pulse.stream);
+        g_pa.stream_unref(g_pulse.stream);
+        g_pulse.stream = 0;
+    }
+    if (g_pulse.ctx != 0) {
+        g_pa.context_disconnect(g_pulse.ctx);
+        g_pa.context_unref(g_pulse.ctx);
+        g_pulse.ctx = 0;
+    }
+    if (g_pulse.ml != 0) {
+        g_pa.mainloop_free(g_pulse.ml);
+        g_pulse.ml = 0;
+    }
+    g_pulse.peek_offset = 0;
 }
 
 static int open_pulse(const char *device_id)
 {
-    if (g_pulse.library == 0)
-        g_pulse.library = dlopen("libpulse-simple.so.0", RTLD_NOW | RTLD_LOCAL);
-    if (g_pulse.library == 0)
-        return 0;
-    *(void **)&g_pulse.simple_new = dlsym(g_pulse.library, "pa_simple_new");
-    *(void **)&g_pulse.simple_read = dlsym(g_pulse.library, "pa_simple_read");
-    *(void **)&g_pulse.simple_free = dlsym(g_pulse.library, "pa_simple_free");
-    if (!g_pulse.simple_new || !g_pulse.simple_read || !g_pulse.simple_free)
+    if (!load_pulse() || !g_pa.stream_new || !g_pa.stream_unref || !g_pa.stream_connect_record ||
+        !g_pa.stream_disconnect || !g_pa.stream_get_state || !g_pa.stream_peek || !g_pa.stream_drop)
         return 0;
     const char *dev = 0;
     if (!is_default_device(device_id)) {
@@ -288,12 +337,79 @@ static int open_pulse(const char *device_id)
         if (dev[0] == 0)
             dev = 0;
     }
+    void *ml = g_pa.mainloop_new();
+    if (ml == 0)
+        return 0;
+    void *api = g_pa.mainloop_get_api(ml);
+    void *ctx = api ? g_pa.context_new(api, "Halo 3") : 0;
+    if (ctx == 0) {
+        g_pa.mainloop_free(ml);
+        return 0;
+    }
+    if (g_pa.context_connect(ctx, 0, 0, 0) != 0) {
+        g_pa.context_unref(ctx);
+        g_pa.mainloop_free(ml);
+        return 0;
+    }
+    unsigned start = xhv_host_time_ms();
+    int ready = 0;
+    while ((unsigned)(xhv_host_time_ms() - start) < 1000u) {
+        int s = g_pa.context_get_state(ctx);
+        if (s == PA_CONTEXT_READY) {
+            ready = 1;
+            break;
+        }
+        if (s == PA_CONTEXT_FAILED || s == PA_CONTEXT_TERMINATED)
+            break;
+        if (pa_step(ml, 20000) < 0)
+            break;
+    }
+    if (!ready) {
+        g_pa.context_disconnect(ctx);
+        g_pa.context_unref(ctx);
+        g_pa.mainloop_free(ml);
+        return 0;
+    }
     pa_sample_spec_t spec = {PA_SAMPLE_S16LE, 16000u, 1};
     // fragments of 20 ms (640 bytes), the rest the server's defaults
     pa_buffer_attr_t attr = {(unsigned)-1, (unsigned)-1, (unsigned)-1, (unsigned)-1, 640u};
-    int error = 0;
-    g_pulse.stream = g_pulse.simple_new(0, "Halo 3", PA_STREAM_RECORD, dev, "voice chat", &spec, 0, &attr, &error);
-    return g_pulse.stream != 0;
+    void *stream = g_pa.stream_new(ctx, "voice chat", &spec, 0);
+    if (stream == 0 || g_pa.stream_connect_record(stream, dev, &attr, PA_STREAM_ADJUST_LATENCY) != 0) {
+        if (stream != 0)
+            g_pa.stream_unref(stream);
+        g_pa.context_disconnect(ctx);
+        g_pa.context_unref(ctx);
+        g_pa.mainloop_free(ml);
+        return 0;
+    }
+    start = xhv_host_time_ms();
+    ready = 0;
+    while ((unsigned)(xhv_host_time_ms() - start) < 1000u) {
+        int cs = g_pa.context_get_state(ctx);
+        int ss = g_pa.stream_get_state(stream);
+        if (cs == PA_CONTEXT_FAILED || cs == PA_CONTEXT_TERMINATED ||
+            ss == PA_STREAM_FAILED || ss == PA_STREAM_TERMINATED)
+            break;
+        if (ss == PA_STREAM_READY) {
+            ready = 1;
+            break;
+        }
+        if (pa_step(ml, 20000) < 0)
+            break;
+    }
+    if (!ready) {
+        g_pa.stream_disconnect(stream);
+        g_pa.stream_unref(stream);
+        g_pa.context_disconnect(ctx);
+        g_pa.context_unref(ctx);
+        g_pa.mainloop_free(ml);
+        return 0;
+    }
+    g_pulse.ml = ml;
+    g_pulse.ctx = ctx;
+    g_pulse.stream = stream;
+    g_pulse.peek_offset = 0;
+    return 1;
 }
 
 // ---- ALSA ----
@@ -307,6 +423,7 @@ static struct {
     void *pcm;
     int (*pcm_open)(void **, const char *, int, int);
     int (*pcm_set_params)(void *, int, int, unsigned, unsigned, int, unsigned);
+    int (*pcm_wait)(void *, int);
     long (*pcm_readi)(void *, void *, unsigned long);
     int (*pcm_recover)(void *, int, int);
     int (*pcm_close)(void *);
@@ -323,6 +440,7 @@ static int load_alsa(void)
         return 0;
     *(void **)&g_alsa.pcm_open = dlsym(g_alsa.library, "snd_pcm_open");
     *(void **)&g_alsa.pcm_set_params = dlsym(g_alsa.library, "snd_pcm_set_params");
+    *(void **)&g_alsa.pcm_wait = dlsym(g_alsa.library, "snd_pcm_wait");
     *(void **)&g_alsa.pcm_readi = dlsym(g_alsa.library, "snd_pcm_readi");
     *(void **)&g_alsa.pcm_recover = dlsym(g_alsa.library, "snd_pcm_recover");
     *(void **)&g_alsa.pcm_close = dlsym(g_alsa.library, "snd_pcm_close");
@@ -450,23 +568,93 @@ int xhv_host_capture_open(const char *device_id, const char **backend)
         *backend = "alsa";
         return 1;
     }
-    xhv_host_log("xhv: no microphone (neither libpulse-simple.so.0 nor libasound.so.2 opened a capture stream)\n");
+    xhv_host_log("xhv: no microphone (neither libpulse.so.0 nor libasound.so.2 opened a capture stream)\n");
     return 0;
 }
 
 int xhv_host_capture_read(short *pcm, unsigned samples)
 {
     if (g_backend == k_pulse) {
-        int error = 0;
-        return g_pulse.simple_read(g_pulse.stream, pcm, (size_t)samples * 2u, &error) == 0 ? 1 : -1;
+        unsigned char *dst = (unsigned char *)pcm;
+        size_t total = (size_t)samples * 2u;
+        size_t done = 0;
+        unsigned start = xhv_host_time_ms();
+        while (done < total) {
+            if (g_pa.context_get_state(g_pulse.ctx) != PA_CONTEXT_READY ||
+                g_pa.stream_get_state(g_pulse.stream) != PA_STREAM_READY)
+                return -1;
+            const void *data = 0;
+            size_t nbytes = 0;
+            if (g_pa.stream_peek(g_pulse.stream, &data, &nbytes) < 0)
+                return -1;
+            if (nbytes > 0) {
+                if (g_pulse.peek_offset >= nbytes) {
+                    g_pa.stream_drop(g_pulse.stream);
+                    g_pulse.peek_offset = 0;
+                    continue;
+                }
+                size_t avail = nbytes - g_pulse.peek_offset;
+                size_t need = total - done;
+                size_t take = avail < need ? avail : need;
+                if (data != 0)
+                    __builtin_memcpy(dst + done, (const unsigned char *)data + g_pulse.peek_offset, take);
+                else
+                    __builtin_memset(dst + done, 0, take);
+                done += take;
+                g_pulse.peek_offset += take;
+                if (g_pulse.peek_offset >= nbytes) {
+                    g_pa.stream_drop(g_pulse.stream);
+                    g_pulse.peek_offset = 0;
+                }
+                continue;
+            }
+            unsigned elapsed = (unsigned)(xhv_host_time_ms() - start);
+            if (elapsed >= 100u) {
+                if (done == 0)
+                    return 0;
+                __builtin_memset(dst + done, 0, total - done);
+                return 1;
+            }
+            if (pa_step(g_pulse.ml, (int)((100u - elapsed) * 1000u)) < 0)
+                return -1;
+        }
+        return 1;
     }
     if (g_backend == k_alsa) {
         unsigned done = 0;
+        unsigned start = xhv_host_time_ms();
         while (done < samples) {
+            if (g_alsa.pcm_wait != 0) {
+                unsigned elapsed = (unsigned)(xhv_host_time_ms() - start);
+                if (elapsed >= 100u) {
+                    if (done == 0)
+                        return 0;
+                    while (done < samples)
+                        pcm[done++] = 0;
+                    return 1;
+                }
+                int ready = g_alsa.pcm_wait(g_alsa.pcm, (int)(100u - elapsed));
+                if (ready == 0) {
+                    if (done == 0)
+                        return 0;
+                    while (done < samples)
+                        pcm[done++] = 0;
+                    return 1;
+                }
+                if (ready < 0) {
+                    if (g_alsa.pcm_recover(g_alsa.pcm, ready, 1) < 0)
+                        return -1;
+                    continue;
+                }
+            }
             long n = g_alsa.pcm_readi(g_alsa.pcm, pcm + done, samples - done);
             if (n < 0) {
                 if (g_alsa.pcm_recover(g_alsa.pcm, (int)n, 1) < 0)
                     return -1;
+                continue;
+            }
+            if (n == 0) {
+                xhv_host_sleep_ms(1);
                 continue;
             }
             done += (unsigned)n;
@@ -478,9 +666,8 @@ int xhv_host_capture_read(short *pcm, unsigned samples)
 
 void xhv_host_capture_close(void)
 {
-    if (g_backend == k_pulse && g_pulse.stream != 0) {
-        g_pulse.simple_free(g_pulse.stream);
-        g_pulse.stream = 0;
+    if (g_backend == k_pulse) {
+        close_pulse_handles();
     } else if (g_backend == k_alsa && g_alsa.pcm != 0) {
         g_alsa.pcm_close(g_alsa.pcm);
         g_alsa.pcm = 0;

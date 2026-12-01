@@ -12,6 +12,7 @@
 #include "cseries/maximum.h"
 #include "interface/gui_screen_widget_text.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/user_interface_controller.h"
 #include "game/map_variant.h"
 #include "game/game_engine_team.h"
@@ -634,11 +635,17 @@ bool c_gui_screen_pregame_lobby::handle_list_item_chosen(
                     } else if (column_value == _pregame_lobby_string_start_game) {
                         if (::user_interface_squad_start_countdown_timer(message->get_controller(), 6, 4)) {
                             e_controller_index controller_index = user_interface_networking_get_saved_game_controller();
-                            if ((unsigned long)controller_index <= 3 && ::user_interface_squad_get_player_count() == 1 &&
-                                gui_screen_pregame_lobby_controller_has_saved_game_state(controller_index))
+                            const long max_coop_players = saved_game_files_get_max_coop_players();
+                            const long total_players = ::user_interface_squad_get_player_count();
+                            if ((unsigned long)controller_index <= 3 &&
+                                total_players >= 1 &&
+                                total_players <= max_coop_players &&
+                                ::user_interface_squad_get_local_player_count() == total_players)
+                            {
                                 gui_screen_pregame_lobby_set_reload_from_persistent_storage(controller_index);
-                            else
+                            } else {
                                 gui_screen_pregame_lobby_set_reload_from_persistent_storage(_controller_none);
+                            }
                         } else {
                             ::user_interface_play_sound(e_user_interface_sound_effect(0), this->m_core_definition.sound_override_index);
                         }

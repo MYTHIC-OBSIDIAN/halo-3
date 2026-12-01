@@ -94,7 +94,7 @@ extern "C" void gui_custom_bitmap_storage_capture_screenshot(void)
 
     long data_trailing = g_screenshot_capture_storage.texture_size;
     short width = (short)g_screenshot_capture_storage.width;
-    long data_address = g_screenshot_capture_storage.buffer;
+    uintptr_t data_address = (uintptr_t)g_screenshot_capture_storage.buffer;
     long aligned_width = (width + 63) & ~63;
     long height = (short)g_screenshot_capture_storage.height;
 
@@ -182,11 +182,20 @@ extern "C" void gui_custom_bitmap_storage_set_buffer(
     storage->m_requested_size = data_address;
 #endif
     storage->m_width = width;
+#ifdef HALO3_64BIT
+    uintptr_t aligned_address = (data_address + 0xfff) & ~(uintptr_t)0xfff;
+    allocated_size = static_cast<unsigned long>(aligned_address);
+    storage->m_height = height;
+    storage->m_allocated_size = allocated_size;
+    storage->m_overhang_size = static_cast<long>((data_address - aligned_address) + trailing_size);
+    XGOffsetResourceAddress(storage->m_texture_header, reinterpret_cast<void *>(aligned_address));
+#else
     allocated_size = (data_address + 0xfff) & 0xfffff000;
     storage->m_height = height;
     storage->m_allocated_size = allocated_size;
     storage->m_overhang_size = (data_address - allocated_size) + trailing_size;
     XGOffsetResourceAddress(storage->m_texture_header, reinterpret_cast<void *>(allocated_size));
+#endif
     storage->m_initialized = true;
     internal_critical_section_leave(k_gui_custom_bitmap_storage_xenon_critical_section);
 }

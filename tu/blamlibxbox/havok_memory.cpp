@@ -27,16 +27,24 @@ struct phys_memory_stats;
 #include "physics/havok_memory_allocator_lock.h"
 
 #include "physics/havok_memory_pool.h"
-
-enum
-{
-    k_startup_pool_memory_size = 0x24c00,
-    k_overflow_pool_default_memory_size = 0xc8000,
-};
+#include "physics/havok_runtime_pool_class.h"
+#include "physics/havok_memory_globals.h"
 
 class c_startup_pool : public c_havok_memory_pool
 {
 public:
+#ifdef HALO3_64BIT
+    __forceinline c_startup_pool() :
+        c_havok_memory_pool(
+            reinterpret_cast<char *>((reinterpret_cast<phys_ulong>(this + 1) + 15) & ~static_cast<phys_ulong>(15)),
+            k_startup_pool_memory_size, 0)
+    {
+    }
+    __forceinline bool contains(void *block)
+    {
+        return c_havok_memory_pool::contains(block);
+    }
+#else
     __forceinline c_startup_pool() :
         c_havok_memory_pool(reinterpret_cast<char *>(this + 1), k_startup_pool_memory_size, 0)
     {
@@ -46,6 +54,7 @@ public:
         return (char *)block >= (char *)this + sizeof(c_startup_pool) &&
             (char *)block <= (char *)this + sizeof(c_startup_pool) + k_startup_pool_memory_size;
     }
+#endif
 };
 class c_overflow_pool : public c_havok_memory_pool
 {
@@ -56,9 +65,10 @@ public:
     }
 };
 
-#include "physics/havok_runtime_pool_class.h"
+typedef char havok_startup_pool_fits[(sizeof(c_startup_pool) + 32 <= k_startup_pool_size) ? 1 : -1];
+typedef char havok_runtime_pool_fits[(sizeof(c_runtime_pool) <= k_runtime_pool_size) ? 1 : -1];
+typedef char havok_overflow_pool_fits[(sizeof(c_overflow_pool) <= k_overflow_pool_size) ? 1 : -1];
 
-#include "physics/havok_memory_globals.h"
 // @address 0xa430e0 g_havok_memory_globals
 s_havok_memory_globals g_havok_memory_globals;
 
@@ -127,7 +137,7 @@ extern "C" bool havok_memory_is_runtime_pool_full(const c_runtime_pool *runtime_
 {
     bool result = false;
     if (runtime_pool)
-        result = (float)runtime_pool->get_pages_in_use() / 450.0f > 0.89f;
+        result = (float)runtime_pool->get_pages_in_use() / (float)k_runtime_pool_page_count > 0.89f;
     return result;
 }
 
@@ -180,9 +190,9 @@ bool havok_memory_has_oversize_allocations(void)
 {
     bool result = false;
     if (g_havok_memory_globals.second_overflow_pool)
-        result |= static_cast<c_havok_memory_pool *>(g_havok_memory_globals.second_overflow_pool)->calculate_maximum_allocation_size() > 8192;
+        result |= static_cast<c_havok_memory_pool *>(g_havok_memory_globals.second_overflow_pool)->calculate_maximum_allocation_size() > k_runtime_pool_max_chunk_size;
     if (g_havok_memory_globals.overflow_pool)
-        result |= static_cast<c_havok_memory_pool *>(g_havok_memory_globals.overflow_pool)->calculate_maximum_allocation_size() > 8192;
+        result |= static_cast<c_havok_memory_pool *>(g_havok_memory_globals.overflow_pool)->calculate_maximum_allocation_size() > k_runtime_pool_max_chunk_size;
     return result;
 }
 // @address 0x42d298 ?havok_override_thread_memory_stack_allocations@@YA_NXZ
@@ -327,7 +337,11 @@ void havok_compute_memory_in_use(s_havok_memory_usage *usage)
             c_havok_memory_pool *memory = static_cast<c_havok_memory_pool *>(g_havok_memory_globals.second_overflow_pool);
             if (memory)
             {
+#ifdef HALO3_64BIT
+                out->pool_size = (int)sizeof(c_havok_memory_pool);
+#else
                 out->pool_size = 2672;
+#endif
                 int count = memory->m_current_allocation_count;
                 out->bytes_in_use = 0;
                 out->allocation_count = count;
@@ -343,7 +357,11 @@ void havok_compute_memory_in_use(s_havok_memory_usage *usage)
             c_havok_memory_pool *memory = static_cast<c_havok_memory_pool *>(g_havok_memory_globals.overflow_pool);
             if (memory)
             {
+#ifdef HALO3_64BIT
+                out->pool_size = (int)sizeof(c_havok_memory_pool);
+#else
                 out->pool_size = 2672;
+#endif
                 int count = memory->m_current_allocation_count;
                 out->bytes_in_use = 0;
                 out->allocation_count = count;
@@ -359,10 +377,10 @@ void havok_compute_memory_in_use(s_havok_memory_usage *usage)
             s_havok_runtime_memory_usage *out = &usage->runtime;
             phys_memory *memory = g_havok_memory_globals.runtime_pool;
             c_runtime_pool *runtime_memory = static_cast<c_runtime_pool *>(memory);
-            out->pool_size = 0x384e10;
-            out->block_count = 450;
+            out->pool_size = k_runtime_pool_size;
+            out->block_count = k_runtime_pool_page_count;
             out->bytes_in_use = runtime_memory->m_small_page_count + runtime_memory->m_large_page_count;
-            out->block_size = 8192;
+            out->block_size = k_runtime_pool_page_size;
             out->free_blocks = (int)(runtime_memory->m_page_end - runtime_memory->m_page_next) + 1;
             out->fragmentation = havok_memory_runtime_pool_memory_fraction(memory);
             out->record_count = 0;
@@ -372,7 +390,7 @@ void havok_compute_memory_in_use(s_havok_memory_usage *usage)
         {
             s_havok_pool_memory_usage *out = &usage->startup;
             c_havok_memory_pool *memory = static_cast<c_havok_memory_pool *>(g_havok_memory_globals.startup_pool);
-            out->pool_size = 0x25680;
+            out->pool_size = k_startup_pool_size;
             int count = memory->m_current_allocation_count;
             out->bytes_in_use = 0;
             out->allocation_count = count;
@@ -476,7 +494,7 @@ float havok_memory_runtime_pool_memory_fraction(phys_memory *memory)
     phys_thread_memory &thread_memory = phys_thread_memory::get_singleton_instance();
     long small_bytes = 0;
     long large_bytes = 0;
-    for (long row = 1; row < 17; row++)
+    for (long row = 1; row < k_runtime_pool_row_count; row++)
     {
         if (runtime_pool->m_row_sizes[row] <= 512)
         {
@@ -491,8 +509,8 @@ float havok_memory_runtime_pool_memory_fraction(phys_memory *memory)
             large_bytes += runtime_pool->m_free_count[row] * runtime_pool->m_row_sizes[row];
         }
     }
-    long pages = (long)(small_bytes / 8192.0f + 1.0f) - (long)(large_bytes / 8192.0f) + runtime_pool->m_large_page_count;
-    return pages / 450.0f;
+    long pages = (long)(small_bytes / (float)k_runtime_pool_page_size + 1.0f) - (long)(large_bytes / (float)k_runtime_pool_page_size) + runtime_pool->m_large_page_count;
+    return pages / (float)k_runtime_pool_page_count;
 }
 
 // Reset the component array and install the entity listeners for a new map

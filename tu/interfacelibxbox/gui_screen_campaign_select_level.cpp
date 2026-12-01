@@ -26,6 +26,7 @@
 #include "interface/user_interface_memory.h"
 #include "interface/user_interface_session.h"
 #include "saved_games/saved_game_files.h"
+#include "saved_games/campaign_autosave.h"
 #include "interface/gui_screens/campaign/gui_screen_campaign_select_level.h"
 #include "saved_games/content_catalogue.h"
 #include "interface/c_gui_bitmap_widget.h"
@@ -314,7 +315,7 @@ bool c_gui_screen_campaign_select_level::handle_dialog_result(const c_dialog_res
     bool handled = false;
     if (message->m_dialog_name == _campaign_select_level_string_campaign_changing_setting_will_delete_saved_game) {
         if (message->m_dialog_result == 0) {
-            saved_game_files_delete_personal_storage(message->m_controller);
+            user_interface_networking_delete_squad_saved_games((e_controller_index)message->m_controller);
             gui_screen_campaign_select_level_handle_selection(this, message->m_controller);
         }
         handled = true;
@@ -436,9 +437,10 @@ bool c_gui_screen_campaign_select_level::handle_list_item_chosen(
             }
         }
     } else if (list_name == _campaign_select_level_string_insertion_point) {
-        bool single_player = (long)this->m_mode == 1 && user_interface_squad_get_player_count() == 1;
         e_controller_index controller = message->m_controller;
-        bool show_dialog = single_player && gui_screen_campaign_select_level_controller_has_save(controller);
+        bool show_dialog = (long)this->m_mode == 1
+            && user_interface_squad_exists()
+            && user_interface_networking_has_matching_saved_game(controller);
         if (show_dialog) {
             void *memory = user_interface_malloc_tracked(sizeof(c_load_dialog_screen_message), 0, 0);
             if (memory) {

@@ -109,11 +109,19 @@ struct s_resource_fixup_pair {
     uint32_t value;
 };
 
+struct s_block_owner {
+    uint32_t off;
+    uint32_t struct_tag; /* struct index + 1 */
+    uint32_t byte_len;
+};
+
 struct s_swap_ctx {
     uint8_t  *tag_base;
     uint32_t  va_base;
     uint32_t  va_size;
     uint8_t  *visited; /* 1 bit per byte of tag_base */
+    uint8_t  *be_snapshot; /* untouched BE tag section during from_be pass (for privatizing shared/overlapping blocks) */
+    uint8_t  *claimed;     /* 1 bit per byte of tag_base claimed during from_be pass */
     int       from_be;
     uint32_t  cur_tag_index;
     uint32_t  cur_fourcc;
@@ -127,8 +135,8 @@ struct s_swap_ctx {
     const s_resource_fixup_pair *res_fixups;
     uint32_t  res_fixup_count;
 
-    /* The first layout that converted each block's data (privatize_shared_block): offset, struct index + 1 pairs */
-    uint32_t *owners;
+    /* The first layout that converted each block's data (privatize_shared_block): open-addressed by tag offset */
+    s_block_owner *owners;
     uint32_t  owner_count;
     uint32_t  owner_capacity;
 
@@ -354,16 +362,50 @@ static inline int test_and_mark_visited(uint8_t *bitmap, uint32_t byte_off) {
     return 0;
 }
 
+static inline void mark_range(uint8_t *bitmap, uint32_t start, uint32_t len) {
+    if (!bitmap || len == 0) return;
+    uint32_t end = start + len;
+    uint32_t first_byte = start >> 3;
+    uint32_t last_byte = (end - 1u) >> 3;
+    if (first_byte == last_byte) {
+        bitmap[first_byte] |= (uint8_t)(((1u << len) - 1u) << (start & 7u));
+        return;
+    }
+    bitmap[first_byte] |= (uint8_t)(0xffu << (start & 7u));
+    if (last_byte > first_byte + 1u) {
+        memset(bitmap + first_byte + 1u, 0xff, last_byte - first_byte - 1u);
+    }
+    uint32_t rem = end & 7u;
+    bitmap[last_byte] |= rem ? (uint8_t)((1u << rem) - 1u) : 0xffu;
+}
 
-/* ---- block data the cache file shares between blocks of different element layouts ----
+static inline int range_any_set(const uint8_t *bitmap, uint32_t start, uint32_t len) {
+    if (!bitmap || len == 0) return 0;
+    uint32_t end = start + len;
+    uint32_t first_byte = start >> 3;
+    uint32_t last_byte = (end - 1u) >> 3;
+    if (first_byte == last_byte) {
+        return (bitmap[first_byte] & (uint8_t)(((1u << len) - 1u) << (start & 7u))) != 0;
+    }
+    if ((bitmap[first_byte] & (uint8_t)(0xffu << (start & 7u))) != 0) return 1;
+    for (uint32_t b = first_byte + 1u; b < last_byte; ++b) {
+        if (bitmap[b] != 0) return 1;
+    }
+    uint32_t rem = end & 7u;
+    uint8_t last_mask = rem ? (uint8_t)((1u << rem) - 1u) : 0xffu;
+    return (bitmap[last_byte] & last_mask) != 0;
+}
+
+
+/* ---- block data the cache file shares or overlaps in tag memory ----
  *
- * The cache compiler stores identical block data once: a pixel / vertex shader's entry-point array of
- * { uint8 start, uint8 count } ({ 00 01 }) is the same two bytes as a render method's option index array of one int16 1.
- * The console reads both from the same big-endian bytes; a little-endian host cannot (the short wants 01 00, the
- * byte pair 00 01). The first walk to reach the data converts it for its own layout. A later block of another
- * layout over the same data gets a private copy converted for its layout, and its address moves there. Only leaf
- * layouts (bytes, 16/32/64-bit values, nested inline structures of those) take part; their conversion is its own
- * inverse, which brings the shared bytes back to the cache file's order for the copy. */
+ * The cache compiler deduplicates identical byte sequences across tag blocks — even when the blocks have different
+ * element sizes or layouts (for instance Scenario.ZoneSetAudibilityBlock's 8-byte entries vs VertexShader's 2-byte
+ * ShortOffsetCountBlock), or when a block aliases a slice inside another buffer. The console reads big-endian bytes
+ * directly; a little-endian host cannot. The first walk to claim [off, off + byte_len) converts it in place. Any
+ * later block whose range overlaps claimed bytes keeps sharing in place only when the previous owner started at the
+ * exact same offset, covers at least byte_len bytes, and converts identically; otherwise it gets a private copy
+ * converted cleanly from the untouched big-endian snapshot of the tag section. */
 
 /* The swap width of every byte of one element of a leaf structure (1 = left as it is); 0 when the structure is
  * not a leaf (blocks, references, pointers, data) or larger than `capacity`. */
@@ -396,17 +438,45 @@ static uint32_t leaf_widths(uint32_t struct_idx, uint8_t *widths, uint32_t capac
     return at == st.size ? st.size : 0;
 }
 
-/* Swaps `count` elements of `size` bytes in place by a leaf layout's widths. */
-static void apply_leaf_widths(uint8_t *data, uint32_t count, uint32_t size, const uint8_t *widths) {
-    for (uint32_t e = 0; e < count; ++e, data += size) {
-        for (uint32_t b = 0; b < size;) {
-            const uint32_t w = widths[b] ? widths[b] : 1u;
-            if (w == 2) store_u16(data + b, bswap16(load_u16(data + b)));
-            else if (w == 4) store_u32(data + b, bswap32(load_u32(data + b)));
-            else if (w == 8) store_u64(data + b, bswap64(load_u64(data + b)));
-            b += w;
+static int layouts_equivalent(uint32_t a, uint32_t b, uint32_t depth) {
+    if (a == b) return 1;
+    if (depth > 8u) return 0;
+    const s_tag_swap_struct &sa = k_tag_swap_structs[a];
+    const s_tag_swap_struct &sb = k_tag_swap_structs[b];
+    if (sa.size != sb.size) return 0;
+    if (sa.size <= 64u) {
+        uint8_t wa[64], wb[64];
+        if (leaf_widths(a, wa, sizeof(wa), 0) == sa.size && leaf_widths(b, wb, sizeof(wb), 0) == sb.size) {
+            return memcmp(wa, wb, sa.size) == 0;
         }
     }
+    if (sa.op_count != sb.op_count) return 0;
+    for (uint32_t i = 0; i < sa.op_count; ++i) {
+        const s_tag_swap_op &oa = k_tag_swap_ops[sa.first_op + i];
+        const s_tag_swap_op &ob = k_tag_swap_ops[sb.first_op + i];
+        if (oa.kind != ob.kind || oa.count != ob.count) return 0;
+        if (oa.kind == k_op_tag_block || oa.kind == k_op_tag_interop ||
+            oa.kind == k_op_tag_pointer || oa.kind == k_op_inline_struct) {
+            if (!layouts_equivalent(oa.arg, ob.arg, depth + 1u)) return 0;
+        } else if (oa.arg != ob.arg) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int struct_has_external_refs(uint32_t struct_idx, uint32_t depth) {
+    if (depth > 8u) return 1;
+    const s_tag_swap_struct &st = k_tag_swap_structs[struct_idx];
+    for (uint32_t oi = st.first_op; oi < st.first_op + st.op_count; ++oi) {
+        const s_tag_swap_op &op = k_tag_swap_ops[oi];
+        if (op.kind == k_op_tag_data || op.kind == k_op_tag_block ||
+            op.kind == k_op_tag_interop || op.kind == k_op_tag_pointer) {
+            return 1;
+        }
+        if (op.kind == k_op_inline_struct && struct_has_external_refs(op.arg, depth + 1u)) return 1;
+    }
+    return 0;
 }
 
 /* The private copies of the last pass over each tag buffer (freed when that buffer is converted again). */
@@ -415,6 +485,8 @@ struct s_private_copy {
     void *data;
     uint32_t va;          /* its address in tag space */
     uint32_t shared_va;   /* the shared data it copies (restored by the LE -> BE pass) */
+    uint32_t struct_idx;
+    uint32_t count;
 };
 #if defined(__x86_64__) || defined(_M_X64)
 #ifdef _WIN32
@@ -516,7 +588,10 @@ static void release_private_copies(const void *tag_buffer) {
 #endif
 }
 
-static void *private_copy_alloc(const void *tag_buffer, uint32_t size, uint32_t va_base, uint32_t shared_va) {
+static void *private_copy_alloc(
+    const void *tag_buffer, uint32_t size, uint32_t va_base, uint32_t shared_va,
+    uint32_t struct_idx, uint32_t count, uint32_t *out_va)
+{
     if (g_private_count == g_private_capacity) {
         const uint32_t capacity = g_private_capacity ? g_private_capacity * 2u : 256u;
         s_private_copy *grown = (s_private_copy *)realloc(g_private_copies, capacity * sizeof(*grown));
@@ -530,33 +605,36 @@ static void *private_copy_alloc(const void *tag_buffer, uint32_t size, uint32_t 
     void *data = malloc(size ? size : 1u);
 #endif
     if (!data) return 0;
+    uint32_t va = va_base + (uint32_t)((const uint8_t *)data - (const uint8_t *)tag_buffer);
     g_private_copies[g_private_count].tag_buffer = tag_buffer;
     g_private_copies[g_private_count].data = data;
-    g_private_copies[g_private_count].va = va_base + (uint32_t)((const uint8_t *)data - (const uint8_t *)tag_buffer);
+    g_private_copies[g_private_count].va = va;
     g_private_copies[g_private_count].shared_va = shared_va;
+    g_private_copies[g_private_count].struct_idx = struct_idx;
+    g_private_copies[g_private_count].count = count;
     ++g_private_count;
+    if (out_va) *out_va = va;
     return data;
 }
 
-/* The shared data a private copy at tag address `va` replaced for this buffer's last BE -> LE pass; 0 if none. */
-static uint32_t private_copy_shared_va(const void *tag_buffer, uint32_t va) {
+/* The private copy record at tag address `va` for this buffer's last BE -> LE pass; NULL if none. */
+static const s_private_copy *private_copy_find(const void *tag_buffer, uint32_t va) {
     for (uint32_t i = 0; i < g_private_count; ++i)
-        if (g_private_copies[i].tag_buffer == tag_buffer && g_private_copies[i].va == va) return g_private_copies[i].shared_va;
+        if (g_private_copies[i].tag_buffer == tag_buffer && g_private_copies[i].va == va) return &g_private_copies[i];
     return 0;
 }
 
-/* The first layout that converted each block's data: tag offset -> struct index + 1 (open addressing). */
-static uint32_t *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
+/* The first layout that converted each block's data: tag offset -> (struct index + 1, byte length) (open addressing). */
+static s_block_owner *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
     if (insert && (ctx->owner_count + 1u) * 2u > ctx->owner_capacity) {
         const uint32_t capacity = ctx->owner_capacity ? ctx->owner_capacity * 2u : 4096u;
-        uint32_t *table = (uint32_t *)calloc((size_t)capacity * 2u, sizeof(uint32_t));
+        s_block_owner *table = (s_block_owner *)calloc(capacity, sizeof(*table));
         if (!table) return 0;
         for (uint32_t i = 0; i < ctx->owner_capacity; ++i) {
-            if (ctx->owners[i * 2u + 1u] == 0) continue;
-            uint32_t h = (ctx->owners[i * 2u] * 2654435761u) & (capacity - 1u);
-            while (table[h * 2u + 1u] != 0) h = (h + 1u) & (capacity - 1u);
-            table[h * 2u] = ctx->owners[i * 2u];
-            table[h * 2u + 1u] = ctx->owners[i * 2u + 1u];
+            if (ctx->owners[i].struct_tag == 0) continue;
+            uint32_t h = (ctx->owners[i].off * 2654435761u) & (capacity - 1u);
+            while (table[h].struct_tag != 0) h = (h + 1u) & (capacity - 1u);
+            table[h] = ctx->owners[i];
         }
         free(ctx->owners);
         ctx->owners = table;
@@ -564,36 +642,39 @@ static uint32_t *owner_slot(s_swap_ctx *ctx, uint32_t off, int insert) {
     }
     if (ctx->owner_capacity == 0) return 0;
     uint32_t h = (off * 2654435761u) & (ctx->owner_capacity - 1u);
-    while (ctx->owners[h * 2u + 1u] != 0) {
-        if (ctx->owners[h * 2u] == off) return &ctx->owners[h * 2u + 1u];
+    while (ctx->owners[h].struct_tag != 0) {
+        if (ctx->owners[h].off == off) return &ctx->owners[h];
         h = (h + 1u) & (ctx->owner_capacity - 1u);
     }
     if (!insert) return 0;
-    ctx->owners[h * 2u] = off;
+    ctx->owners[h].off = off;
     ctx->owner_count += 1;
-    return &ctx->owners[h * 2u + 1u];
+    return &ctx->owners[h];
 }
 
-/* A block (header at `header`, host order) over data another layout already converted: when the two leaf layouts
- * differ, the block gets a private copy in its own layout. */
-static void privatize_shared_block(s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count) {
-    const uint32_t *owner = owner_slot(ctx, off, 0);
-    if (!owner || *owner == 0 || *owner - 1u == struct_idx) return;
-    const uint32_t owner_idx = *owner - 1u;
-    const uint32_t size = k_tag_swap_structs[struct_idx].size;
-    if (k_tag_swap_structs[owner_idx].size != size || size == 0 || size > 64u) return;
-    uint8_t mine[64], theirs[64];
-    if (leaf_widths(struct_idx, mine, sizeof(mine), 0) != size || leaf_widths(owner_idx, theirs, sizeof(theirs), 0) != size)
-        return; /* not leaves: shared nested data is not expected (a trace build reports it as a double swap) */
-    if (memcmp(mine, theirs, size) == 0) return; /* the same conversion: sharing is harmless */
-    const uint32_t bytes = count * size;
-    uint8_t *copy = (uint8_t *)private_copy_alloc(ctx->tag_base, bytes, ctx->va_base, ctx->va_base + off);
-    if (!copy) return;
-    memcpy(copy, ctx->tag_base + off, bytes);
-    apply_leaf_widths(copy, count, size, theirs); /* back to the cache file's byte order */
-    apply_leaf_widths(copy, count, size, mine);
+static void swap_struct_array(s_swap_ctx *ctx, uint8_t *base, uint32_t struct_idx, uint32_t count);
+
+/* A block (header at `header`, host order) overlapping previously claimed data: keep sharing when an identical
+ * layout already owns at least `byte_len` bytes starting at `off`; otherwise convert a private copy from BE snapshot. */
+static void privatize_shared_block(
+    s_swap_ctx *ctx, uint8_t *header, uint32_t off, uint32_t struct_idx, uint32_t count, uint32_t byte_len)
+{
+    const s_block_owner *owner = owner_slot(ctx, off, 0);
+    if (owner && owner->struct_tag != 0 && byte_len <= owner->byte_len &&
+        layouts_equivalent(owner->struct_tag - 1u, struct_idx, 0)) {
+        return; /* identical layout over >= byte_len at the exact start offset: sharing in place is exact */
+    }
+    uint32_t copy_va = 0;
+    uint8_t *copy = (uint8_t *)private_copy_alloc(
+        ctx->tag_base, byte_len, ctx->va_base, ctx->va_base + off, struct_idx, count, &copy_va);
+    if (!copy) {
+        record_bounds_error(ctx, ctx->va_base + off);
+        return;
+    }
+    memcpy(copy, ctx->be_snapshot + off, byte_len);
     /* the block's address in tag space (the host maps tag space at tag_base) */
-    store_u32(header + 4, ctx->va_base + (uint32_t)(copy - ctx->tag_base));
+    store_u32(header + 4, copy_va);
+    swap_struct_array(ctx, copy, struct_idx, count);
     if (ctx->stats) ctx->stats->private_blocks += 1;
 }
 
@@ -792,6 +873,7 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                     uint32_t off = 0;
                     if (va_range_valid(ctx, daddr, (uint64_t)(uint32_t)dsize, &off)) {
                         TRACE_COVER(ctx, off, (uint32_t)dsize);
+                        if (ctx->from_be) mark_range(ctx->claimed, off, (uint32_t)dsize);
                         if (!test_and_mark_visited(ctx->visited, off)) blob = ctx->tag_base + off;
                     } else {
                         record_bounds_error(ctx, daddr);
@@ -810,6 +892,7 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                     record_bounds_error(ctx, daddr);
                 } else {
                     TRACE_COVER(ctx, off, (uint32_t)dsize);
+                    if (ctx->from_be) mark_range(ctx->claimed, off, (uint32_t)dsize);
                 }
             }
             if (!ctx->from_be) ctx_swap32(ctx, p, 5);
@@ -837,22 +920,33 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                     }
                 } else if (baddr != 0) {
                     uint32_t off = 0;
-                    uint32_t shared_va = 0;
+                    const s_private_copy *pc = NULL;
                     if (!ctx->from_be && g_private_count != 0 &&
-                        (shared_va = private_copy_shared_va(ctx->tag_base, baddr)) != 0) {
-                        /* a private copy (privatize_shared_block): the block points at the shared data again, which
-                         * the layout that owns it converts */
-                        store_u32(p + 4, shared_va);
+                        (pc = private_copy_find(ctx->tag_base, baddr)) != NULL) {
+                        /* Restore private blocks to their shared BE address; if non-leaf, swap back any unshared
+                         * children inside tag_base before relinquishing the private copy. */
+                        if (struct_has_external_refs(pc->struct_idx, 0)) {
+                            swap_struct_array(ctx, (uint8_t *)pc->data, pc->struct_idx, pc->count);
+                        }
+                        store_u32(p + 4, pc->shared_va);
                     } else if (va_range_valid(ctx, baddr, byte_len, &off)) {
                         TRACE_COVER(ctx, off, (uint32_t)byte_len);
-                        if (!test_and_mark_visited(ctx->visited, off)) {
+                        if (ctx->from_be) {
+                            if (!range_any_set(ctx->claimed, off, (uint32_t)byte_len) &&
+                                !test_and_mark_visited(ctx->visited, off)) {
+                                mark_range(ctx->claimed, off, (uint32_t)byte_len);
+                                if (s_block_owner *owner = owner_slot(ctx, off, 1)) {
+                                    owner->struct_tag = op.arg + 1u;
+                                    owner->byte_len   = (uint32_t)byte_len;
+                                }
+                                swap_struct_array(ctx, ctx->tag_base + off, op.arg, (uint32_t)bcount);
+                                if (ctx->stats) ctx->stats->swapped_blocks += 1;
+                            } else {
+                                privatize_shared_block(ctx, p, off, op.arg, (uint32_t)bcount, (uint32_t)byte_len);
+                            }
+                        } else if (!test_and_mark_visited(ctx->visited, off)) {
                             swap_struct_array(ctx, ctx->tag_base + off, op.arg, (uint32_t)bcount);
                             if (ctx->stats) ctx->stats->swapped_blocks += 1;
-                            if (ctx->from_be) {
-                                if (uint32_t *owner = owner_slot(ctx, off, 1)) *owner = op.arg + 1u;
-                            }
-                        } else if (ctx->from_be) {
-                            privatize_shared_block(ctx, p, off, op.arg, (uint32_t)bcount);
                         }
                     } else {
                         record_bounds_error(ctx, baddr);
@@ -888,6 +982,7 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                     uint32_t off = 0;
                     if (va_range_valid(ctx, desc_va, (uint64_t)dsize, &off)) {
                         TRACE_COVER(ctx, off, dsize);
+                        if (ctx->from_be) mark_range(ctx->claimed, off, dsize);
                         if (!test_and_mark_visited(ctx->visited, off)) {
                             swap_struct_instance(ctx, ctx->tag_base + off, op.arg);
                             if (ctx->stats) ctx->stats->swapped_interops += 1;
@@ -918,6 +1013,7 @@ static void swap_struct_instance(s_swap_ctx *ctx, uint8_t *base, uint32_t struct
                     uint32_t off = 0;
                     if (va_range_valid(ctx, ptr_va, (uint64_t)tsize, &off)) {
                         TRACE_COVER(ctx, off, tsize);
+                        if (ctx->from_be) mark_range(ctx->claimed, off, tsize);
                         if (!test_and_mark_visited(ctx->visited, off)) {
                             swap_struct_instance(ctx, ctx->tag_base + off, op.arg);
                         }
@@ -1005,6 +1101,7 @@ static void swap_phmo_mopp_data(s_swap_ctx *ctx, uint8_t *phmo_def) {
         return;
     }
     if (test_and_mark_visited(ctx->visited, base_off)) return;
+    if (ctx->from_be) mark_range(ctx->claimed, base_off, (uint32_t)data_size);
 
     const uint32_t codes = swap_mopp_code_sequence(ctx, ctx->tag_base + base_off, (uint32_t)data_size, mopp_count);
     if (ctx->stats) ctx->stats->swapped_phmo_mopps += codes;
@@ -1061,6 +1158,7 @@ static void swap_zone_fixup_information(s_swap_ctx *ctx, uint8_t *zone_def) {
         return;
     }
     if (test_and_mark_visited(ctx->visited, fix_info_off)) return;
+    if (ctx->from_be) mark_range(ctx->claimed, fix_info_off, (uint32_t)fix_info_size);
 
     uint8_t *fix_info_base = ctx->tag_base + fix_info_off;
     uint8_t *res_entries   = ctx->tag_base + res_arr_off;
@@ -1155,6 +1253,8 @@ static void swap_zone_fixup_information(s_swap_ctx *ctx, uint8_t *zone_def) {
 
 static void release_ctx(s_swap_ctx *ctx) {
     free(ctx->visited);
+    free(ctx->be_snapshot);
+    free(ctx->claimed);
     free(ctx->owners);
 #if defined(PORT_CACHE_SWAP_TRACE)
     free(ctx->touched);
@@ -1267,12 +1367,28 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     uint8_t *visited = (uint8_t *)calloc(visited_bytes ? visited_bytes : 1u, 1u);
     if (!visited) return 0;
 
+    uint8_t *claimed = NULL;
+    uint8_t *be_snapshot = NULL;
+    if (from_big_endian) {
+        claimed = (uint8_t *)calloc(visited_bytes ? visited_bytes : 1u, 1u);
+        be_snapshot = (uint8_t *)malloc(total_tags_size);
+        if (!claimed || !be_snapshot) {
+            free(visited);
+            free(claimed);
+            free(be_snapshot);
+            return 0;
+        }
+        memcpy(be_snapshot, tag_buffer, total_tags_size);
+    }
+
     s_swap_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.tag_base = (uint8_t *)tag_buffer;
-    ctx.va_base  = tag_memory_base;
-    ctx.va_size  = total_tags_size;
-    ctx.visited  = visited;
+    ctx.tag_base    = (uint8_t *)tag_buffer;
+    ctx.va_base     = tag_memory_base;
+    ctx.va_size     = total_tags_size;
+    ctx.visited     = visited;
+    ctx.be_snapshot = be_snapshot;
+    ctx.claimed     = claimed;
 #if defined(PORT_CACHE_SWAP_TRACE)
     ctx.touched  = (uint32_t *)calloc(total_tags_size, sizeof(uint32_t));
     if (const char *w = getenv("PORT_CACHE_SWAP_WATCH")) ctx.watch_va = (uint32_t)strtoul(w, NULL, 16);
@@ -1291,6 +1407,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
 
     /* s_cache_file_tags_header (0x28 = 10 x u32) */
     if (ctx.from_be) {
+        mark_range(claimed, th_off, 0x28u);
         swap32_n(th, 10);
     }
 
@@ -1334,6 +1451,10 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
     TRACE_COVER_HEADER(&ctx, fixups_off, (uint32_t)(fixup_count > 0 ? fixup_count : 0) * 8u);
 
     if (ctx.from_be) {
+        if (group_count > 0)    mark_range(claimed, groups_off, (uint32_t)group_count * 16u);
+        if (instance_count > 0) mark_range(claimed, instances_off, (uint32_t)instance_count * 8u);
+        if (global_count > 0)   mark_range(claimed, globals_off, (uint32_t)global_count * 8u);
+        if (fixup_count > 0)    mark_range(claimed, fixups_off, (uint32_t)fixup_count * 8u);
         /* cache_file_tag_group: 4 x u32 (group_tags[3], string_id name) */
         if (group_count > 0)    swap32_n(groups_ptr, (uint32_t)group_count * 4u);
         /* global_tag_index: 2 x u32 (group, index) */
@@ -1387,6 +1508,7 @@ extern "C" int PORT_MS_ABI port_cache_swap_tags(
 
         TRACE_COVER(&ctx, def_off, root_size);
         if (!test_and_mark_visited(visited, def_off)) {
+            if (ctx.from_be) mark_range(claimed, def_off, root_size);
             uint8_t *def_ptr = ctx.tag_base + def_off;
             if (ctx.from_be) {
                 swap_struct_instance(&ctx, def_ptr, sidx);

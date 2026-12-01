@@ -72,7 +72,8 @@ struct weapon_datum
     signed char trigger_ticks;
     unsigned char analog_value;
     union { signed char current_state_ticks; signed char tracked_model_target_index; };
-    union { bool predicted; unsigned char prediction_ticks; };
+    // PC port: prediction_ticks holds multi-tick counts (>1); bool triggers Clang !range !{0, 2} truncation on even ticks.
+    union { unsigned char predicted; unsigned char prediction_ticks; };
     union { unsigned short flags_180; short weapon_state; };
     short ready_ticks;
     short time_184;

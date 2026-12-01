@@ -99,27 +99,10 @@ long c_simulation_game_statborg_entity_definition::update_minimum_required_bits(
 {
     unsigned long update_mask = update->update_mask;
     long minimum_bits = 25;
-    for (long player_index = 0; player_index < 16; player_index++)
-    {
-        if ((update_mask & (1UL << player_index)) != 0)
-        {
-            long player_bits = 23;
-            minimum_bits = (player_bits > minimum_bits ? minimum_bits : player_bits);
-        }
-    }
-    for (long team_index = 0; team_index < 8; team_index++)
-    {
-        if ((update_mask & (1UL << (team_index + 16))) != 0)
-        {
-            long team_bits = 23;
-            minimum_bits = (team_bits > minimum_bits ? minimum_bits : team_bits);
-        }
-    }
+    if ((update_mask & 0x00ffffffUL) != 0)
+        minimum_bits += 177;
     if ((update_mask & (1UL << 24)) != 0)
-    {
-        long state_bits = 1;
-        minimum_bits = (state_bits > minimum_bits ? minimum_bits : state_bits);
-    }
+        minimum_bits += 1;
     return minimum_bits;
 }
 
@@ -212,7 +195,12 @@ bool c_simulation_game_statborg_entity_definition::entity_update_encode(bool ini
             helper.finish_component();
         }
         if (helper.write_component_header(24, "finalized-exists"))
-            packet->write_bool("exists", state_data->flag);
+        {
+            if ((helper.m_update_overflowed_mask & 0x00ffffffUL) != 0)
+                helper.skip_component();
+            else
+                packet->write_bool("exists", state_data->flag);
+        }
         helper.finish_component();
         helper.finish_update(written_update_mask);
         result = true;

@@ -23,7 +23,7 @@ struct s_saved_film_timer_globals
     ~s_saved_film_timer_globals() {}
 
     union {
-        bool initialized;
+        unsigned char initialized;
         char name[64];
     };
     c_saved_film film;

@@ -1,3 +1,6 @@
+// PC: a downloadable map's .mapinfo (a map pack in the dlc folder) may end unsigned
+// (authentication none), as the maps port/tools/mcc-convert converts from Halo 3 MCC do: no RSA signature can be
+// made for them. The disc's .mapinfo files are verified as on the 360.
 #include "main/levels_enumeration_task.h"
 // blamlibxbox/autosave_queue.obj: from the records 0x1e5bf0 0x1e5cd0 0x1e5e18 0x1e61c0 0x1e62f8 0x1e64c8 0x2219b8 0x221a38 0x221f68 0x222208 0x2222d8 0x222338 0x222538 0x2225e8 0x2226f8 0x222978 0x222a98 0x228288 0x2283f0 0x2284d0 0x2286f8 0x228790 0x228cc0 0x228f08 0x2290f8 0x4eeb68 0x4eebb0
 // @address 0x95e608 main_game_globals
@@ -273,8 +276,13 @@ extern "C" void levels_load_mapinfo_file(s_file_reference *file, const char *map
                     chunk_buffer &&
                     chunk_size == sizeof(s_blf_chunk_end_of_file_with_rsa) &&
                     eof_found &&
-                    network_blf_verify_end_of_file(buffer, file_size, byte_swap, chunk_buffer - sizeof(s_blf_header),
-                        _blf_file_authentication_signature))
+                    (network_blf_verify_end_of_file(buffer, file_size, byte_swap, chunk_buffer - sizeof(s_blf_header),
+                        _blf_file_authentication_signature)
+#if !defined(_XBOX) || defined(__clang__)
+                    || (downloadable && network_blf_verify_end_of_file(buffer, file_size, byte_swap,
+                        chunk_buffer - sizeof(s_blf_header), _blf_file_authentication_none))
+#endif
+                    ))
                 {
                     valid = true;
                 }

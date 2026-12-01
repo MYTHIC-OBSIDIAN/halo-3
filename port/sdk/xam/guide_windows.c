@@ -517,9 +517,8 @@ static void guide_paint(guide_window *w, void *target)
         guide_draw_pane(w, dc, i, GUIDE_MARGIN + i * (width + GUIDE_PAD), width);
     w_rect keys = { GUIDE_MARGIN, w->height - GUIDE_MARGIN - w->line_height, w->width - GUIDE_MARGIN,
                     w->height - GUIDE_MARGIN };
-    guide_text(dc, k_dim,
-               w->view.pane_count > 1 ? "Enter: Select   Esc: Back   Tab: Next controller   Home: Close"
-                                      : "Enter: Select   Esc: Back   Home: Close",
+    const int closes = w->view.pane_count > 0 && w->view.panes[0].depth == 0;
+    guide_text(dc, k_dim, closes ? "Enter: Select   Esc: Close" : "Enter: Select   Esc: Back",
                &keys, W_DT_LEFT | W_DT_SINGLELINE);
     g_wg.BitBlt(target, 0, 0, w->width, w->height, dc, 0, 0, W_SRCCOPY);
     g_wg.SelectObject(dc, previous_font);

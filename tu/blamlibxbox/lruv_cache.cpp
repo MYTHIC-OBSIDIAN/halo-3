@@ -456,7 +456,11 @@ extern "C" void lruv_block_delete_internal(c_font_cache *glyph_font_cache, int h
     entry->next = -1;
     entry->key = 0xffffffff;
     entry->character_data_index = -1;
+#ifdef HALO3_64BIT
+    entry->font_character_pointer = 0;
+#else
     entry->font_character = 0;
+#endif
 }
 
 static __forceinline bool lruv_cache_datum_is_free(const s_data_array *data, long index)

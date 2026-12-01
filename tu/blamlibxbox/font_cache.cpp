@@ -718,6 +718,34 @@ font_cache_swap_definition k_font_cache_metrics_swap_definition =
     'bysw', 0
 };
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the page-header and page-entry swap definitions are retail data of this unit (0x74607c, 0x746090, codes at
+// 0x82039438 and 0x82039454) that the Xbox build reaches at fixed offsets before k_font_cache_metrics_swap_definition
+// (adjacency, GAME-CHANGES F137). On PC those bytes are whatever the linker put there, so one object holds all three
+// (its metrics row is k_font_cache_metrics_swap_definition's value).
+static const long k_font_cache_page_header_swap_codes[] =
+{
+    _byte_swap_array_start, 1,
+        _byte_swap_2byte, _byte_swap_2byte, _byte_swap_2byte, _byte_swap_2byte,
+    _byte_swap_array_end
+};
+static const long k_font_cache_page_entry_swap_codes[] =
+{
+    _byte_swap_array_start, 1,
+        _byte_swap_4byte, _byte_swap_2byte, _byte_swap_2byte,
+    _byte_swap_array_end
+};
+static s_font_cache_swap_storage g_font_cache_swap_storage =
+{
+    { { (void *)"s_font_package", sizeof(s_font_cache_page_header), (void *)k_font_cache_page_header_swap_codes },
+      'bysw', 0 },
+    { { (void *)"s_font_package_character", sizeof(s_font_cache_page_entry), (void *)k_font_cache_page_entry_swap_codes },
+      'bysw', 0 },
+    { { (void *)"s_font_character", sizeof(s_font_cache_character_metrics), (void *)k_font_character_swap_codes },
+      'bysw', 0 },
+};
+#endif
+
 static __forceinline s_font_cache_swap_storage *font_cache_get_swap_storage()
 {
 #if !defined(_XBOX) || defined(__clang__)

@@ -265,7 +265,12 @@ extern "C" int render_visibility_allocate_reset_memory(int a, int b, int size)
     rasterizer_main_memory_globals *memory = rasterizer_memory_get_globals();
     int current_offset = memory->current_offset;
     int new_offset = current_offset + aligned_size;
+#ifdef HALO3_64BIT
+    static_assert(sizeof(memory->buffer) <= 0x0fffffff, "skinning_memory_designator encodes 28-bit offsets");
+    if (new_offset <= static_cast<int>(sizeof(memory->buffer)))
+#else
     if (new_offset <= 0x29000)
+#endif
     {
         result = current_offset & 0x0fffffff;
         memory->current_offset = new_offset;

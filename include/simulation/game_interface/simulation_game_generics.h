@@ -13,6 +13,7 @@ class c_simulation_generic_entity_definition : public c_simulation_object_entity
 {
 public:
     ~c_simulation_generic_entity_definition() {}
+    static bool compare(long state_data_size, s_simulation_generic_state_data *first, s_simulation_generic_state_data *second);
     virtual const char *entity_type_name();
     virtual long state_data_size();
     virtual bool object_required_to_join_game(long object_index);
@@ -31,6 +32,8 @@ public:
     virtual void apply_object_update(long object_index, unsigned long update_mask, long state_data_size, const void *state_data);
     virtual long create_object(
         long creation_data_size, const void *creation_data, unsigned long *flags, long state_data_size, const void *state_data);
+#if defined(__clang__)
+public:
     virtual e_simulation_entity_type entity_type();
     virtual long creation_data_size();
     virtual long update_flag_count();
@@ -47,10 +50,13 @@ public:
     virtual bool handle_delete_object(long object_index);
     virtual bool promote_object_to_authority(long object_index);
     virtual bool ensure_object_position_update_quantization_inside_bsp();
-    void write_update_description_to_string(const s_simulation_entity *entity, const s_entity_update_data *update, long size, char *buffer);
-
+    virtual void write_update_description_to_string(const s_simulation_entity *entity, const s_entity_update_data *update, long size, char *buffer);
+#endif
 };
 
+#if defined(__clang__)
+// PC: the garbage definition is the generic one with its own type, name and create_object: retail vtable 0x82049100 is
+// 0x82049068 with slots 0, 1 and 32 replaced.
 class c_simulation_generic_garbage_entity_definition : public c_simulation_generic_entity_definition
 {
 public:
@@ -59,6 +65,18 @@ public:
     virtual long create_object(
         long creation_data_size, const void *creation_data, unsigned long *flags, long state_data_size, const void *state_data);
 };
+#else
+class c_simulation_generic_garbage_entity_definition : public c_simulation_generic_entity_definition
+{
+public:
+#if defined(__clang__)
+    virtual e_simulation_entity_type entity_type();
+#endif
+    virtual const char *entity_type_name();
+    virtual long create_object(
+        long creation_data_size, const void *creation_data, unsigned long *flags, long state_data_size, const void *state_data);
+};
+#endif
 
 extern "C" unsigned long simulation_generic_object_get_rigid_body_mask(long object_index);
 

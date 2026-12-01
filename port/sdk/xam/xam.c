@@ -267,8 +267,8 @@ void port_xam_signin_changed(unsigned long changed)
     if (changed == 0)
         return;
     const unsigned long signed_in = port_profile_signed_in_mask();
-    const int live_connected = port_live_signed_in();
     listener_lock();
+    const int live_connected = port_live_signed_in();
     if (live_connected && !g_live_notified) {
         __atomic_store_n(&g_live_notified, 1, __ATOMIC_RELEASE);
         listeners_post(PORT_XN_LIVE_CONNECTIONCHANGED, PORT_XONLINE_S_LOGON_CONNECTION_ESTABLISHED);
@@ -634,6 +634,11 @@ static int controller_connected(port_dword user)
         return 1;
     port_input_gamepad pad;
     return port_input_hardware_state(user, &pad, 0) || keyboard_present(user);
+}
+
+int port_xam_controller_connected(unsigned long user)
+{
+    return user < PORT_INPUT_USER_COUNT ? controller_connected((port_dword)user) : 0;
 }
 
 port_dword XamInputGetState(port_dword user_index, port_dword flags, void *state)

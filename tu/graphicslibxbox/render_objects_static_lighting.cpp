@@ -212,8 +212,15 @@ long object_get_cached_render_state(long object_index)
 {
     long result = -1;
     s_data_array *cached_states = g_cached_object_render_states;
+#ifdef HALO3_64BIT
+    if (cached_states != 0 && object_index != -1)
+#else
     if (cached_states != 0)
+#endif
     {
+#ifdef HALO3_64BIT
+        unsigned long current_frame = c_render_globals::get_frame_index();
+#endif
         do
         {
             int index_offset = (datum_index_to_absolute_index(object_index)) << 2;
@@ -232,6 +239,41 @@ long object_get_cached_render_state(long object_index)
                 if (result == -1)
                 {
                     s_data_array *states = g_cached_object_render_states;
+#ifdef HALO3_64BIT
+                    long max_diff = -1;
+                    float rand = _real_random_range(get_local_random_seed_address(), 0.0f, 1.0f);
+                    long start_index = (long)(rand * (float)(states->maximum_count - 32));
+                    long remaining = states->actual_count;
+                    long next_index = ::data_next_index(states, start_index);
+                    if (next_index == -1)
+                        next_index = ::data_next_index(states, -1);
+                    while (next_index != -1 && remaining-- > 0)
+                    {
+                        s_visibility_cached_object_render_state *entry = &((s_visibility_cached_object_render_state
+                            *)states->data)[datum_index_to_absolute_index(next_index)];
+                        if (entry->object_index == -1)
+                        {
+                            result = next_index;
+                            break;
+                        }
+                        if (entry->frame_index != current_frame && entry->last_access_frame != current_frame)
+                        {
+                            unsigned long age_source = (entry->update_frame == -1) ? entry->last_access_frame : entry->frame_index;
+                            long age = (long)(current_frame - age_source);
+                            long candidate = age >= 0 ? age : 1000;
+                            if (candidate > max_diff)
+                            {
+                                max_diff = candidate;
+                                result = next_index;
+                                if (candidate > 1000)
+                                    break;
+                            }
+                        }
+                        next_index = ::data_next_index(states, next_index);
+                        if (next_index == -1)
+                            next_index = ::data_next_index(states, -1);
+                    }
+#else
                     int max_diff = (int)0x80000000;
                     float rand = _real_random_range(get_local_random_seed_address(), 0.0f, 1.0f);
                     long start_index = (long)(rand * (float)(states->maximum_count - 32));
@@ -254,6 +296,7 @@ long object_get_cached_render_state(long object_index)
                             next_index = ::data_next_index(g_cached_object_render_states, next_index);
                         } while (next_index != -1);
                     }
+#endif
 
                     if (result == -1)
                         break;
@@ -262,7 +305,14 @@ long object_get_cached_render_state(long object_index)
                             *)g_cached_object_render_states->data)[datum_index_to_absolute_index(result)];
                         long old_object_index = evicted->object_index;
                         if (old_object_index != -1)
+#ifdef HALO3_64BIT
+                        {
+                            if (((long *)render_data)[datum_index_to_absolute_index(old_object_index)] == result)
+                                reset_object_cached_render_state(old_object_index);
+                        }
+#else
                             reset_object_cached_render_state(old_object_index);
+#endif
                     }
                 }
 
@@ -278,6 +328,10 @@ long object_get_cached_render_state(long object_index)
                 state->object_index = object_index;
                 state->sample_frame = -1;
                 state->update_frame = -1;
+#ifdef HALO3_64BIT
+                state->last_access_frame = current_frame;
+                state->converged = false;
+#endif
                 state->sample_valid = false;
                 state->valid = 0;
 
@@ -308,6 +362,12 @@ long object_get_cached_render_state(long object_index)
                 *(long *)(render_data + index_offset) = result;
                 render_object_update_change_colors(object_index, true);
             }
+#ifdef HALO3_64BIT
+            else
+            {
+                state->last_access_frame = current_frame;
+            }
+#endif
         } while (false);
     }
 
@@ -316,7 +376,7 @@ long object_get_cached_render_state(long object_index)
 
 // @address 0x1d6bb0 ?restricted_region_free_member@@YAXJJ@Z
 
-// Allocator of the cached object render states (region 2, layout 2, thread-local data array).
+// Allocator of the cached object render states (region 2 on Xbox 32-bit, region 4 on PC 64-bit).
 
 // @address 0x149a00 ?deallocate@?$t_restricted_allocation_manager@$01$0A@$0A@$1?__tls_set_g_cached_object_render_states_allocator@@YAXPAX@Z@@UAAXPAX@Z
 template <>
@@ -324,7 +384,11 @@ void t_restricted_allocation_manager<2, static_cast<void (*)(void *)>(0), static
     &__tls_set_g_cached_object_render_states_allocator>::deallocate(void *memory)
 {
     g_cached_object_render_states = 0;
+#ifdef HALO3_64BIT
+    restricted_region_free_member(4, m_member_index);
+#else
     restricted_region_free_member(2, m_member_index);
+#endif
 }
 
 // @address 0x7cff0c ?global_tag_instances@@3PBUcache_file_tag_instance@@B
@@ -385,7 +449,11 @@ float interpolate_value_perceptual(float from, float to, float fraction)
 
 void render_object_update_change_colors(long object_index, bool force)
 {
+#ifdef HALO3_64BIT
+    if (!restricted_region_locked_for_current_thread(2) || !restricted_region_locked_for_current_thread(4))
+#else
     if (!restricted_region_locked_for_current_thread(2))
+#endif
     {
         s_object_render_thread_message message;
         message.object_index = object_index;
@@ -551,6 +619,15 @@ template <>
 void *t_restricted_allocation_manager<2, static_cast<void (*)(void *)>(0), static_cast<void (*)(void *)>(0),
     &__tls_set_g_cached_object_render_states_allocator>::allocate(unsigned int size, const char *name)
 {
+#ifdef HALO3_64BIT
+    int member_index = g_restricted_regions[4].add_member(name, "", size, 0, render_objects_set_cached_base_address, 0,
+        0);
+    unsigned int offset = g_restricted_regions[4].get_member_offset(member_index);
+    data_set_new_base_address(&g_cached_object_render_states, (s_data_array *)(g_restricted_address[4] + offset));
+    m_member_index = member_index;
+    m_thread_id = g_registered_thread_index;
+    return g_restricted_address[4] + g_restricted_regions[4].get_member_offset(member_index);
+#else
     int member_index = g_restricted_regions[2].add_member(name, "", size, 0, render_objects_set_cached_base_address, 0,
         0);
     unsigned int offset = g_restricted_regions[2].get_member_offset(member_index);
@@ -558,6 +635,7 @@ void *t_restricted_allocation_manager<2, static_cast<void (*)(void *)>(0), stati
     m_member_index = member_index;
     m_thread_id = g_registered_thread_index;
     return g_restricted_address[2] + g_restricted_regions[2].get_member_offset(member_index);
+#endif
 }
 
 // @address 0x51e398 ?__tls_set_g_cached_object_render_states_allocator@@YAXPAX@Z
@@ -616,7 +694,7 @@ extern "C" __declspec(noalias) bool render_objects_add_transparent_element(const
 
     bool result = false;
     int count = c_transparency_renderer::m_total_transparent_count;
-    if (count < 1024)
+    if (count < c_transparency_renderer::k_maximum_transparent_count)
     {
         int next_count = count + 1;
         c_transparency_renderer::transparent_sorted_order.m_order[count] = (short)count;

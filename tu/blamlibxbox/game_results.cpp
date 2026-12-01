@@ -1,4 +1,9 @@
 // blamlibxbox/game_results.obj: from the records 0xd3f88 0x244308 0x244720 0x244b10 0x244bb8 0x244d00 0x244e28 0x244ea0 0x244f60 0x245008 0x2450e0 0x245168 0x245250 0x245320 0x2453f8 0x2459e8 0x245fb8 0x2467b8 0x246e60 0x246f70 0x247028 0x2470a0 0x247160 0x247260 0x2472f8 0x2473e8 0x247518 0x247650 0x247720 0x247838 0x247d80 0x24a710 0x2a64c8 0x2f45f0
+//
+// PC: the rank achievements (Graduate, UNSC Spartan, Spartan Officer) follow Xbox Live's EXP
+// ranks on the console, which this build (System Link and splitscreen only) never has: here they follow the rank
+// chosen for the profile in the launcher (game_results_update_rank_achievements). The DLC achievements are awarded as
+// the title update does (game_results_update_dlc_achievements), and 7 on 7 counts wins on the 7th of a month.
 // @flags /TP /O2 /Oc
 #include "game/game_results_externs.h"
 #include "game/game_results_player_data.h"
@@ -59,6 +64,13 @@
 #include "memory/data_absolute_index.h"
 #include "game/game_results_finalized.h"
 #include "memory/gameplay_tls_globals.h"
+#include "units/unit_types.h"
+#include "units/vehicle_utilities.h"
+#include "units/vehicle_types.h"
+#include "game/game_engine_sandbox.h"
+#include "items/weapon_definitions.h"
+#include "objects/object_datum.h"
+#include "tag_files/tag_groups.h"
 #include "game/game_results_network_statistics.h"
 #include "game/game_engine_infection_globals.h"
 #include "game/game_results_incremental_storage.h"
@@ -672,8 +684,40 @@ static __forceinline long game_results_tracked_damage_type(unsigned char damage_
 }
 
 // @address 0x245168 ?game_results_insert_kill_event@@YAXJJE@Z
+// PC: Tank Dropper (SPA 83): a local player who, as the monitor in Forge (sandbox edit mode), kills another player on a
+// Mythic map (Assembly, Citadel, Heretic, Longshore, Orbital, Sandbox), as the title update awards it (0x822ad978).
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
+static void game_results_award_tank_dropper(long killing_player_index, long dead_player_index)
+{
+    // the game options' map (Forge records no game results, so g_current_game_results has no map id there)
+    const game_globals_storage *game = tls_game_globals();
+    if (game == 0)
+        return;
+    switch ((long)game->options.map_id) {
+    case 490: case 740: case 720: case 440: case 500: case 730:
+        break;
+    default:
+        return;
+    }
+    // the statborg passes player datum indices (a salt above the absolute index), as the event below keeps their
+    // low byte
+    if (killing_player_index == -1 || dead_player_index == -1 || killing_player_index == dead_player_index)
+        return;
+    const long killer_absolute = datum_index_to_absolute_index(killing_player_index);
+    if (killer_absolute < 0 || killer_absolute >= 16 || !game_engine_sandbox_is_active() ||
+        !game_engine_sandbox_is_player_in_edit_mode((unsigned long)killing_player_index))
+        return;
+    const player_datum *killer = (const player_datum *)datum_try_and_get_absolute(player_data, killer_absolute);
+    if (killer == 0 || killer->user_index == NONE || killer->controller_index < 0 || killer->controller_index >= 4)
+        return;
+    if (!port_achievement_has((unsigned long)killer->controller_index, 83))
+        port_achievement_award((unsigned long)killer->controller_index, 83);
+}
+
 void game_results_insert_kill_event(long killing_player_index, long dead_player_index, unsigned char damage_reporting_info)
 {
+    game_results_award_tank_dropper(killing_player_index, dead_player_index); // PC
     if (game_results_get_game_recording() && !g_game_results_globals.finished) {
         bool positions_valid = true;
         s_game_results_event event;
@@ -1196,31 +1240,270 @@ extern "C" void game_results_try_and_grant_achievement(short player_index, e_ach
 }
 
 
-// match: 0x245320: retain the accepted external results view; direct owner access changes the team copy to memcpy.
-// @address 0xa33f80 g_game_results_incremental_storage
-#if !defined(_XBOX) || defined(__clang__)
-// PC link only: on Xbox this name is the absolute 0xa33f80 alias of g_current_game_results.
-s_game_results_incremental_storage g_game_results_incremental_storage;
-#endif
-
-// match: simulation.cpp still declares this C bridge with an erased argument.
+// PC link: unify incremental replication with g_current_game_results (on Xbox both share 0xa33f80).
+static_assert(sizeof(c_game_results) == sizeof(s_game_results_incremental_storage),
+    "c_game_results and s_game_results_incremental_storage size must match");
+static_assert(offsetof(c_game_results, initialized) == offsetof(s_game_results_incremental_storage, initialized),
+    "initialized offset must match");
+static_assert(offsetof(c_game_results, finalized) == offsetof(s_game_results_incremental_storage, finalized),
+    "finalized offset must match");
+static_assert(offsetof(c_game_results, summary_valid) == offsetof(s_game_results_incremental_storage, summary_valid),
+    "summary_valid offset must match");
+static_assert(offsetof(c_game_results, end_reason) == offsetof(s_game_results_incremental_storage, end_reason),
+    "end_reason offset must match");
+static_assert(offsetof(c_game_results, finish_valid) == offsetof(s_game_results_incremental_storage, finish_valid),
+    "finish_valid offset must match");
+static_assert(offsetof(c_game_results, finish_value) == offsetof(s_game_results_incremental_storage, finish_value) &&
+    offsetof(c_game_results, finish_value) == 0x428,
+    "finish_value offset must match 0x428");
+static_assert(offsetof(c_game_results, players) == offsetof(s_game_results_incremental_storage, players) &&
+    offsetof(c_game_results, players) == 0x430,
+    "players offset must match 0x430");
+static_assert(offsetof(c_game_results, teams) == offsetof(s_game_results_incremental_storage, teams),
+    "teams offset must match");
+static_assert(offsetof(c_game_results, statistics) == offsetof(s_game_results_incremental_storage, statistics),
+    "statistics offset must match");
+static_assert(offsetof(c_game_results, entries) == offsetof(s_game_results_incremental_storage, entries),
+    "entries offset must match");
 
 // @address 0x245320 ?game_results_set_incremental@@YAXPBUs_game_results_incremental@@@Z
 void game_results_set_incremental(struct s_game_results_incremental const * incremental)
 {
-    if (!g_game_results_incremental_storage.finalized) {
-        g_game_results_incremental_storage.summary_valid = incremental->summary_valid;
-        g_game_results_incremental_storage.end_reason = incremental->summary_value;
-        g_game_results_incremental_storage.finish_valid = incremental->finish_valid;
-        g_game_results_incremental_storage.finish_value = incremental->finish_value;
-        memcpy(g_game_results_incremental_storage.players, &incremental->players, sizeof(g_game_results_incremental_storage.players));
-        memcpy(&g_game_results_incremental_storage.statistics, &incremental->statistics, sizeof(g_game_results_incremental_storage.statistics));
-        g_game_results_incremental_storage.teams = incremental->teams;
-        memcpy(g_game_results_incremental_storage.entries, &incremental->machines, sizeof(g_game_results_incremental_storage.entries));
+    if (!g_current_game_results.finalized) {
+        g_current_game_results.summary_valid = incremental->summary_valid;
+        g_current_game_results.end_reason = incremental->summary_value;
+        g_current_game_results.finish_valid = incremental->finish_valid;
+        g_current_game_results.finish_value = incremental->finish_value;
+        memcpy(g_current_game_results.players, &incremental->players, sizeof(g_current_game_results.players));
+        memcpy(&g_current_game_results.statistics, &incremental->statistics, sizeof(g_current_game_results.statistics));
+        g_current_game_results.teams = incremental->teams;
+        memcpy(g_current_game_results.entries, &incremental->machines, sizeof(g_current_game_results.entries));
         if (incremental->finalized) {
-            g_game_results_incremental_storage.finalized = true;
-            game_results_grant_top_player_achievement((c_game_results *)&g_game_results_incremental_storage);
+            g_current_game_results.finalized = true;
+            game_results_grant_top_player_achievement(&g_current_game_results);
         }
+    }
+}
+
+// PC: the local players who won the game just finalized, each a win toward 7 on 7; once per game.
+// PC: the DLC achievements (ODST Disc 2's SPA: ids 64..90), which the Disc 1 game has no code for. As Halo 3's last
+// title update (ODST Disc 2's default.xex, build 12070: 0x82259188 and the two passes it calls each tick, 0x82258a90
+// and 0x82258d58) awards them, for each local player of a multiplayer game, from the game's statistics and the weapons
+// the player holds; there the statistic ones count in matchmaking alone and the hidden skulls in custom games alone, as
+// this build has no matchmaking, both count in its (system link and splitscreen) games.
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
+
+enum { k_dlc_map_none, k_dlc_map_legendary, k_dlc_map_mythic };
+
+static long game_results_dlc_map_kind(const c_game_results *results)
+{
+    switch (results->map_id) {
+    case 490: case 740: case 720: case 440: case 500: case 730: // Assembly, Citadel, Heretic, Longshore, Orbital, Sandbox
+        return k_dlc_map_mythic;
+    }
+    // the Legendary Map Pack (Ghost Town, Blackout, Avalanche), by scenario name
+    static const char *const k_legendary[] = { "ghosttown", "lockout", "sidewinder" };
+    const char *name = results->scenario_path;
+    for (const char *slash = results->scenario_path; *slash != 0; slash++)
+        if (*slash == '\\' || *slash == '/')
+            name = slash + 1;
+    for (unsigned long i = 0; i < NUMBEROF(k_legendary); i++) {
+        const char *a = name, *b = k_legendary[i];
+        while (*b != 0 && (*a | 0x20) == *b) {
+            a++;
+            b++;
+        }
+        if (*b == 0 && *a == 0)
+            return k_dlc_map_legendary;
+    }
+    return k_dlc_map_none;
+}
+
+// A statistic of the player's: the count (statistics keep count << 1, bit 0 a flag); byte offsets as the title update
+// reads them (51 game statistics, 58 medals, 49 achievements, then 12-byte damage statistics)
+static __forceinline long game_results_dlc_statistic(const s_game_results_player_statistics *statistics, long byte_offset)
+{
+    return (long)(statistics->values[byte_offset / 2] >> 1);
+}
+
+// The title update's 0x82258c68: the player holds a ball (multiplayer weapon type 2) placed by the map rather than by a
+// game type (its multiplayer properties' flag bit 0): a Mythic map's hidden skull
+static bool game_results_player_holds_hidden_skull(const player_datum *player)
+{
+    if (player->unit_index == NONE)
+        return false;
+    const unit_datum *unit = (const unit_datum *)object_try_and_get_and_verify_type(player->unit_index, 0xffffffff);
+    if (unit == 0)
+        return false;
+    for (long slot = 0; slot < 4; slot++) {
+        const long weapon_index = unit->unit.weapon_object_indices[slot];
+        if (weapon_index == NONE)
+            continue;
+        const object_datum *weapon = (const object_datum *)object_try_and_get_and_verify_type(weapon_index, 0xffffffff);
+        if (weapon == 0 || weapon->object_type != 2 /* weapon */)
+            continue;
+        const weapon_definition *definition = TAG_GET('weap', weapon_definition, weapon->definition_index);
+        if (definition == 0 || definition->multiplayer_weapon_type != 2 || weapon->multiplayer_data_offset == -1)
+            continue;
+        if ((*(const unsigned short *)((const char *)weapon + weapon->multiplayer_data_offset) & 1) != 0)
+            return true;
+    }
+    return false;
+}
+
+extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // xlive_offline.cpp
+extern "C" unsigned long port_profile_count_seventh_win(unsigned long user_index);
+
+static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
+{
+    if (earned && !port_achievement_has(user, id))
+        port_achievement_award(user, id);
+}
+
+// PC: the achievements of rank, from the rank chosen for each local profile in the launcher (Xbox LIVE's ranks being
+// out of reach), once a game: Graduate at Apprentice (basic training done), UNSC Spartan at Sergeant and Spartan
+// Officer at Lieutenant (the disc's player classes, network_configuration_get_player_class: Sergeant is rank 5,
+// Lieutenant 7), and Vidmaster Challenge: Lightswitch (SPA 91) at Lieutenant or above.
+static void game_results_update_rank_achievements(void)
+{
+    static unsigned __int64 checked_game = 0;
+    static bool checked_any = false;
+    const c_game_results *results = &g_current_game_results;
+    if (checked_any && results->unique_id == checked_game)
+        return;
+    checked_any = true;
+    checked_game = results->unique_id;
+    for (unsigned long user = 0; user < 4; user++) {
+        long rank = 0, grade = 0;
+        if (!port_profile_rank(user, &rank, &grade))
+            continue;
+        if (rank >= 2)
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_graduate, true);
+        if (rank >= 5)
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_unsc_spartan, true);
+        if (rank >= 7) {
+            game_grant_achievement_to_local_player((e_controller_index)user, _achievement_spartan_officer, true);
+            game_results_award_dlc(user, 91, true);
+        }
+    }
+}
+
+static void game_results_update_dlc_achievements(void)
+{
+    const c_game_results *results = &g_current_game_results;
+    if (tls_game_globals()->options.game_mode != 2)
+        return;
+    const long kind = game_results_dlc_map_kind(results);
+    if (kind == k_dlc_map_none)
+        return;
+    for (long player_index = 0; player_index < 16; player_index++) {
+        const player_datum *player = (const player_datum *)datum_try_and_get_absolute(player_data, player_index);
+        if (player == 0 || player->user_index == NONE || player->controller_index < 0 || player->controller_index >= 4)
+            continue;
+        const unsigned long user = (unsigned long)player->controller_index;
+        const s_game_results_player_statistics *s = &results->statistics.player[player_index];
+        if (kind == k_dlc_map_legendary) {
+            game_results_award_dlc(user, 64, game_results_dlc_statistic(s, 0x6a) >= 2); // Double Double
+            game_results_award_dlc(user, 65, game_results_dlc_statistic(s, 0xca) >= 3); // Alas, Poor Yorick
+            game_results_award_dlc(user, 66, game_results_dlc_statistic(s, 0xba) >= 3); // Came... From... Behind
+            game_results_award_dlc(user, 67, game_results_dlc_statistic(s, 0xd0) >= 1); // Defend This
+            game_results_award_dlc(user, 68, game_results_dlc_statistic(s, 0xce) >= 2); // Flag Dropped
+            game_results_award_dlc(user, 69, game_results_dlc_statistic(s, 0x37e) + game_results_dlc_statistic(s, 0x372) >= 5); // Road Rage
+            game_results_award_dlc(user, 70, game_results_dlc_statistic(s, 0x90) >= 1); // Look Both Ways
+            continue;
+        }
+        const long map_id = results->map_id;
+        game_results_award_dlc(user, 71, map_id == 490 && game_results_dlc_statistic(s, 0x276) >= 5); // Hammer Time (Assembly)
+        game_results_award_dlc(user, 72, map_id == 740 && game_results_dlc_statistic(s, 0x8c) >= 1);  // Pull (Citadel)
+        game_results_award_dlc(user, 73, map_id == 720 && game_results_dlc_statistic(s, 0x94) >= 1);  // Blades of Fury (Heretic)
+        game_results_award_dlc(user, 74, map_id == 440 && game_results_dlc_statistic(s, 0x31e) >= 3); // Ghost Patrol (Longshore)
+        game_results_award_dlc(user, 75, map_id == 500 && game_results_dlc_statistic(s, 0xb0) >= 2);  // Post Mortem (Orbital)
+        game_results_award_dlc(user, 76, game_results_dlc_statistic(s, 0xa8) >= 1); // ... Get the Horns
+        game_results_award_dlc(user, 77, game_results_dlc_statistic(s, 0xb2) >= 1); // Awww, Too Bad
+        game_results_award_dlc(user, 78, game_results_dlc_statistic(s, 0x70) >= 1); // Killtacular
+        game_results_award_dlc(user, 79, game_results_dlc_statistic(s, 0x66) >= 1); // Have Fun Respawning
+        game_results_award_dlc(user, 80, game_results_dlc_statistic(s, 0x68) >= 1); // Save This Film
+        game_results_award_dlc(user, 81, game_results_dlc_statistic(s, 0x62) >= 2); // Delicious Brains
+        game_results_award_dlc(user, 82, game_results_dlc_statistic(s, 0x60) >= 2); // Zombie Repeller
+        // the hidden skulls (84..89, by map), then Brainpan (90) for all six
+        if (game_results_player_holds_hidden_skull(player)) {
+            static const long k_skull_maps[6] = { 490, 740, 720, 440, 500, 730 };
+            for (unsigned long i = 0; i < 6; i++)
+                game_results_award_dlc(user, 84 + i, map_id == k_skull_maps[i]);
+        }
+        bool all_skulls = true;
+        for (unsigned long id = 84; id <= 89; id++)
+            all_skulls = all_skulls && port_achievement_has(user, id);
+        game_results_award_dlc(user, 90, all_skulls);
+    }
+}
+
+// PC: Vidmaster Challenge: Annual (SPA 63), as the title update checks it on completing Halo (map 3120, 0x82228398):
+// Legendary, four players in the game, the Iron skull on, and every player in a Ghost (a vehicle of the alien scout
+// type, the outermost one the player is in). There it also took Xbox LIVE co-op; here any co-op counts.
+extern "C" void game_results_check_annual(long controller_index)
+{
+    const game_options *options = &tls_game_globals()->options;
+    if (controller_index < 0 || controller_index >= 4 || options->campaign_difficulty != 3 || (options->primary_skulls & 1) == 0)
+        return;
+    long players = 0, in_ghosts = 0;
+    for (long player_index = 0; player_index < 16; player_index++) {
+        const player_datum *player = (const player_datum *)datum_try_and_get_absolute(player_data, player_index);
+        if (player == 0)
+            continue;
+        players++;
+        long object_index = player->unit_index;
+        const object_datum *object = object_index == NONE ? 0 :
+            (const object_datum *)object_try_and_get_and_verify_type(object_index, 0xffffffff);
+        while (object != 0 && object->parent_object_index != NONE) {
+            object_index = object->parent_object_index;
+            object = (const object_datum *)object_try_and_get_and_verify_type(object_index, 0xffffffff);
+        }
+        if (object != 0 && object->object_type == 1 /* vehicle */ && vehicle_get_type(object_index) == _vehicle_type_alien_scout)
+            in_ghosts++;
+    }
+    if (players == 4 && in_ghosts == 4)
+        game_results_award_dlc((unsigned long)controller_index, 63, true);
+}
+
+static void game_results_count_custom_wins(void)
+{
+    static unsigned __int64 counted_game = 0;
+    static bool counted_any = false;
+    const c_game_results *results = &g_current_game_results;
+    if (results->aborted || tls_game_globals()->options.game_mode != 2)
+        return;
+    if (counted_any && results->unique_id == counted_game)
+        return;
+    long players = 0;
+    for (long i = 0; i < 16; i++)
+        players += results->players[i].player_exists ? 1 : 0;
+    if (players < 2)
+        return;
+    counted_game = results->unique_id;
+    counted_any = true;
+    for (long player_index = 0; player_index < 16; player_index++) {
+        const s_game_results_player_data *player = &results->players[player_index];
+        if (!player->player_exists || (signed char)player->machine_index < 0 || (unsigned char)player->machine_index >= 16)
+            continue;
+        long team = player->configuration.host.team_index;
+        const bool won = results->teams_enabled
+            ? (team >= 0 && team < 16 && results->teams.team[team].standing == 0)
+            : player->standing == 0;
+        if (!won)
+            continue;
+        long index = game_options_find_player(player->identifier, game_results_player_machine_key(player));
+        if (index < 0 || (unsigned long)index >= 16)
+            continue;
+        const game_player_options *options_player = &tls_game_globals()->options.players[index];
+        if (!options_player->valid || options_player->controller_index < 0 || options_player->controller_index >= 4 ||
+            memcmp(options_player->machine_identifier.data, &g_transport_security_globals.local_machine_identifier,
+                sizeof(options_player->machine_identifier.data)) != 0)
+            continue;
+        // Vidmaster Challenge: 7 on 7 (92): 7 wins on the 7th of a month
+        if (port_profile_count_seventh_win((unsigned long)options_player->controller_index) >= 7)
+            game_results_award_dlc((unsigned long)options_player->controller_index, 92, true);
     }
 }
 
@@ -1251,6 +1534,7 @@ extern "C" void game_results_grant_top_player_achievement(c_game_results *game_r
         g_game_results_sort_results = 0;
         game_results_grant_achievement_to_owner(sorted_indices[0], _achievement_mvp);
     }
+    game_results_count_custom_wins();
 }
 
 
@@ -1845,6 +2129,8 @@ void game_results_update()
 {
     if (game_results_get_game_recording() && !g_current_game_results.finalized)
     {
+        game_results_update_rank_achievements(); // PC
+        game_results_update_dlc_achievements(); // PC
         c_game_results *results = &g_current_game_results;
         for (long player_index = 0; player_index < 16; ++player_index)
         {

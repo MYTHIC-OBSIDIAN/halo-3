@@ -669,7 +669,12 @@ phys_rigid_body *phys_rigid_body::clone() const
             phys_thread_memory *memory = (&phys_thread_memory::get_singleton_instance());
             phys_max_size_motion *saved_motion = (phys_max_size_motion *)memory->allocate_chunk(sizeof(phys_max_size_motion), PHYS_MEM_MOTION);
             saved_motion->m_mem_size_and_flags = sizeof(phys_max_size_motion);
+#if !defined(_XBOX) || defined(__clang__)
+            phys_fixup_tag fixup_flag;
+            new (saved_motion) phys_max_size_motion(fixup_flag);
+#else
             *(const void **)saved_motion = phys_max_size_motion_vtable;
+#endif
             saved_motion->m_object_ref_count = 1;
             saved_motion->m_saved_motion = 0;
             body_clone->m_motion.m_saved_motion = saved_motion;
