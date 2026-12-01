@@ -252,3 +252,10 @@
 - Forge crashed opening the palette: SandboxVehicles kept an entry whose object (the removed wrecked warthog
   turret) was null. Sandbox palettes now keep 360 objects only, once each (convert.forge_palette_360_only): 11
   MCC-only objects, 3 duplicates from weapon substitutions and the null entry dropped. Placed objects stay placed.
+
+## Sound pages stored (2026-12-01)
+- Icebox had no map-local sound (weapons and loops silent or broken): every retail sound page is stored (codec -1,
+  sidewinder: 99 local + 2122 shared, required and optional), as the game streams sound chunks straight out of the
+  page by offset; the converter had packed copied sound segments into deflated pages (149 required, 101 optional).
+  resources.add_segment kind 'stored': each sound segment (sound_resource_definition) gets an uncompressed page of
+  its own. Icebox now: 149 + 2122 required and optional sound pages, all codec -1; no chunk past its data.

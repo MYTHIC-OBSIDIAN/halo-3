@@ -147,6 +147,14 @@ class ResourceBuilder:
         is loaded whole, with the map) and each optional segment has a page of its own (streamed in when needed), so
         no required page carries optional data."""
         if not hasattr(self, 'open_pages'): self.open_pages = {}
+        if kind == 'stored':
+            # sound data: the game streams it straight out of the page by offset while a sound plays, so, as in every
+            # retail map, its page is never compressed (deflated pages left Icebox silent)
+            i = len(self.pages)
+            self.pages.append(None)
+            self.open_pages[('stored',)] = [i, bytearray(data)]
+            self.close_page(('stored',), store=True)
+            return i, 0
         if kind != 'required':
             self.open_pages[('single',)] = [len(self.pages), bytearray(data)]
             self.pages.append(None)
@@ -164,7 +172,7 @@ class ResourceBuilder:
         b.extend(data)
         return o[0], off
 
-    def close_page(self, kind=None):
+    def close_page(self, kind=None, store=False):
         import zlib
         kinds = [kind] if kind is not None else list(getattr(self, 'open_pages', {}))
         for k in kinds:
@@ -176,7 +184,7 @@ class ResourceBuilder:
             # as the 360's maps: a page that deflate does not shrink (an empty one too) is stored (codec -1); the
             # game's inflater reads its input a dword at a time and fails on the 2-byte stream of an empty page
             codec = 0
-            if len(comp) >= len(data):
+            if store or len(comp) >= len(data):
                 comp, codec = data, -1
             self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
                                   'Unknown0': -1, 'BlockAddress': self.stash(i, comp),
@@ -289,12 +297,15 @@ class ResourceBuilder:
         e['DefinitionDataOffset'] = new_off if n else 0
         if e['SegmentIndex'] >= 0:
             s = copy.deepcopy(src.play['Sections'][e['SegmentIndex']])
+            sound = tname == 'sound_resource_definition'
             if s['RequiredPageIndex'] >= 0:
                 s['RequiredPageIndex'], s['RequiredSegmentOffset'] = self.copy_segment(
-                    src, s['RequiredPageIndex'], s['RequiredSegmentOffset'], 'required', s['RequiredSizeIndex'])
+                    src, s['RequiredPageIndex'], s['RequiredSegmentOffset'], 'stored' if sound else 'required',
+                    s['RequiredSizeIndex'])
             if s['OptionalPageIndex'] >= 0:
                 s['OptionalPageIndex'], s['OptionalSegmentOffset'] = self.copy_segment(
-                    src, s['OptionalPageIndex'], s['OptionalSegmentOffset'], 'optional', s['OptionalSizeIndex'])
+                    src, s['OptionalPageIndex'], s['OptionalSegmentOffset'], 'stored' if sound else 'optional',
+                    s['OptionalSizeIndex'])
             s['RequiredSizeIndex'] = self.copy_subpage(src, s['RequiredSizeIndex'])
             s['OptionalSizeIndex'] = self.copy_subpage(src, s['OptionalSizeIndex'])
             self.sections.append(s)
