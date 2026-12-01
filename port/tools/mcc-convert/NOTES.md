@@ -109,6 +109,8 @@
   360 map's texture data. Now: required segments share pages, each optional segment has its own page (as retail);
   segments with subpage tables are cut by TotalSize; large textures keep level 0 apart (optional); MCC textures
   above 512 lose their top levels (build360.MAX_TEXTURE_SIZE). Icebox: 256 MB required (154 local + 101 shared).
+- A page deflate cannot shrink (an empty one too) is stored, codec -1, as retail: the game's inflater reads its
+  input a dword at a time and failed on empty pages' 2-byte streams ("resource page could not be read").
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next

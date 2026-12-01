@@ -144,7 +144,12 @@ class ResourceBuilder:
             i, data = o[0], bytes(o[1])
             co = zlib.compressobj(6, zlib.DEFLATED, -15)
             comp = co.compress(data) + co.flush()
-            self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+            # as the 360's maps: a page that deflate does not shrink (an empty one too) is stored (codec -1); the
+            # game's inflater reads its input a dword at a time and fails on the 2-byte stream of an empty page
+            codec = 0
+            if len(comp) >= len(data):
+                comp, codec = data, -1
+            self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
                                   'Unknown0': -1, 'BlockAddress': self.w.add_page(comp),
                                   'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'UnknownSize': 0},
                                  **page_hashes(data))
@@ -193,7 +198,10 @@ class ResourceBuilder:
 
     def add_page(self, uncompressed, compressed, flags=3):
         """a page this converter made: deflate data, hashed as a retail page is"""
-        p = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+        codec = 0
+        if len(compressed) >= len(uncompressed):
+            compressed, codec = uncompressed, -1
+        p = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
                   'Unknown0': -1, 'BlockAddress': self.w.add_page(compressed),
                   'CompressedBlockSize': len(compressed), 'UncompressedBlockSize': len(uncompressed), 'UnknownSize': 0},
                  **page_hashes(uncompressed))
