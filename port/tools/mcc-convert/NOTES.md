@@ -123,6 +123,9 @@
 - Multiplayer maps load only mainmenu.map and shared.map as shared maps; resources a campaign map keeps in
   campaign.map are copied in from a copy of campaign.map (resources.SHARED_COPIES) or dropped (Icebox: 87, mostly
   the Phantom, campaign equipment and crates).
+- Tag memory ranges 1 and 5 are made read-only after load; the game writes the zone's DefinitionData (resource
+  fixups) and the sound gestalt's runtime blocks, which retail keeps in range 2. The converter puts zone and ugh!
+  wholly in range 2 (the zone in range 1 crashed in tag_resource_fixup_cache_data_references).
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next

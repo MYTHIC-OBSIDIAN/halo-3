@@ -41,8 +41,12 @@ class SidTable:
         return bytes(idx), bytes(buf)
 
 
-# where the retail maps put each tag group (range index); everything else goes to range 5
-RANGE_OF_GROUP = {'play': 0, 'ugh!': 1, 'zone': 1, 'snd!': 1, 'matg': 2, 'phmo': 3, 'weap': 3, 'eqip': 3,
+# where the retail maps put each tag group (range index); everything else goes to range 5. Ranges 1 and 5 are made
+# read-only once the map is loaded (scenario_tags_load_internal); the game writes to the zone tag's DefinitionData
+# (resource fixups) and to the sound gestalt's permutation chunks, pitch ranges, promotions and runtime flags, which
+# the retail maps keep in range 2 while the tags themselves are in range 1. The converter keeps whole tags together,
+# so zone and ugh! go to range 2 (writing the zone's definition data in range 1 crashed the map load).
+RANGE_OF_GROUP = {'play': 0, 'ugh!': 2, 'zone': 2, 'snd!': 1, 'matg': 2, 'phmo': 3, 'weap': 3, 'eqip': 3,
                   'vehi': 3, 'bipd': 3, 'proj': 3, 'scen': 3, 'bloc': 3, 'mach': 3, 'ctrl': 3, 'term': 3, 'crea': 3,
                   'gint': 3, 'efsc': 3, 'ssce': 3}
 

@@ -61,7 +61,7 @@ class Source:
 # the shared maps a multiplayer map's pages may live in (loaded with every multiplayer map); a resource a campaign map
 # keeps in campaign.map has to be copied into the converted map, from a copy of campaign.map (SHARED_COPIES)
 MULTIPLAYER_SHARED = {'maps\\mainmenu.map', 'maps\\shared.map'}
-SHARED_COPIES = {'maps\\campaign.map': ['/home/claude/h3maps/req/campaign.map', '/home/claude/h3maps/campaign.map']}
+SHARED_COPIES = {'maps\\campaign.map': ['/home/claude/h3maps/camp/campaign.map', '/home/claude/h3maps/req/campaign.map']}
 
 
 class SharedFileSource:
