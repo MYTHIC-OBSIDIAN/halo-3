@@ -1,0 +1,103 @@
+"""Decide, for an MCC map, where every tag of the converted map comes from: a 360 map (with that map's dependencies)
+or the MCC map (converted). Substitutions (mcc/substitutions.json) redirect references first.
+
+plan(mcc_path, donor_name) -> dict (group, name) -> ('360', map name) | ('mcc', None)
+"""
+import json, os, sys, glob, collections
+sys.path.insert(0, '/home/claude/mcc/conv')
+from caches import Cache
+
+H3_DIRS = ['/home/claude/h3maps/nf', '/home/claude/h3maps/req']
+# global tags every map has; always the donor's
+DONOR_ONLY = {'matg', 'mulg', 'ugh!', 'zone', 'play', 'draw', 'rasg', 'gpdt', 'gldf', 'wgtz', 'wigl', 'sncl', 'snmx',
+              'sfx+', 'cfxs', 'pdm!', 'vmdx', 'perf', 'scnr'}
+NEVER_FROM_MCC = {'cmpu', 'rsod', 'Lbsp'}
+
+
+def load_subs():
+    s = json.load(open('/home/claude/mcc/substitutions.json'))
+    out = {}
+    for g in ('weap', 'vehi'):
+        for a, b in s[g].items():
+            out[a] = b.split(' (')[0]
+    return out
+
+
+def ref_iter(tree):
+    """every (group, name) reference in a tag tree"""
+    st = [tree]
+    while st:
+        v = st.pop()
+        if isinstance(v, dict): st.extend(v.values())
+        elif isinstance(v, list): st.extend(v)
+        elif isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], str) and len(v[0]) == 4:
+            yield v
+
+
+class Sources:
+    def __init__(self, donor):
+        paths = []
+        for d in H3_DIRS:
+            paths += sorted(glob.glob(os.path.join(d, '*.map')))
+        paths = [p for p in paths if not p.endswith(('sharedmcc.map', 'shared.map', 'mainmenu.map'))]
+        donor_path = [p for p in paths if os.path.basename(p) == donor + '.map'][0]
+        mp = [p for p in paths if not os.path.basename(p)[0].isdigit() and p != donor_path]
+        sp = [p for p in paths if os.path.basename(p)[0].isdigit()]
+        self.order = [donor_path] + mp + sp
+        self.caches = {}
+        self.where = {}
+        for p in self.order:
+            c = self.cache(p)
+            for i, g, n in c.tags():
+                self.where.setdefault((g, n), p)
+
+    def cache(self, p):
+        if p not in self.caches: self.caches[p] = Cache(p)
+        return self.caches[p]
+
+
+def plan(mcc_path, donor):
+    subs = load_subs()
+    S = Sources(donor)
+    m = Cache(mcc_path)
+    donor_path = S.order[0]
+    decided = {}
+    todo = collections.deque()
+    scn = [(g, n) for i, g, n in m.tags() if g == 'scnr'][0]
+    decided[scn] = ('mcc', None)
+    todo.append(('mcc', scn))
+    # the donor's global tags
+    dc = S.cache(donor_path)
+    for i, g, n in dc.tags():
+        if g in DONOR_ONLY and g != 'scnr':
+            decided[(g, n)] = ('360', donor_path); todo.append((donor_path, (g, n)))
+    while todo:
+        src, key = todo.popleft()
+        c = m if src == 'mcc' else S.cache(src)
+        i = c.index.get(key)
+        if i is None: continue
+        t = c.read_tag(i)
+        if t is None: continue
+        for ref in ref_iter(t):
+            g, n = ref
+            if src == 'mcc' and n in subs: n = subs[n]; ref = (g, n)
+            if ref in decided or g in NEVER_FROM_MCC: continue
+            if g in DONOR_ONLY:
+                continue                      # the donor's own (already decided) or dropped
+            if src != 'mcc':
+                decided[ref] = ('360', src); todo.append((src, ref)); continue
+            p = S.where.get(ref)
+            if p is not None:
+                decided[ref] = ('360', p); todo.append((p, ref))
+            else:
+                decided[ref] = ('mcc', None); todo.append(('mcc', ref))
+    return decided, S, m
+
+
+if __name__ == '__main__':
+    d, S, m = plan(sys.argv[1], sys.argv[2])
+    c = collections.Counter((v[0], os.path.basename(v[1]) if v[1] else '') for v in d.values())
+    print(len(d), 'tags'); print(c.most_common())
+    g = collections.Counter(k[0] for k, v in d.items() if v[0] == 'mcc')
+    print('from MCC by group', g.most_common())
+    json.dump({'%s|%s' % k: v for k, v in d.items()}, open('/home/claude/mcc/out/plan_%s.json' % os.path.basename(sys.argv[1])[:-4], 'w'), indent=0)

@@ -1,0 +1,98 @@
+# MCC → Xbox 360 Halo 3 map converter: findings
+
+## Tools (all Python, run with `python3 -I`)
+- `tt/layout.py`: TagTool C# definitions (/home/claude/ext/TagTool, a git clone, read as TEXT only — building/running
+  TagTool was refused by the permission classifier) → per-platform layouts. `layouts('Original')` (360) /
+  `layouts('MCC')`. Struct keys are TagTool full class names, identical on both platforms, fields by name.
+- `tt/validate.py`: 360 layouts vs the port's port/data/cache_swap_tables.inc: 991 structures match. Mismatches:
+  phmo root (TagTool 0x1a0, table 0x198), eqip InvincibilityBlock (0x2c vs 0x3c), zone (table has 8 blocks where
+  TagTool has 96 bytes padding at +0x170; PredictionMoleculeKey 0x18 vs 0xc). Trust the table there.
+- `tt/walk_mcc.py`: MCC layouts walk every tag of s3d_avalanche cleanly except matg InterfaceTags, mulg runtime,
+  eqip, zone prediction keys (all taken from 360 maps anyway / rebuilt).
+- `conv/caches.py`: `Cache(path)` reads 360 or MCC maps; `read_tag(i)` → neutral tree; `index[(group,name)]`.
+- `conv/writer.py`: `TagHeap` lays trees out as 360 BE tag data. `conv/roundtrip.py`: 10,100/10,100 sidewinder tags
+  round-trip (1 differs, NaN).
+
+## Formats
+- MCC: v13 LE; masks 0x4cc; sections 0x4dc (addr,size) debug/resource/tags/locale; file = addr+mask. Tag base u64
+  0x2e0, tags header u64 0x2e8. Instance/block/data addresses are <<2. String ids: sets
+  [0xD24,0x499,0xB13,0xBA5,0xBFB,0xC0B,0xC57,0xC90,0xCA4,0xCB1], min 0x499, index bits 19, set bits 6.
+- 360: v11 BE; header 0x3000; section_address_to_offsets 0x46c, sections 0x47c; file = addr + offset.
+  sidewinder: header | debug (sid idx, sid buf, tag name buf, tag name idx; 0x1000 aligned) | resource (pages) |
+  tags | locale. String ids: sets [0xC11,0x4B7,0xA7D,0xB0F,0xBAF,0xB63,0xBBF,0xBF0,0xC04], min 0x4B7, 16/8 bits.
+- Tag memory: tag_memory_base + total_tags_size must equal 0xBFC00000 (g_cache_tag_memory_end). 6 ranges:
+  0 play, 1 tags header+groups/instances+zone+ugh!+snd!, 2 matg, 3 phmo/weap/eqip, 4 empty (0x390000), 5 rest.
+  Hash sections: 1 = ranges 0..2, 2 = ranges 3..5. Salt of tag datums 0xE175+index.
+- Global tags (tags header): draw, play, ugh!, zone, scnr, matg. interop fixups: 0 (interops only in resources).
+- Maps are RSA-signed (cache_file_header_verify_signature + scenario_tags_load section hashes, key from xex "00");
+  converted maps need a port override that skips this for marked maps.
+- Resource pages: both 360 and MCC use raw deflate (zlib wbits -15), codec GUID 7eda2ab4-80cf-4905-...
+  Page XboxFlags bit0/bit5 = validate hash (salted SHA with xex "00" section salt). Leave clear → no check.
+  play: CodecDefinitions, SharedFiles (mainmenu.map, shared.map on 360; english/mainmenu/shared on MCC),
+  Pages (SharedCacheIndex -1 local), SubpageTables, Sections (segments: page index + offset).
+  zone: ResourceDefinitions (types), InteropDefinitions, TagResources (parent tag, type, definition data
+  offset/length in DefinitionData, fixups, interop locations, segment index), zone manifests with resource bit
+  vectors and per-tag ActiveResourceOwners bit vectors.
+- Text: unic OffsetCounts[lang] = (start,count) into matg LanguagePacks string tables in the locale section
+  (index table: sid + offset; data); hashes are unsalted SHA-1 (text_group verify).
+- DLC: drop-in folder <data>/dlc/<name>/ with <map>.map, <map>.mapinfo (blf), images *.blf (see extract-odst-dlc).
+- Shader pack: launcher runs shaderpack --xenos --all over disc maps and --dlc-dir; converted maps must carry
+  360 rmt2/pixl/vtsh (taken from 360 maps) so their microcode gets translated.
+
+## Content decisions (with the user)
+- substitutions.json: ODST pistol→magnum, silenced SMG→SMG, red plasma rifle→plasma rifle, DMR→BR,
+  pelican rocket pods→missile pod, snow gauss hog→gauss hog, sky_bridge hornet_lite→DLC hornet_lite.
+  Kept (360 has them): behemoth (Sandtrap Elephant), snow ghost/mongoose/scorpion/warthog (Avalanche),
+  spike grenade (claymore_grenade), Prowler (mauler), excavator, missile pod, golf club, hornet lite.
+- Order: Diamondback (avalanche), Icebox (turf), Reactor, Edge, then Lockout, Waterfall, Skybridge.
+- Shaders: MCC shader template = 360 categories + 3 appended (halogram +2); map to exact/near 360 template
+  (tmap.py / levelshaders.py); postprocess parameters must be re-routed by name to the 360 template.
+
+## Progress (2026-12-01)
+- `conv/mapfile.py` MapWriter: writes a full 360 map (header from donor, debug/resource/tag/locale sections, ranges,
+  tags header/groups/instances/global tags, MARKER in signature[0x36c]). Header offsets: name 0x18c,
+  scenario_path 0x1b0, digest 0x330..0x36c, signature 0x36c..0x46c.
+- `conv/repack.py`: sidewinder → repack: all tags + pages identical (read back).
+- `conv/resources.py` ResourceBuilder: copy 360 resources (definition data, sections, pages, subpages, shared files
+  by path) + `add_resource/add_page/add_section` for converted ones; rebuilds manifests/usage.
+  `conv/rebuild_test.py`: 4804/4804 resources identical.
+- `swapcheck/swapcheck <map>`: the port's own port/data/cache_swap.cpp walks the tag section (as the game does on
+  load): 0 bounds errors on repack/rebuild.
+- 360 pages: codec -1 = stored (uncompressed), 0 = raw deflate. XboxFlags bit0 set on all retail pages (hash);
+  converter pages clear bits 0 and 5 → no hash check.
+- `conv/plan.py`: Diamondback = 12,046 tags: 11,311 from 360 maps (9,796 sidewinder), 735 from MCC (306 bitm,
+  113 rmsh, 33 rmt2/pixl/vtsh [must map to 360 templates instead], 67 decs, 15 hlmt/mode, 11 phmo, sbsp, sky,
+  lightmap sLdT, 9 snd! + 6 lsnd ambient, 2 jmad mancannon, effects).
+- Forge additions: warthog_troop→warthog, wraith_anti_air→wraith; wrecked hog turret + MCC ammo packs removed
+  (substitutions.json 'remove').
+
+## Next
+1. convert MCC tag trees (zero pads, subs/removals, shader template remap + postprocess re-routing).
+2. MCC resources → 360: bitmaps (306), render geometry (mode/sbsp/decs), sbsp collision/structure resource,
+   jmad, sounds (ugh! merge), lightmap.
+3. ugh! sound gestalt: donor's + sounds from other maps + MCC ambients.
+4. locale/unic merge; matg language packs.
+5. port: cache_files.cpp override accepting MARKER maps; DLC folder (mapinfo blf + images from user's pictures).
+
+## Textures (done, `conv/texconv.py`, `conv/mccres.py`)
+- MCC bitmap resource: BitmapDefinition (LE): Primary TagData (mips 1.. or all levels, D3D11 order: array layer,
+  then mip, tight block rows) at 0, Secondary TagData (level 0 of every layer) at 0x14, interop def at 0x28
+  (w,h,depth,levels(incl. base),type,highres,DXGI format, Format, Curve, Flags), D3DStructure at 0x38.
+  Fixups: 12 → 0x40000000 (required segment), 32 → 0x60000000 (optional segment), 0x38 → 0x20000000.
+- 360 bitmap resource (64 bytes): BitmapDefinition 0x34 (Primary TagData @0, Secondary @0x14, interop @0x28:
+  w,h (BE shorts), depth, levels, type, highres, D3DFORMAT @0x30), D3DStructure @0x34 (ptr fixup → 0x20000000,
+  0, b0063001). Fixups 12, 32, 52; interop location 0x20000034 type index of s_tag_d3d_texture.
+- 360 D3DFORMAT per (Format, Curve, Type): mcc/out/d3dformats.json (bitmap_formats.py); converter clears tiled
+  (bit 8) and endian (bits 6-7) and lays the data out with xenos_texture_get_layout from libtexconv.so (built
+  from port/data/texture_convert.cpp); a single allocation when not split (mips at contiguous_mip_offset, 0 when
+  level 0 is packed). DXN: MCC BC5_SNORM → flip endpoints' top bit. Gamma 8888 checked with the plain 8888 layout.
+  Diamondback: 299/299 textures convert and convert back to MCC's pixels exactly. 22 decal bitmaps have no data
+  in the MCC map → need placeholders.
+- Image XboxFlags for converted: 2|16|(32 if split) (pitch spacing, bump hack, high-res valid; not tiled/byte order).
+
+## Geometry (next)
+- render_geometry_api_resource_definition identical on both: blocks of D3DStructure<Vertex/IndexBufferDefinition>
+  {Count, Format (vertex type), VertexSize, Data TagData}. Elements differ: TagTool
+  Geometry/RenderGeometry/VertexBuffer/VertexStreamXbox.cs vs VertexStreamHalo3RetailMCC.cs give each vertex
+  type's element encodings (360 DHen3N/Dec3N/Float8_1/SByte4N vs MCC UShort4N/Short4N/Float/UByte4 ...).
+  Port: port/data/geometry_swap.h (declarations, element swap units).

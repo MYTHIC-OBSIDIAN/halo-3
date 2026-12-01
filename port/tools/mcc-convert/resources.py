@@ -1,0 +1,247 @@
+"""Build a map's resource tables (zone 'cache_file_resource_gestalt' and play 'cache_file_resource_layout_table') and
+its resource section from resources copied out of 360 maps and resources made by the converter.
+
+Every resource keeps the class it had in its source map's zone set manifest (required / optional / streamed) and is
+listed in the new map's global and zone-set manifests; the usage sizes are recomputed from the pages.
+"""
+import copy, struct, sys
+sys.path.insert(0, '/home/claude/mcc/conv')
+
+
+def bits(vec):
+    out = set()
+    for k, w in enumerate(vec['Words']):
+        v = w['Value'] & 0xffffffff
+        b = 0
+        while v:
+            if v & 1: out.add(32 * k + b)
+            v >>= 1; b += 1
+    return out
+
+
+def bitvec(indices, count):
+    words = [0] * ((count + 31) // 32)
+    for i in indices: words[i >> 5] |= 1 << (i & 31)
+    return {'Words': [{'Value': w - (1 << 32) if w >= 1 << 31 else w} for w in words]}
+
+
+class Source:
+    """One 360 map's resource tables."""
+    def __init__(self, cache):
+        self.c = cache
+        zk = [k for k in cache.index if k[0] == 'zone'][0]
+        pk = [k for k in cache.index if k[0] == 'play'][0]
+        self.zone = cache.read_tag(cache.index[zk])
+        self.play = cache.read_tag(cache.index[pk])
+        u = lambda o: struct.unpack_from('>I', cache.m, o)[0]
+        self.res_off = (u(0x47c + 8) + u(0x46c + 4)) & 0xffffffff
+        zs = self.zone['ZonesOnlyZoneSetManifests'][0]
+        self.req, self.opt, self.stream = (bits(zs['RequiredResourcesBitVector']), bits(zs['OptionalResourcesBitVector']),
+                                           bits(zs['StreamedResourcesBitVector']))
+        self.shared_paths = [sf['MapPath'].split(b'\0')[0].decode() for sf in self.play['SharedFiles']]
+
+
+class ResourceBuilder:
+    def __init__(self, writer, donor_source):
+        self.w = writer
+        d = donor_source
+        self.donor = d
+        self.zone_template = d.zone
+        self.types = copy.deepcopy(d.zone['ResourceDefinitions'])
+        self.type_index = {t['Name']: k for k, t in enumerate(self.types)}
+        self.interops = copy.deepcopy(d.zone['InteropDefinitions'])
+        self.codecs = copy.deepcopy(d.play['CodecDefinitions'])
+        self.shared = copy.deepcopy(d.play['SharedFiles'])
+        self.shared_index = {p: k for k, p in enumerate(d.shared_paths)}
+        self.entries = []          # TagResources
+        self.classes = []          # 'required' / 'optional' / 'streamed' / None
+        self.defdata = bytearray()
+        self.pages, self.subpages, self.sections = [], [], []
+        self.page_map, self.sub_map = {}, {}
+        self.copied = {}           # (source path, resource index) -> new datum
+
+    # -------- pages
+    def copy_page(self, src, i):
+        key = (src.c.path, i)
+        if key in self.page_map: return self.page_map[key]
+        p = copy.deepcopy(src.play['Pages'][i])
+        if p['SharedCacheIndex'] == -1:
+            a = src.res_off + p['BlockAddress']
+            p['BlockAddress'] = self.w.add_page(bytes(src.c.m[a:a + p['CompressedBlockSize']]))
+        else:
+            path = src.shared_paths[p['SharedCacheIndex']]
+            if path not in self.shared_index:
+                self.shared_index[path] = len(self.shared)
+                self.shared.append(copy.deepcopy(src.play['SharedFiles'][p['SharedCacheIndex']]))
+            p['SharedCacheIndex'] = self.shared_index[path]
+        p['Unknown0'] = len(self.pages)
+        self.page_map[key] = len(self.pages)
+        self.pages.append(p)
+        return self.page_map[key]
+
+    def copy_subpage(self, src, i):
+        if i < 0: return i
+        key = (src.c.path, i)
+        if key not in self.sub_map:
+            self.sub_map[key] = len(self.subpages)
+            self.subpages.append(copy.deepcopy(src.play['SubpageTables'][i]))
+        return self.sub_map[key]
+
+    def add_page(self, uncompressed, compressed, flags=3):
+        """a page this converter made: deflate data, no hash check"""
+        p = {'Salt': 0, 'XboxFlags': flags & ~0x21, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+             'Unknown0': len(self.pages), 'BlockAddress': self.w.add_page(compressed),
+             'CompressedBlockSize': len(compressed), 'UncompressedBlockSize': len(uncompressed), 'CrcChecksum': 0,
+             'EntireBufferHash': [0] * 20, 'FirstChunkHash': [0] * 20, 'LastChunkHash': [0] * 20, 'UnknownSize': 0}
+        self.pages.append(p)
+        return len(self.pages) - 1
+
+    def add_section(self, required_page, required_offset, optional_page=-1, optional_offset=-1):
+        self.sections.append({'RequiredPageIndex': required_page, 'OptionalPageIndex': optional_page,
+                              'RequiredSegmentOffset': required_offset, 'OptionalSegmentOffset': optional_offset,
+                              'RequiredSizeIndex': -1, 'OptionalSizeIndex': -1})
+        return len(self.sections) - 1
+
+    # -------- resources
+    def copy_resource(self, src, index):
+        """a 360 map's resource (by TagResources index); returns its datum in the new map"""
+        key = (src.c.path, index)
+        if key in self.copied: return self.copied[key]
+        e = copy.deepcopy(src.zone['TagResources'][index])
+        tname = src.zone['ResourceDefinitions'][e['ResourceTypeIndex']]['Name'] if e['ResourceTypeIndex'] >= 0 else None
+        if tname is not None and tname not in self.type_index:
+            self.type_index[tname] = len(self.types)
+            self.types.append(copy.deepcopy(src.zone['ResourceDefinitions'][e['ResourceTypeIndex']]))
+        e['ResourceTypeIndex'] = self.type_index[tname] if tname is not None else -1
+        o, n = e['DefinitionDataOffset'], e['DefinitionDataLength']
+        new_off = len(self.defdata)
+        self.defdata += src.zone['DefinitionData'][o:o + n]
+        while len(self.defdata) % 4: self.defdata.append(0)
+        e['DefinitionDataOffset'] = new_off if n else 0
+        if e['SegmentIndex'] >= 0:
+            s = copy.deepcopy(src.play['Sections'][e['SegmentIndex']])
+            if s['RequiredPageIndex'] >= 0: s['RequiredPageIndex'] = self.copy_page(src, s['RequiredPageIndex'])
+            if s['OptionalPageIndex'] >= 0: s['OptionalPageIndex'] = self.copy_page(src, s['OptionalPageIndex'])
+            s['RequiredSizeIndex'] = self.copy_subpage(src, s['RequiredSizeIndex'])
+            s['OptionalSizeIndex'] = self.copy_subpage(src, s['OptionalSizeIndex'])
+            self.sections.append(s)
+            e['SegmentIndex'] = len(self.sections) - 1
+        cls = 'required' if index in src.req else 'optional' if index in src.opt else 'streamed' if index in src.stream else None
+        return self._add(e, cls, key)
+
+    def add_resource(self, parent, type_name, definition, fixups, interops, definition_address, section, cls='required',
+                     flags=2, unknown1=1):
+        """a resource the converter made: definition = its control data (big-endian), fixups/interops as the zone
+        lists them (addresses already encoded), section = add_section(...) index"""
+        e = {'ParentTag': parent, 'Salt': 0, 'ResourceTypeIndex': self.type_index[type_name], 'Flags': flags,
+             'DefinitionDataOffset': len(self.defdata), 'DefinitionDataLength': len(definition),
+             'SecondaryFixupInformationOffset': -1, 'Unknown1': unknown1, 'SegmentIndex': section,
+             'DefinitionAddress': (definition_address,), 'FixupLocations': fixups, 'InteropLocations': interops}
+        self.defdata += definition
+        while len(self.defdata) % 4: self.defdata.append(0)
+        return self._add(e, cls, None)
+
+    def _add(self, e, cls, key):
+        i = len(self.entries)
+        e['Salt'] = 0xE000 + (i % 0x1fff)
+        self.entries.append(e)
+        self.classes.append(cls)
+        d = (e['Salt'] << 16) | i
+        if key is not None: self.copied[key] = d
+        return d
+
+    def remap_tree(self, src, tree):
+        """every TagResourceReference in a 360 tag tree pointed at this map's copy of its resource"""
+        st = [tree]
+        while st:
+            v = st.pop()
+            if isinstance(v, dict):
+                if 'Gen3ResourceID' in v and isinstance(v['Gen3ResourceID'], tuple):
+                    d = v['Gen3ResourceID'][0]
+                    if d != 0xffffffff:
+                        v['Gen3ResourceID'] = (self.copy_resource(src, d & 0xffff),)
+                    continue
+                st.extend(v.values())
+            elif isinstance(v, list):
+                st.extend(v)
+
+    # -------- the tags
+    def page_size(self, i):
+        return self.pages[i]['UncompressedBlockSize']
+
+    def usage(self, indices):
+        req, opt, stream = set(), set(), set()
+        for i in indices:
+            e = self.entries[i]
+            if e['SegmentIndex'] < 0: continue
+            s = self.sections[e['SegmentIndex']]
+            target = {'required': req, 'optional': opt, 'streamed': stream}.get(self.classes[i])
+            if target is None: continue
+            if s['RequiredPageIndex'] >= 0: target.add(s['RequiredPageIndex'])
+            if s['OptionalPageIndex'] >= 0: opt.add(s['OptionalPageIndex'])
+        size = lambda ps: sum((self.page_size(p) + 0xfff) & ~0xfff for p in ps)
+        r, o, s = size(req), size(opt - req), size(stream - req - opt)
+        return {'RequiredPageableSize': r, 'DeferredRequiredSize': 0, 'OptionalMemorySize': o, 'StreamedSize': s,
+                'DvdMemorySize': r + o}
+
+    def build_tags(self, tag_count, bsp_refs, zone_set_name):
+        n = len(self.entries)
+        used = [i for i in range(n) if self.classes[i] is not None]
+        all_tags = range(tag_count)
+        z = copy.deepcopy(self.zone_template)
+        z['ResourceDefinitions'] = self.types
+        z['InteropDefinitions'] = self.interops
+        z['TagResources'] = self.entries
+        z['DefinitionData'] = bytes(self.defdata)
+        for k in ('PredictionQuanta', 'PredictionAtoms', 'PredictionMoleculeAtoms', 'PredictionMolecules',
+                  'PredictionMoleculeKeys', 'DesignerZoneManifests', 'HsZoneManifests', 'CinematicZoneManifests',
+                  'ExpectedZoneManifests', 'FullyPopulatedZoneManifests', 'TagReferences', 'ModelVariantUsages',
+                  'CharacterUsages'):
+            z[k] = []
+        z['Unused'] = b'\0' * 96
+        req = [i for i in used if self.classes[i] == 'required']
+        opt = [i for i in used if self.classes[i] == 'optional']
+        stm = [i for i in used if self.classes[i] == 'streamed']
+        total = self.usage(used)
+        per_type = []
+        for t in range(len(self.types)):
+            per_type.append(self.usage([i for i in used if self.entries[i]['ResourceTypeIndex'] == t]))
+
+        def manifest(template, name, members, owners):
+            m = copy.deepcopy(template)
+            m['Name'] = name
+            m['RequiredResourcesBitVector'] = bitvec([i for i in members if self.classes[i] == 'required'], n)
+            m['OptionalResourcesBitVector'] = bitvec([i for i in members if self.classes[i] == 'optional'], n)
+            m['StreamedResourcesBitVector'] = bitvec([i for i in members if self.classes[i] == 'streamed'], n)
+            m['UnusedResourcesBitVector'] = {'Words': []}
+            m['ActiveResourceOwners'] = bitvec(owners, tag_count)
+            m['TopLevelResourceOwners'] = bitvec(owners, tag_count)
+            m['OverallUsage'] = self.usage(members) if members else {k: 0 for k in total}
+            m['ResourceUsage'] = [self.usage([i for i in members if self.entries[i]['ResourceTypeIndex'] == t])
+                                  for t in range(len(self.types))] if template['ResourceUsage'] else []
+            m['VisitationHeirarchy'] = []
+            return m
+
+        for key in ('GlobalZoneManifests', 'UnattachedDesignerZoneManifests', 'DvdForbiddenZoneManifests',
+                    'DvdAlwaysStreamingZoneManifests', 'DefaultBspZoneManifests', 'StaticBspZoneManifests',
+                    'DynamicBspZoneManifests', 'ZonesOnlyZoneSetManifests'):
+            if not z[key]: continue
+            tmpl = z[key][0]
+            if key == 'GlobalZoneManifests':
+                z[key] = [manifest(tmpl, tmpl['Name'], used, all_tags)]
+            elif key == 'ZonesOnlyZoneSetManifests':
+                z[key] = [manifest(tmpl, zone_set_name, used, all_tags)]
+            elif key in ('DefaultBspZoneManifests', 'StaticBspZoneManifests', 'DynamicBspZoneManifests'):
+                z[key] = [manifest(tmpl, zone_set_name.split('\\')[-1], [], [])]
+            else:
+                z[key] = [manifest(tmpl, tmpl['Name'], [], [])]
+        z['BspReferences'] = bsp_refs
+        for zu in z['ZoneSetZoneUsages']: zu['Name'] = zone_set_name
+        z['GlobalResourceUsage'] = per_type
+        z['MinimumCompletePageableDataSize'] = total['RequiredPageableSize'] + total['OptionalMemorySize'] + total['StreamedSize']
+        z['MinimumRequiredPageableDataSize'] = total['RequiredPageableSize']
+        z['MinimumRequiredDvdDataSize'] = total['DvdMemorySize']
+        z['GlobalPageableDataSize'] = z['MinimumCompletePageableDataSize']
+        p = {'CodecDefinitions': self.codecs, 'SharedFiles': self.shared, 'Pages': self.pages,
+             'SubpageTables': self.subpages, 'Sections': self.sections}
+        return z, p
