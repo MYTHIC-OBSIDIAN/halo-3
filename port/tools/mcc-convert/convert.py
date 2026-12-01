@@ -248,6 +248,9 @@ class Converter:
         return t
 
     def geometry(self, ref, geo):
+        for mv in geo.get('MeshClusterVisibility', []):
+            if mv['MoppCode']:
+                mv['MoppCode'] = build360.convert_mopp_code_sequence(mv['MoppCode'])
         d = geo['Resource']['Gen3ResourceID'][0]
         if d == 0xffffffff: return
         e = self.mr.entry(d)

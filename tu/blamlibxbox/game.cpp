@@ -2211,13 +2211,18 @@ extern "C" void port_write_error(const char *text);
 static void game_tick_log_players()
 {
     static long s_last_unit[16] = { -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2 };
+    static long s_unit_time[16];
     const long time = game_time_globals->time;
     c_player_in_game_iterator iterator;
     iterator.begin();
     while (iterator.next()) {
         const player_datum *player = iterator.get_datum();
         const long index = iterator.get_absolute_index() & 15;
-        if (time % 90 != 0 && s_last_unit[index] == player->unit_index)
+        if (s_last_unit[index] != player->unit_index)
+            s_unit_time[index] = time;
+        // every 90 ticks, on a unit change, and every 6 ticks for the 60 ticks after one
+        const long since = time - s_unit_time[index];
+        if (time % 90 != 0 && s_last_unit[index] == player->unit_index && !(since <= 60 && since % 6 == 0))
             continue;
         s_last_unit[index] = player->unit_index;
         const unsigned char *cluster = (const unsigned char *)&player->cluster_reference;
@@ -2226,6 +2231,43 @@ static void game_tick_log_players()
             index, time, (unsigned long)player->unit_index, (unsigned long)player->dead_unit_index,
             player->position.x, player->position.y, player->position.z, (signed char)cluster[0], (signed char)cluster[1]);
         port_write_error(line.get_string());
+    }
+}
+
+// Diagnostics for converted maps: logs a player's unit dying, with the damage type unit_died was given.
+void game_log_player_death(long unit_index, long damage_type)
+{
+    c_player_in_game_iterator iterator;
+    iterator.begin();
+    while (iterator.next()) {
+        const player_datum *player = iterator.get_datum();
+        if (player->unit_index != unit_index)
+            continue;
+        c_static_string<256> line;
+        line.print("port: player %ld at game time %ld: unit %08lx died, damage type %ld\n", iterator.get_absolute_index() & 15,
+            game_time_globals->time, (unsigned long)unit_index, damage_type);
+        port_write_error(line.get_string());
+        break;
+    }
+}
+
+// Diagnostics for converted maps: names the damage that hits a player's unit (effect tag index, reporting type, flags,
+// owner, amount), so a death can be traced to its cause from the log.
+void game_log_player_damage(long object_index, long effect, unsigned long flags, unsigned char reporting_info,
+    long owner_object_index, float amount)
+{
+    c_player_in_game_iterator iterator;
+    iterator.begin();
+    while (iterator.next()) {
+        const player_datum *player = iterator.get_datum();
+        if (player->unit_index != object_index)
+            continue;
+        c_static_string<256> line;
+        line.print("port: player %ld at game time %ld: damage effect %08lx flags %08lx reporting %u owner %08lx amount %.3f\n",
+            iterator.get_absolute_index() & 15, game_time_globals->time, (unsigned long)effect, flags,
+            (unsigned)reporting_info, (unsigned long)owner_object_index, amount);
+        port_write_error(line.get_string());
+        break;
     }
 }
 #endif

@@ -132,3 +132,29 @@ def convert_geometry(mcc_definition, entry, req):
         o = ib['addr'] & 0x1fffffff
         ibs.append((ib['format'], geomconv.convert_indices(2, bytes(req[o:o + ib['size']]))))
     return geometry_definition(vbs, ibs, b'')
+
+
+def convert_mopp_code_sequence(blob):
+    """Per-mesh visibility MOPP data (render geometry MeshClusterVisibility MoppCode): serialized hkpMoppCodes back to
+    back, each a header then its code bytes, the next at (size + 63) & ~15. MCC writes the 64-bit little-endian header
+    (vtable u64, size/flags u16 0x30 + refcount u16 0x80 at +8, offset float4 at +0x10, array pointer u64 at +0x20,
+    size at +0x28, capacity at +0x2c); the 360 game reads the 32-bit big-endian one (vtable u32, 0x0030 0x0080 at
+    +4, offset float4 at +0x10, pointer at +0x20, size at +0x24, capacity at +0x28, build type byte at +0x2c). The code
+    always starts at +0x30 and the step is the same in both, so each header is rewritten in place. Retail capacity
+    equals the size; its build-type byte is uninitialised (0 is the most common value). Left unconverted, the game read
+    a size of 0 and ran the next header as MOPP code, endlessly reporting 'Unknown command'."""
+    if len(blob) < 0x30 or blob[8:12] != b'\x30\x00\x80\x00':
+        return blob
+    out = bytearray(blob)
+    o = 0
+    while o + 0x30 <= len(blob):
+        offset = struct.unpack_from('<4f', blob, o + 0x10)
+        size = struct.unpack_from('<I', blob, o + 0x28)[0]
+        struct.pack_into('>IHHII4fIIIB3x', out, o, 0, 0x30, 0x80, 0, 0, *offset, 0, size, size, 0)
+        step = (size + 63) & ~15
+        if o + step > len(blob):
+            raise ValueError('MOPP code runs past its data (%d at %#x of %d)' % (size, o, len(blob)))
+        o += step
+    if o != len(blob):
+        raise ValueError('MOPP code sequence ends at %#x of %d' % (o, len(blob)))
+    return bytes(out)

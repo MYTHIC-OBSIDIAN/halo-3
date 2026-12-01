@@ -6623,6 +6623,12 @@ static __forceinline long unit_died_seconds_to_ticks(long seconds)
 // @address 0x326df8 ?unit_died@@YAXJJPBTreal_vector3d@@_N1@Z
 void unit_died(long unit_index, long damage_type, const real_vector3d *direction, bool alternate, bool force_weapon_drop)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    {
+        extern void game_log_player_death(long unit_index, long damage_type);
+        game_log_player_death(unit_index, damage_type);
+    }
+#endif
     unit_datum *unit = unit_get(unit_index);
     if (((1 << unit->object.object_type) & 1))
         biped_died(unit_index, damage_type, direction, alternate, false);

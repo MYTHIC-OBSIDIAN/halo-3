@@ -3834,6 +3834,14 @@ void object_cause_damage(s_damage_data *damage_data, long object_index, short no
     float total_damage = damage_compute_amount((s_damage_data *)damage_data, (const s_damage_effect_definition *)effect,
         (const damage_definition *)damage, object_index, &difficulty_scaled);
     float current_damage = total_damage;
+#if !defined(_XBOX) || defined(__clang__)
+    {
+        extern void game_log_player_damage(long object_index, long effect, unsigned long flags, unsigned char reporting_info,
+            long owner_object_index, float amount);
+        game_log_player_damage(object_index, damage_data->effect, damage_data->flags, damage_data->reporting_info,
+            damage_data->damage_owner_object_index, total_damage);
+    }
+#endif
     long damaged_object_count = 0;
     long damaged_object_indices[16];
     bool material_updated = false;

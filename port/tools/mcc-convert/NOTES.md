@@ -174,3 +174,18 @@
   Geometry/RenderGeometry/VertexBuffer/VertexStreamXbox.cs vs VertexStreamHalo3RetailMCC.cs give each vertex
   type's element encodings (360 DHen3N/Dec3N/Float8_1/SByte4N vs MCC UShort4N/Short4N/Float/UByte4 ...).
   Port: port/data/geometry_swap.h (declarations, element swap units).
+
+## Icebox freeze: per-mesh visibility MOPPs (2026-12-01)
+- Black screen + no input: the stall watch caught a thread inside phys_out_stream::operator<<, i.e. a MOPP VM printing
+  "Unknown command - This mopp data has been corrupted" without end.
+- Cause: render geometry MeshClusterVisibility[].MoppCode (two serialized hkpMoppCodes a mesh) was copied from MCC
+  as is. MCC writes the 64-bit little-endian header (size at +0x28); the game (visibility_collection_structure.cpp,
+  cache_swap.cpp swap_mopp_code_sequence) reads the 32-bit big-endian one (0x0030 0x0080 at +4, offset float4 at
+  +0x10, size at +0x24, capacity at +0x28, build type byte at +0x2c). Code bytes start at +0x30 and records step by
+  (size + 63) & ~15 in both, so build360.convert_mopp_code_sequence rewrites each header in place (retail: capacity =
+  size, build type uninitialised, 0 most common). Icebox: 538 meshes, 1076 codes, all validate; swapcheck counts
+  mesh_mopps=1076, 0 bounds errors.
+- Everything else MOPP-shaped was already valid: sbsp cluster/tag mopps, collision resource instanced-geometry mopps
+  (112), coll, sddt. MCC-converted phmos carry no Mopps shapes and no MoppData.
+- Player deaths ~45 ticks after spawn still unexplained: the scenario's safe zone (trigger volume 1, the only
+  ScenarioSafeTriggers entry) contains the logged spawn points. The port now logs damage to and deaths of player units.
