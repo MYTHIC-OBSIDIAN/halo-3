@@ -170,6 +170,56 @@ class Converter:
                     for f in ('LocaleIndexTableAddress', 'LocaleDataIndexAddress'):
                         if lp[f]: lp[f] = 0x30000000 + (lp[f] - laddr)
 
+    @staticmethod
+    def resource_references(tree):
+        """the dicts holding a Gen3ResourceID in a tag tree, in a fixed (depth-first, field) order"""
+        out = []
+        def walk(v):
+            if isinstance(v, dict):
+                if 'Gen3ResourceID' in v and isinstance(v['Gen3ResourceID'], tuple):
+                    out.append(v); return
+                for x in v.values(): walk(x)
+            elif isinstance(v, list):
+                for x in v: walk(x)
+        walk(tree)
+        return out
+
+    @staticmethod
+    def stripped(src, d):
+        """a resource the 360 map left empty (no type, data or pages): retail strips a tag's resource from a map that
+        never loads it, though the tag is there"""
+        e = src.zone['TagResources'][d & 0xffff]
+        return e['ResourceTypeIndex'] < 0 and e['SegmentIndex'] < 0 and e['DefinitionDataLength'] == 0
+
+    def restore_stripped_resources(self, ref, path, tree):
+        """Takes a resource stripped from the tag's source map from another 360 map that has the same tag with that
+        resource (same position among the tag's resource references), copied now; the reference then reads as done
+        for remap_tree. Icebox crashed drawing snowbound's icicle_06_inch, taken from chill.map, which strips it."""
+        src = self.source(path)
+        refs = self.resource_references(tree)
+        todo = [i for i, v in enumerate(refs) if v['Gen3ResourceID'][0] != 0xffffffff
+                and self.stripped(src, v['Gen3ResourceID'][0])]
+        if not todo: return
+        for other in self.S.order:
+            if other == path or not todo: continue
+            oc = self.S.cache(other)
+            if ref not in oc.index: continue
+            otree = oc.read_tag(oc.index[ref])
+            orefs = self.resource_references(otree) if otree is not None else []
+            if len(orefs) != len(refs): continue
+            osrc = self.source(other)
+            for i in list(todo):
+                d = orefs[i]['Gen3ResourceID'][0]
+                if d == 0xffffffff or self.stripped(osrc, d) or not self.rb.resource_available(osrc, d & 0xffff):
+                    continue
+                refs[i]['Gen3ResourceID'] = (self.rb.copy_resource(osrc, d & 0xffff),)
+                refs[i]['_restored'] = True
+                note('stripped resource taken from another map', (ref, os.path.basename(other)))
+                todo.remove(i)
+        for i in todo:
+            # stripped in every map (e.g. the debug monochrome_alpha_grid): kept as the empty entry retail has
+            note('stripped resource with no other source (kept empty, as retail)', (ref, os.path.basename(path)))
+
     def convert_tag(self, ref, origin):
         g, n = ref
         if origin.startswith('360:'):
@@ -177,6 +227,7 @@ class Converter:
             c = self.S.cache(path)
             tree = c.read_tag(c.index[ref])
             if tree is None: return None
+            self.restore_stripped_resources(ref, path, tree)
             self.rb.remap_tree(self.source(path), tree)
             if g == 'snd!' and path != self.donor_path:
                 self.sounds.merge(path, tree)

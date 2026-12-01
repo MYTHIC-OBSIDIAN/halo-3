@@ -199,3 +199,11 @@
   checked (sidewinder, ghosttown; 571 more in chillout, sandbox, mainmenu). Unanimated: all three blocks empty.
 - Icebox: 15 MCC render methods animated (273 routes, registers <= 235), 130 static; one animation lost
   (detail_map2, absent from the nearest 360 template). All 667 render methods in the map pass a bounds check.
+
+## Stripped 360 resources (2026-12-01)
+- Next Icebox crash: render_mesh_part (transparent object pass) read a null geometry block: the mode
+  objects\levels\multi\snowbound\icicle_06_inch came from chill.map, which keeps the tag but strips its resource (an
+  empty TagResources entry: no type, data or pages), as retail does in a map that never loads it.
+- convert.restore_stripped_resources takes such a resource from another 360 map that has the same tag with it
+  (matched by position among the tag's resource references). Icebox: 5 restored (icicle from snowbound.map; snow
+  decal, reference grids, alpha_grey50); monochrome_alpha_grid is stripped in every map and stays empty, as retail.

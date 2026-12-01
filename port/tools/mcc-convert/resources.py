@@ -330,6 +330,7 @@ class ResourceBuilder:
             v = st.pop()
             if isinstance(v, dict):
                 if 'Gen3ResourceID' in v and isinstance(v['Gen3ResourceID'], tuple):
+                    if v.pop('_restored', False): continue      # already this map's (convert.restore_stripped_resources)
                     d = v['Gen3ResourceID'][0]
                     if d != 0xffffffff:
                         v['Gen3ResourceID'] = (self.copy_resource(src, d & 0xffff),)
