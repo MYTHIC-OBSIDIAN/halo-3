@@ -103,6 +103,14 @@
 - Map image .blf files must be under 0xc000 bytes (c_gui_custom_bitmap_widget's read buffer); package.py lowers the
   JPEG quality to fit (the large image was missing in the lobby).
 
+- Memory: a map's required resources must fit the 360's memory (zone MinimumRequiredPageableDataSize: retail MP
+  117-173 MB, campaign up to 225 MB, shared pages included). Icebox first needed 538 MB: required and optional
+  segments shared pages (a page is loaded whole), whole source pages were copied for sounds, and MCC carries ~3x a
+  360 map's texture data. Now: required segments share pages, each optional segment has its own page (as retail);
+  segments with subpage tables are cut by TotalSize; large textures keep level 0 apart (optional); MCC textures
+  above 512 lose their top levels (build360.MAX_TEXTURE_SIZE). Icebox: 256 MB required (154 local + 101 shared).
+- zone MapId/CampaignId are the converted scenario's (they were the donor's).
+
 ## Next
 1. Sort order: retail maps\info and odst_mythic .mapinfo sort orders (from the user) so the MCC maps sort
    alphabetically among the stock maps (gui_selected_items_map.cpp sorts by sort_order).

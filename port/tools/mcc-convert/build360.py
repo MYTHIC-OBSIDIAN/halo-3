@@ -29,14 +29,47 @@ def bitmap_definition(w, h, depth, levels, typ, split, d3dformat, primary_size, 
     return bytes(dd), fx, enc(ADDR_DEF, 0x34)
 
 
-def convert_bitmap_image(img, mcc_definition, req, opt):
-    """MCC image + its resource -> (definition, fixups, root, primary bytes, secondary bytes)"""
+# the largest texture a converted map keeps: MCC's maps carry about three times the texture data a 360 map can hold
+# in memory (Icebox: 386 MB against Avalanche's 128 MB), so larger MCC textures lose their top levels
+MAX_TEXTURE_SIZE = 512
+
+
+def drop_top_levels(fmt, typ, w, h, depth, levels, primary, secondary, max_size):
+    """MCC texture data without the levels above max_size: (w, h, depth, levels, primary, secondary)"""
+    layers = 6 if typ == 2 else (depth if typ == 3 else 1)
+    while max(w, h) > max_size and levels > 1 and typ != 1:
+        lv = texconv.dx11_levels(fmt, w, h, 1, levels, layers)
+        if secondary:      # secondary: level 0 of every layer; primary: levels 1.. of each layer
+            out = primary
+        else:              # primary: every level of each layer, layer by layer
+            out, o = bytearray(), 0
+            for layer in range(layers):
+                o += lv[0][3]
+                n = sum(x[3] for x in lv[1:])
+                out += primary[o:o + n]
+                o += n
+            out = bytes(out)
+        w, h, levels, primary, secondary = max(1, w >> 1), max(1, h >> 1), levels - 1, out, b''
+    return w, h, depth, levels, primary, secondary
+
+
+def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZE):
+    """MCC image + its resource -> (definition, fixups, root, primary bytes, secondary bytes); the image's size
+    fields follow the levels kept"""
     psize = struct.unpack_from('<I', mcc_definition, 0)[0]
     ssize = struct.unpack_from('<I', mcc_definition, 0x14)[0]
     w, h = struct.unpack_from('<hh', mcc_definition, 0x28)
     depth, levels, typ, hires = struct.unpack_from('<BbBB', mcc_definition, 0x2c)
-    prim, sec, fmtv, split = texconv.convert(img['Format'], img['Curve'], typ, w, h, depth, levels,
-                                             bytes(req[:psize]), bytes(opt[:ssize]) if ssize else b'')
+    primary, secondary = bytes(req[:psize]), bytes(opt[:ssize]) if ssize else b''
+    w0 = w
+    w, h, depth, levels, primary, secondary = drop_top_levels(img['Format'], typ, w, h, depth, levels, primary,
+                                                              secondary, max_size)
+    if w != w0:
+        img['Width'], img['Height'], img['MipmapCount'] = w, h, levels - 1
+    prim, sec, fmtv, split = texconv.convert(img['Format'], img['Curve'], typ, w, h, depth, levels, primary, secondary)
+    layers = 6 if typ == 2 else (depth if typ == 3 else 1)
+    img['PixelDataSize'] = 0
+    img['HighResPixelsSize'] = texconv.dx11_levels(img['Format'], w, h, 1, 1, layers)[0][3] * layers if split else 0
     dd, fx, root = bitmap_definition(w, h, depth, levels, typ, split, fmtv, len(prim), len(sec))
     return dd, fx, root, prim, sec, split
 

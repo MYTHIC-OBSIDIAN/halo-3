@@ -517,6 +517,7 @@ static __forceinline void cache_files_header_construct(s_cache_file_header *head
 #if !defined(_XBOX) || defined(__clang__)
 // PC: "MCC->360 CONVERTED MAP (UNSIGNED)" at the start of signature[] (port/tools/mcc-convert/mapfile.py MARKER)
 extern "C" const unsigned long k_converted_map_slot_size; // cache_files_windows.cpp
+extern "C" void port_write_error(const char *text);         // the port's log (halo3.log)
 static bool cache_file_header_is_converted_map(const s_cache_file_header *header)
 {
     static const char k_marker[] = "MCC->360 CONVERTED MAP (UNSIGNED)";
@@ -673,6 +674,14 @@ bool cache_file_header_verify(const s_cache_file_header *game_state_header, cons
     }
     else
         message.print("tag memory size invalid (%d, should be within [0, %d]", tag_memory_size, g_cache_tag_memory_end - g_cache_tag_memory_base);
+#if !defined(_XBOX) || defined(__clang__)
+    if (!result) {
+        // PC: the reason a cache file is refused, in the log (the 360 kept it for its debug output)
+        c_static_string<256> line;
+        line.print("port: cache file %s %s\n", file_name ? file_name : "", message.get_string());
+        port_write_error(line.get_string());
+    }
+#endif
     return result;
 }
 

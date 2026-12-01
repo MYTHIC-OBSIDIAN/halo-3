@@ -2988,9 +2988,17 @@ void main_halt_and_display_errors()
     XShowDirtyDiscErrorUI(controller);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+#define PORT_LOG_RESOURCE_FAILURE(text) port_write_error(text)
+#else
+#define PORT_LOG_RESOURCE_FAILURE(text) ((void)0)
+#endif
+
 // @address 0x1ba700 ?report_page_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_page_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page failed to load\n");   // PC: say why the game stops
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();
@@ -3002,6 +3010,7 @@ void c_tag_resource_error_receiver::report_page_failure()
 // @address 0x1ba720 ?report_read_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_read_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page could not be read or decompressed\n");
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();
@@ -3013,6 +3022,7 @@ void c_tag_resource_error_receiver::report_read_failure()
 // @address 0x1ba740 ?report_hash_failure@c_tag_resource_error_receiver@@UAAXXZ
 void c_tag_resource_error_receiver::report_hash_failure()
 {
+    PORT_LOG_RESOURCE_FAILURE("port: resources: a resource page's hash did not match\n");
     if (g_main_halt_on_state_change)
     {
         main_halt_and_display_errors();

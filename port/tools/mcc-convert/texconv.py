@@ -82,6 +82,9 @@ def flip_bc5(data):
     return bytes(b)
 
 
+SPLIT_MINIMUM = 0x8000
+
+
 def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary):
     """MCC texture data (primary: levels 1.. or all; secondary: level 0 or b'') -> (360 primary, 360 secondary,
     d3d_format, split) checked by the port's converter."""
@@ -96,9 +99,9 @@ def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary):
     lv = dx11_levels(img_fmt, w, h, d3, levels, layers)
     # MCC: secondary holds level 0 of every layer; primary the rest, layer-major (D3D11 subresource order:
     # array slice, then mip)
-    split = len(secondary) > 0
+    mcc_split = len(secondary) > 0
     src_levels = {}
-    if split:
+    if mcc_split:
         o = 0
         for layer in range(layers):
             src_levels[(0, layer)] = secondary[o:o + lv[0][3]]; o += lv[0][3]
@@ -113,6 +116,9 @@ def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary):
                 src_levels[(l, layer)] = primary[o:o + lv[l][3]]; o += lv[l][3]
     if img_fmt == 33:   # DXN: MCC keeps BC5_SNORM; the 360 data is biased unsigned (the port flips it back)
         src_levels = {k: flip_bc5(v) for k, v in src_levels.items()}
+    # the 360 keeps a large texture's level 0 apart (high-res, the resource's optional segment, streamed in when
+    # needed) and its mips required; MCC splits fewer textures, which would make far too much data required
+    split = mcc_split or (levels > 1 and lv[0][3] * layers >= SPLIT_MINIMUM and not lay.levels[0].packed)
     if split:
         base, mip = bytearray(lay.base_size), bytearray(lay.mip_size)
         mip_shift = 0

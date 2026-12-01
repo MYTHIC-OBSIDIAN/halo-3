@@ -113,31 +113,41 @@ class ResourceBuilder:
 
     PAGE_LIMIT = 4 << 20
 
-    def add_segment(self, data, align=0x1000):
-        """put a segment into the open page (a new one past PAGE_LIMIT): (page index, offset)"""
-        if not hasattr(self, 'open_page') or self.open_page is None or len(self.open_page) + len(data) > self.PAGE_LIMIT:
-            self.close_page()
-            self.open_page = bytearray()
-            self.open_index = len(self.pages)
+    def add_segment(self, data, kind='required', align=0x1000):
+        """put a segment into a page: (page index, offset). As in the 360's maps, required segments share pages (a page
+        is loaded whole, with the map) and each optional segment has a page of its own (streamed in when needed), so
+        no required page carries optional data."""
+        if not hasattr(self, 'open_pages'): self.open_pages = {}
+        if kind != 'required':
+            self.open_pages[('single',)] = [len(self.pages), bytearray(data)]
             self.pages.append(None)
-        b = self.open_page
+            i = self.open_pages[('single',)][0]
+            self.close_page(('single',))
+            return i, 0
+        o = self.open_pages.get(kind)
+        if o is None or len(o[1]) + len(data) > self.PAGE_LIMIT:
+            self.close_page(kind)
+            o = self.open_pages[kind] = [len(self.pages), bytearray()]
+            self.pages.append(None)
+        b = o[1]
         b.extend(b'\0' * ((-len(b)) % align))
         off = len(b)
         b.extend(data)
-        return self.open_index, off
+        return o[0], off
 
-    def close_page(self):
+    def close_page(self, kind=None):
         import zlib
-        if getattr(self, 'open_page', None) is None: return
-        data = bytes(self.open_page)
-        co = zlib.compressobj(6, zlib.DEFLATED, -15)
-        comp = co.compress(data) + co.flush()
-        i = self.open_index
-        self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
-                              'Unknown0': -1, 'BlockAddress': self.w.add_page(comp),
-                              'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'UnknownSize': 0},
-                             **page_hashes(data))
-        self.open_page = None
+        kinds = [kind] if kind is not None else list(getattr(self, 'open_pages', {}))
+        for k in kinds:
+            o = getattr(self, 'open_pages', {}).pop(k, None)
+            if o is None: continue
+            i, data = o[0], bytes(o[1])
+            co = zlib.compressobj(6, zlib.DEFLATED, -15)
+            comp = co.compress(data) + co.flush()
+            self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+                                  'Unknown0': -1, 'BlockAddress': self.w.add_page(comp),
+                                  'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'UnknownSize': 0},
+                                 **page_hashes(data))
 
     def source_page(self, src, i):
         import zlib
@@ -163,17 +173,22 @@ class ResourceBuilder:
         j = bisect.bisect_right(offs, offset)
         return offs[j] if j < len(offs) else src.play['Pages'][page]['UncompressedBlockSize']
 
-    def copy_segment(self, src, page, offset):
-        """a local page's segment cut out and put into a new page; shared pages are referenced"""
+    def copy_segment(self, src, page, offset, kind='required', size_index=-1):
+        """a local page's segment cut out and put into a new page; shared pages are referenced. A segment with a
+        subpage table is its TotalSize long (its subpages' offsets are from the segment's start)."""
         p = src.play['Pages'][page]
         if p['SharedCacheIndex'] != -1:
             return self.copy_page(src, page), offset
         key = (src.c.path, page, offset)
         if not hasattr(self, 'seg_map'): self.seg_map = {}
         if key not in self.seg_map:
-            end = self.segment_extent(src, page, offset)
+            total = src.play['SubpageTables'][size_index]['TotalSize'] if size_index >= 0 else 0
+            if total > 0:
+                end = offset + total
+            else:
+                end = self.segment_extent(src, page, offset)
             data = self.source_page(src, page)[offset:end]
-            self.seg_map[key] = self.add_segment(data)
+            self.seg_map[key] = self.add_segment(data, kind)
         return self.seg_map[key]
 
     def add_page(self, uncompressed, compressed, flags=3):
@@ -209,14 +224,12 @@ class ResourceBuilder:
         e['DefinitionDataOffset'] = new_off if n else 0
         if e['SegmentIndex'] >= 0:
             s = copy.deepcopy(src.play['Sections'][e['SegmentIndex']])
-            if s['RequiredSizeIndex'] >= 0 or s['OptionalSizeIndex'] >= 0:
-                # subpage tables: offsets within the whole page; keep the page whole
-                if s['RequiredPageIndex'] >= 0: s['RequiredPageIndex'] = self.copy_page(src, s['RequiredPageIndex'])
-                if s['OptionalPageIndex'] >= 0: s['OptionalPageIndex'] = self.copy_page(src, s['OptionalPageIndex'])
-            elif s['RequiredPageIndex'] >= 0:
-                s['RequiredPageIndex'], s['RequiredSegmentOffset'] = self.copy_segment(src, s['RequiredPageIndex'], s['RequiredSegmentOffset'])
+            if s['RequiredPageIndex'] >= 0:
+                s['RequiredPageIndex'], s['RequiredSegmentOffset'] = self.copy_segment(
+                    src, s['RequiredPageIndex'], s['RequiredSegmentOffset'], 'required', s['RequiredSizeIndex'])
             if s['OptionalPageIndex'] >= 0:
-                s['OptionalPageIndex'], s['OptionalSegmentOffset'] = self.copy_segment(src, s['OptionalPageIndex'], s['OptionalSegmentOffset'])
+                s['OptionalPageIndex'], s['OptionalSegmentOffset'] = self.copy_segment(
+                    src, s['OptionalPageIndex'], s['OptionalSegmentOffset'], 'optional', s['OptionalSizeIndex'])
             s['RequiredSizeIndex'] = self.copy_subpage(src, s['RequiredSizeIndex'])
             s['OptionalSizeIndex'] = self.copy_subpage(src, s['OptionalSizeIndex'])
             self.sections.append(s)

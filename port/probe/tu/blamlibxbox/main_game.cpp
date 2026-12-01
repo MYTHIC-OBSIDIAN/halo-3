@@ -839,6 +839,10 @@ void main_game_reset_map(bool reset_random_seed)
 // @address 0x119a3f0 g_main_game_previous_game_mode
 long g_main_game_previous_game_mode;
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+static long main_game_load_scenario_failed_step; // PC: for the log line when loading fails
+#endif
 // @address 0x1e3a10 main_game_load_scenario
 extern "C" unsigned char main_game_load_scenario(game_options *options)
 {
@@ -882,8 +886,17 @@ extern "C" unsigned char main_game_load_scenario(game_options *options)
     if ((unsigned char)phase != 0) {
         main_game_physical_memory_stage_push();
         main_game_globals.status = 1;
+#if !defined(_XBOX) || defined(__clang__)
+        main_game_load_scenario_failed_step = 1;
+#endif
         if (scenario_tags_try_and_load(options->campaign_id, options->map_id, path) != 0) {
+#if !defined(_XBOX) || defined(__clang__)
+            main_game_load_scenario_failed_step = 2;
+#endif
             unsigned long populate = main_game_initialize_map_resources(options);
+#if !defined(_XBOX) || defined(__clang__)
+            if (populate & 1) main_game_load_scenario_failed_step = 3;
+#endif
             main_game_globals.status = 2;
             csstrnzcpy(main_game_globals.scenario_path, path, sizeof(main_game_globals.scenario_path));
             if ((populate & 1) != 0) {
@@ -919,6 +932,15 @@ extern "C" unsigned char main_game_load_scenario(game_options *options)
             main_game_globals.status = 0;
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (!result) {
+        // PC: say which step failed before the game stops (the 360 shows only the disc error)
+        port_write_error(!phase ? "port: map load: the map could not be loaded from its cache file\n"
+            : main_game_load_scenario_failed_step == 1 ? "port: map load: the map's tags could not be loaded\n"
+            : main_game_load_scenario_failed_step == 2 ? "port: map load: the map's resources could not be initialized\n"
+            : "port: map load: the map's zone set's resources could not be loaded\n");
+    }
+#endif
     if (!result)
         main_halt_and_display_errors();
     input_abstraction_globals.last_update_milliseconds = GetTickCount();

@@ -142,6 +142,9 @@ class Converter:
         self.finish_scripts()
         bsps = [k for k in self.w.tag_index if k[0] == 'sbsp']
         z, p = self.rb.build_tags(len(self.w.tags), bsps, self.scenario[1])
+        scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
+        z['MapId'] = scnr['MapId']                 # the zone tag names its map (it came from the donor's)
+        z['CampaignId'] = scnr.get('CampaignId', -1)
         for k, i in self.w.tag_index.items():
             if k[0] == 'zone': self.w.tags[i][2] = z
             if k[0] == 'play': self.w.tags[i][2] = p
@@ -212,7 +215,7 @@ class Converter:
         sec = -1
         if required or optional:
             rp, ro = self.rb.add_segment(required) if required else (-1, -1)
-            op, oo = self.rb.add_segment(optional) if optional else (-1, -1)
+            op, oo = self.rb.add_segment(optional, 'optional') if optional else (-1, -1)
             sec = self.rb.add_section(rp, ro, op, oo)
         return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls)
 
