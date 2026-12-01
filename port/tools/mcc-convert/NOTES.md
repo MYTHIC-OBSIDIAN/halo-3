@@ -130,6 +130,9 @@
   resource there was registered as the BSP's collision and its null root crashed collision_model_instance_list_fixup;
   retail's equivalent is a null resource entry. Resource Flags/Unknown1 as retail: collision Flags 4; textures with
   an optional segment Unknown1 3.
+- Range 5 is read-only after load as well: groups whose blocks the game writes at load (retail keeps those blocks in
+  range 3: scnr script expressions/strings, mopp codes, sbsp clusters/physics, pixl/vtsh shaders, havok shapes, sncl,
+  skya) go wholly to range 3 (mapfile.WRITABLE_GROUPS); writing the script expressions in range 5 crashed.
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next
