@@ -1,6 +1,7 @@
 // PC override (port/probe/tu): maps converted from Halo 3 MCC by port/tools/mcc-convert carry no Bungie RSA
 // signature (they cannot); their header's signature[] begins with the converter's marker instead, and for them the
-// signature checks of the header and of the loaded tag sections are skipped. Retail maps are verified as on the 360.
+// signature checks of the header and of the loaded tag sections are skipped, and a converted multiplayer map may be
+// as large as the slots cache_files_windows.cpp keeps for it. Retail maps are verified as on the 360.
 // blamlibxbox/cache_files.obj: from the records 0x82308 0x87af0 0xf17b8 0x1a0e60 0x1a1060 0x1a10b0 0x1a11d0 0x1a17e8 0x1a18d0 0x1a1948 0x1a19d0 0x1a1a30 0x1a1b68 0x1a1c60 0x1a1cf0 0x1f04d8 0x1f5de0 0x1f5e98 0x219bc0 0x2af458
 // @flags /TP /O2 /Oc
 #include "game/game_engine_waypoint_constants.h"
@@ -515,6 +516,7 @@ static __forceinline void cache_files_header_construct(s_cache_file_header *head
 }
 #if !defined(_XBOX) || defined(__clang__)
 // PC: "MCC->360 CONVERTED MAP (UNSIGNED)" at the start of signature[] (port/tools/mcc-convert/mapfile.py MARKER)
+extern "C" const unsigned long k_converted_map_slot_size; // cache_files_windows.cpp
 static bool cache_file_header_is_converted_map(const s_cache_file_header *header)
 {
     static const char k_marker[] = "MCC->360 CONVERTED MAP (UNSIGNED)";
@@ -648,6 +650,11 @@ bool cache_file_header_verify(const s_cache_file_header *game_state_header, cons
                 if (game_state_header->scenario_type >= 0 && game_state_header->scenario_type < 5)
                 {
                     maximum_size = (long)cache_file_get_max_file_size(game_state_header->scenario_type);
+#if !defined(_XBOX) || defined(__clang__)
+                    // PC: a converted multiplayer map may fill the larger slots kept for it (cache_files_windows.cpp)
+                    if (game_state_header->scenario_type == _scenario_type_multiplayer && cache_file_header_is_converted_map(game_state_header))
+                        maximum_size = (long)k_converted_map_slot_size;
+#endif
                     if (game_state_header->file_size > maximum_size)
                         message.print("was too large for its scenario type (%d, should be within [0, %d])", game_state_header->file_size, maximum_size);
                     else if (strlen(game_state_header->name) >= 32)

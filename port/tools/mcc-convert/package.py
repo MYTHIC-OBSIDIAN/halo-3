@@ -28,7 +28,7 @@ def wide(text, n):
 
 
 def mapinfo(map_id, name, description, image_base, scenario_file, sort_order, min_players=2, max_players=16):
-    p = struct.pack('>II', map_id, 1 << 6)                      # flags: multiplayer
+    p = struct.pack('>II', map_id, 0xcc)                        # flags: as the 360 DLC maps' .mapinfo (multiplayer)
     p += b''.join(wide(name, 32) for _ in range(12))
     p += b''.join(wide(description, 128) for _ in range(12))
     p += image_base.encode('latin-1').ljust(256, b'\0')
