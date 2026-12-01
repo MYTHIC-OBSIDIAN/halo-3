@@ -66,7 +66,13 @@ def encode(fmt, els):
     if fmt == 4:
         return struct.pack('<2H', *els[0])
     if fmt == 6:
-        return struct.pack('<5I', *[e[0] for e in els])
+        # static per-vertex lighting: 5 SH coefficients of 4 bytes, BYTE4N on the 360; MCC keeps each byte biased
+        # like the PRT data (s + 127, or s + 126 below zero). Copied raw, the DC terms read negative (black) and the
+        # w terms large (overbright): Icebox's instanced geometry is all lit this way.
+        out = b''
+        for e in els:
+            out += bytes(((b - 127) if b >= 127 else (b - 126)) & 0xff for b in e[0].to_bytes(4, 'little'))
+        return out
     if fmt == 10:
         # MCC keeps each coefficient biased (s + 127, or s + 126 below zero); the 360 a signed byte
         return bytes(((b - 127) if b >= 127 else (b - 126)) & 0xff for b in els[0])

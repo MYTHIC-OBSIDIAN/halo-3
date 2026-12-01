@@ -219,3 +219,10 @@
 - /tmp-style check: a Python port of hkMoppSphereVirtualMachine (opcodes per phys_bvh_commands.h) hits every
   sampled floor surface of retail sidewinder and of Icebox.
 - Still open on Icebox: very bright light blooms, dark floor patches, some broken textures.
+
+## Per-vertex lighting (2026-12-01)
+- Icebox played but looked wrong: blown-out and black surfaces. All 1451 of its instanced-geometry instances are lit
+  by static per-vertex lighting buffers (vertex format 6: 5 SH coefficients, BYTE4N on the 360), copied raw.
+  MCC biases each byte like the PRT data (s + 127, s + 126 below zero). Per coefficient/component means, retail
+  (snowbound, guardian) vs MCC unbiased vs MCC raw: retail DC terms +50..+107 with w -13..-35; MCC unbiased
+  +57..+115, w -5..-14; MCC raw -69..-14 with w +44..+105 (black, and overbright). geomconv now unbiases them.
