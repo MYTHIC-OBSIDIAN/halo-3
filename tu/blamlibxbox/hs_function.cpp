@@ -13761,6 +13761,12 @@ void hs_print_evaluate(short function_index, long thread_index, bool initialize)
 {
     hs_value *arguments = (hs_value *)hs_macro_function_evaluate(function_index, thread_index, initialize);
     if (arguments) {
+#if !defined(_XBOX) || defined(__clang__)
+        {
+            extern void game_log_script_print(const char *text);
+            game_log_script_print(arguments[0].string_value);
+        }
+#endif
         
         hs_return(thread_index, 0);
     }
@@ -16088,7 +16094,13 @@ void scenery_animation_start_evaluate(short function_index, long thread_index, b
 {
     hs_value *arguments = (hs_value *)hs_macro_function_evaluate(function_index, thread_index, initialize);
     if (arguments) {
+#if !defined(_XBOX) || defined(__clang__)
+        extern void game_log_scenery_animation_start(long scenery_index, long graph_index, long animation_name, bool started);
+        game_log_scenery_animation_start(arguments[0].long_value, arguments[1].long_value, arguments[2].long_value,
+            scenery_animation_start_private(arguments[0].long_value, arguments[1].long_value, arguments[2].long_value, 0, -1, true, false));
+#else
         scenery_animation_start_private(arguments[0].long_value, arguments[1].long_value, arguments[2].long_value, 0, -1, true, false);
+#endif
         hs_return(thread_index, 0);
     }
 }

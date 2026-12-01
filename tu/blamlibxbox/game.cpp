@@ -2234,6 +2234,25 @@ static void game_tick_log_players()
     }
 }
 
+// Diagnostics for converted maps: what scenario scripts print, and the scenery animations they start (MCC maps animate
+// scenery from scripts: Icebox's train and hornet).
+void game_log_script_print(const char *text)
+{
+    c_static_string<256> line;
+    line.print("port: script print at game time %ld: %s\n", game_time_globals ? game_time_globals->time : -1L,
+        text ? text : "(null)");
+    port_write_error(line.get_string());
+}
+
+void game_log_scenery_animation_start(long scenery_index, long graph_index, long animation_name, bool started)
+{
+    c_static_string<256> line;
+    line.print("port: script scenery_animation_start at game time %ld: scenery %08lx graph %08lx animation %08lx: %s\n",
+        game_time_globals ? game_time_globals->time : -1L, (unsigned long)scenery_index, (unsigned long)graph_index,
+        (unsigned long)animation_name, started ? "started" : "failed");
+    port_write_error(line.get_string());
+}
+
 // Diagnostics for converted maps: logs a player's unit dying, with the damage type unit_died was given.
 void game_log_player_death(long unit_index, long damage_type)
 {

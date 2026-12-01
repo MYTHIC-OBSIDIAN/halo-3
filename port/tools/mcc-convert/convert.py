@@ -139,6 +139,7 @@ class Converter:
             self.w.tags = [t for t in self.w.tags if t[2] is not None or t[0] in ('zone', 'play')]
             self.w.tag_index = {(t[0], t[1]): i for i, t in enumerate(self.w.tags)}
         self.finish_scripts()
+        self.simulation_definition_table()
         bsps = [k for k in self.w.tag_index if k[0] == 'sbsp']
         z, p = self.rb.build_tags(len(self.w.tags), bsps, self.scenario[1])
         for path, parent in getattr(self.rb, 'unavailable', []):
@@ -443,6 +444,26 @@ class Converter:
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
         self.forge_palette_360_only(t)
         return t
+
+    def simulation_definition_table(self):
+        """scenario.simulation_definition_table: the tags the simulation sends by index (12 bits) instead of datum
+        (simulation_write/read_definition_index, a binary search with a 32-bit a - b compare). Built when a map is
+        compiled, so MCC's scenario has none; empty, every Forge spawn request decoded to definition -1 and placing an
+        object crashed in game_engine_sandbox_find_placement_point. Retail lists every object tag (any group
+        derived from obje), effect and damage effect, sorted by datum as a signed long (sidewinder: 1523 entries)."""
+        obj = {g[0] for g in self.donor.groups if 'obje' in g}
+        obj |= {'obje', 'bipd', 'bloc', 'crea', 'ctrl', 'efsc', 'eqip', 'gint', 'mach', 'proj', 'scen', 'ssce', 'term',
+                'vehi', 'weap', 'effe', 'jpt!'}
+        signed = lambda v: v - (1 << 32) if v >= 1 << 31 else v
+        datums = sorted((self.w.datum(i) for i, (g, n, tree) in enumerate(self.w.tags) if g in obj and tree is not None),
+                        key=signed)
+        if len(datums) >= 4095:
+            raise ValueError('simulation definition table: %d tags, the simulation sends 12 bits' % len(datums))
+        if datums and signed(datums[-1]) - signed(datums[0]) >= 1 << 31:
+            raise ValueError('simulation definition table: datums span more than a 32-bit compare orders')
+        scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
+        scnr['SimulationDefinitionTable'] = [{'Tag': d} for d in datums]
+        note('simulation definition table', len(datums))
 
     def forge_palette_360_only(self, t):
         """Forge (sandbox) palettes keep only objects taken from 360 maps, once each: MCC-only objects, entries whose

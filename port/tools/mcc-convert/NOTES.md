@@ -259,3 +259,16 @@
   page by offset; the converter had packed copied sound segments into deflated pages (149 required, 101 optional).
   resources.add_segment kind 'stored': each sound segment (sound_resource_definition) gets an uncompressed page of
   its own. Icebox now: 149 + 2122 required and optional sound pages, all codec -1; no chunk past its data.
+
+## Simulation definition table; scripted scenery (2026-12-01)
+- Placing a Forge object crashed in game_engine_sandbox_find_placement_point reading tag -1: the simulation sends
+  an object definition as a 12-bit index into scenario.simulation_definition_table (bsearch, 32-bit a - b compare),
+  built when a map is compiled; MCC's scenario has none, so every spawn decoded to -1. Retail lists every tag of an
+  obje-derived group plus effe and jpt!, sorted by datum as a signed long (sidewinder 1523 with duplicates).
+  convert.simulation_definition_table builds it from the final tag list: Icebox 1564 entries, all 137 Forge palette
+  objects in it.
+- Icebox's train and hornet are animated by its scripts (s3d_turf_main wakes trainmoveloop and hornetanimcontrol;
+  hornetanimselect: scenery_animation_start hornet_01 ... hornet1/hornet2 after a 1200-1500 tick wait). Scripts,
+  opcodes, the hlmt -> jmad chain, animation names and playback data all match MCC; MCC's
+  object_set_custom_animation_speed maps to the 360's unit_set_animation_speed (any animated object). The port now
+  logs script prints and scenery_animation_start results ("port: script ...") to find what fails at run time.
