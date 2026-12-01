@@ -142,6 +142,8 @@ class Converter:
         self.finish_scripts()
         bsps = [k for k in self.w.tag_index if k[0] == 'sbsp']
         z, p = self.rb.build_tags(len(self.w.tags), bsps, self.scenario[1])
+        for path, parent in getattr(self.rb, 'unavailable', []):
+            note('resource in campaign.map (no copy of it; dropped)', parent)
         scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
         z['MapId'] = scnr['MapId']                 # the zone tag names its map (it came from the donor's)
         z['CampaignId'] = scnr.get('CampaignId', -1)

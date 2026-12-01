@@ -120,6 +120,9 @@
 - Header timestamp (0x16c, FILETIME low word first): the game keeps a map copied to a cache slot for as long as
   the source's header timestamp matches the copy's (cache_files_windows.cpp), so each conversion writes its own;
   with the donor's, every later Icebox build was ignored for the first copied one.
+- Multiplayer maps load only mainmenu.map and shared.map as shared maps; resources a campaign map keeps in
+  campaign.map are copied in from a copy of campaign.map (resources.SHARED_COPIES) or dropped (Icebox: 87, mostly
+  the Phantom, campaign equipment and crates).
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next

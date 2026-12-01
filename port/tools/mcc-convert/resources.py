@@ -58,6 +58,29 @@ class Source:
         self.shared_paths = [sf['MapPath'].split(b'\0')[0].decode() for sf in self.play['SharedFiles']]
 
 
+# the shared maps a multiplayer map's pages may live in (loaded with every multiplayer map); a resource a campaign map
+# keeps in campaign.map has to be copied into the converted map, from a copy of campaign.map (SHARED_COPIES)
+MULTIPLAYER_SHARED = {'maps\\mainmenu.map', 'maps\\shared.map'}
+SHARED_COPIES = {'maps\\campaign.map': ['/home/claude/h3maps/req/campaign.map', '/home/claude/h3maps/campaign.map']}
+
+
+class SharedFileSource:
+    """a shared map's pages read as a source's own (BlockAddress is relative to its resource section)"""
+    def __init__(self, path):
+        import mmap
+        self.path = path
+        f = open(path, 'rb')
+        self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        u = lambda o: struct.unpack_from('>I', self.m, o)[0]
+        self.res_off = (u(0x47c + 8) + u(0x46c + 4)) & 0xffffffff
+
+    def page(self, p):
+        import zlib
+        a = self.res_off + p['BlockAddress']
+        blob = bytes(self.m[a:a + p['CompressedBlockSize']])
+        return blob if p['CompressionCodecIndex'] == -1 else zlib.decompress(blob, -15)
+
+
 class ResourceBuilder:
     def __init__(self, writer, donor_source):
         self.w = writer
@@ -182,7 +205,7 @@ class ResourceBuilder:
         """a local page's segment cut out and put into a new page; shared pages are referenced. A segment with a
         subpage table is its TotalSize long (its subpages' offsets are from the segment's start)."""
         p = src.play['Pages'][page]
-        if p['SharedCacheIndex'] != -1:
+        if p['SharedCacheIndex'] != -1 and src.shared_paths[p['SharedCacheIndex']] in MULTIPLAYER_SHARED:
             return self.copy_page(src, page), offset
         key = (src.c.path, page, offset)
         if not hasattr(self, 'seg_map'): self.seg_map = {}
@@ -192,7 +215,10 @@ class ResourceBuilder:
                 end = offset + total
             else:
                 end = self.segment_extent(src, page, offset)
-            data = self.source_page(src, page)[offset:end]
+            if p['SharedCacheIndex'] != -1:
+                data = self.shared_copy(src.shared_paths[p['SharedCacheIndex']]).page(p)[offset:end]
+            else:
+                data = self.source_page(src, page)[offset:end]
             self.seg_map[key] = self.add_segment(data, kind)
         return self.seg_map[key]
 
@@ -215,10 +241,35 @@ class ResourceBuilder:
         return len(self.sections) - 1
 
     # -------- resources
+    def shared_copy(self, path):
+        """a local copy of a shared map a multiplayer map does not load, or None"""
+        import os
+        if not hasattr(self, 'shared_copies'): self.shared_copies = {}
+        if path not in self.shared_copies:
+            found = [f for f in SHARED_COPIES.get(path, []) if os.path.exists(f)]
+            self.shared_copies[path] = SharedFileSource(found[0]) if found else None
+        return self.shared_copies[path]
+
+    def resource_available(self, src, index):
+        """False when a resource's pages are in a shared map multiplayer maps do not load and there is no copy of it"""
+        e = src.zone['TagResources'][index]
+        if e['SegmentIndex'] < 0: return True
+        sec = src.play['Sections'][e['SegmentIndex']]
+        for k in ('RequiredPageIndex', 'OptionalPageIndex'):
+            if sec[k] < 0: continue
+            sh = src.play['Pages'][sec[k]]['SharedCacheIndex']
+            if sh != -1 and src.shared_paths[sh] not in MULTIPLAYER_SHARED and self.shared_copy(src.shared_paths[sh]) is None:
+                return False
+        return True
+
     def copy_resource(self, src, index):
         """a 360 map's resource (by TagResources index); returns its datum in the new map"""
         key = (src.c.path, index)
         if key in self.copied: return self.copied[key]
+        if not self.resource_available(src, index):
+            if not hasattr(self, 'unavailable'): self.unavailable = []
+            self.unavailable.append((src.c.path, tuple(src.zone['TagResources'][index]['ParentTag'])))
+            return 0xffffffff
         e = copy.deepcopy(src.zone['TagResources'][index])
         tname = src.zone['ResourceDefinitions'][e['ResourceTypeIndex']]['Name'] if e['ResourceTypeIndex'] >= 0 else None
         if tname is not None and tname not in self.type_index:

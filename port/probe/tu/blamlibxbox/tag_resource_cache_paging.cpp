@@ -247,6 +247,32 @@ extern "C" void tag_resource_paging_controller_reset(
 
 
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+// PC: a failed page's handle, flags, file offset, sizes and source (a local page's codec index, or a shared map's
+// page index | 0x80000000) in the log
+static void tag_resource_page_log_failure(c_tag_resource_page_datum page_datum, unsigned long flags)
+{
+    s_tag_resource_page_location location;
+    memset(&location, 0, sizeof(location));
+    page_datum.m_datum_handler->get_page_location(page_datum.m_handle, &location);
+    const unsigned long values[6] = { (unsigned long)page_datum.m_handle, flags, location.offset, location.size,
+        location.uncompressed_size, (unsigned long)location.hash_source_index };
+    static const char *const k_names[6] = { "page ", " flags ", " offset ", " size ", " uncompressed ", " source " };
+    char line[160];
+    unsigned long n = 0;
+    const char *prefix = "port: resources: ";
+    while (*prefix) line[n++] = *prefix++;
+    for (int k = 0; k < 6; k++) {
+        for (const char *t = k_names[k]; *t; t++) line[n++] = *t;
+        for (int shift = 28; shift >= 0; shift -= 4) line[n++] = "0123456789abcdef"[(values[k] >> shift) & 15];
+    }
+    line[n++] = '\n';
+    line[n] = 0;
+    port_write_error(line);
+}
+#endif
+
 // @address 0x2ab290 tag_resource_page_handle_pending_flags
 extern "C" void tag_resource_page_handle_pending_flags(c_tag_resource_error_receiver *pending_flag_receiver, c_tag_resource_page_datum page_datum)
 {
@@ -255,6 +281,9 @@ extern "C" void tag_resource_page_handle_pending_flags(c_tag_resource_error_rece
   if (b1) {
    bool b2 = p->io_references >= 3;
    if (b2) {
+#if !defined(_XBOX) || defined(__clang__)
+    tag_resource_page_log_failure(page_datum, p->flags);   // PC: which page failed, in the log
+#endif
     pending_flag_receiver->report_page_failure();
     if ((p->flags & 2) != 0) {
       pending_flag_receiver->report_read_failure();
