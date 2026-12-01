@@ -41,7 +41,13 @@
   "sound\\levels\\multi\\s3d_turf\\water_splash\\water_splash": "sound\\levels\\riverworld\\sound_scenery\\water_brook\\water_brook",
   "sound\\levels\\multi\\s3d_turf\\water_splash_metal\\water_splash_metal": "sound\\levels\\deadlock\\sound_scenery\\drips\\drips",
   "sound\\levels\\010_jungle\\sound_scenery\\distant_gunfire\\distant_gunfire": "sound\\levels\\zanzibar\\zanzibar_sound_scenery\\zanzibar_distant_battle\\zanzibar_distant_battle",
-  "sound\\levels\\dlc\\ghosttown\\sound_scenery\\spooky_tubes\\spooky_tubes": "sound\\levels\\dlc\\ghosttown\\ghosttown_int\\ghosttown_int_tubes"
+  "sound\\levels\\dlc\\ghosttown\\sound_scenery\\spooky_tubes\\spooky_tubes": "sound\\levels\\dlc\\ghosttown\\ghosttown_int\\ghosttown_int_tubes",
+  "sound\\levels\\multi\\s3d_edge\\amb_cave_dry\\amb_cave_dry": "sound\\levels\\dlc\\sidewinder\\sidewinder_caves\\sidewinder_caves_no_bats",
+  "sound\\levels\\multi\\s3d_edge\\amb_edge_open_air\\amb_edge_open_air": "sound\\levels\\dlc\\sidewinder\\sidewinder_ext\\sidewinder_ext",
+  "sound\\levels\\multi\\s3d_edge\\amb_edge_waterfall\\amb_edge_waterfall": "sound\\levels\\riverworld\\sound_scenery\\waterfall_far\\waterfall_far",
+  "sound\\levels\\multi\\s3d_edge\\amb_sentinel_room\\amb_sentinel_room": "sound\\levels\\dlc\\descent\\sentinel_big_spooky\\sentinel_big_spooky",
+  "sound\\levels\\multi\\s3d_edge\\amb_tech_room\\amb_tech_room": "sound\\levels\\dlc\\fortress\\forerunner_int\\forerunner_int",
+  "sound\\vehicles\\pelican\\pelican_engine_left\\pelican_engine_left_waterfall": "sound\\vehicles\\pelican\\pelican_engine_left\\pelican_engine_left"
  },
  "snd!": {
   "sound\\levels\\multi\\s3d_turf\\sparks_large\\sparks_large": "sound\\visual_fx\\sparks_medium",

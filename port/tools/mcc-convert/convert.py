@@ -8,7 +8,7 @@ MCC map. See NOTES.md.
 import collections, copy, json, os, struct, sys, time
 sys.path.insert(0, '/home/claude/mcc/conv')
 from caches import Cache
-from mccres import MccResources
+from mccres import MccResources, SharedVersionMismatch
 from mapfile import MapWriter
 from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
@@ -240,6 +240,7 @@ class Converter:
         handler = getattr(self, 'mcc_' + g.replace(' ', '_').replace('!', '_'), None)
         if g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
             handler = self.shaders.convert
+        self.clear_undefined_blocks(ref, tree)
         if handler is not None:
             tree = handler(ref, tree)
         else:
@@ -247,6 +248,24 @@ class Converter:
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
+
+    @staticmethod
+    def clear_undefined_blocks(ref, tree):
+        """Blocks the tag layouts leave undefined (TagTool NullBlock) read as records with no fields; written with
+        their count, the 360 tag got a bad block address (Burnout's 10 structure BSP weather polyhedra: the swapper
+        reported 0xa). The game never reads them (weather_polyhedra is only declared), so they are emptied."""
+        st = [tree]
+        while st:
+            v = st.pop()
+            if isinstance(v, dict):
+                for k, x in v.items():
+                    if isinstance(x, list) and x and all(isinstance(e, dict) and not e for e in x):
+                        note('undefined block emptied', (ref[0], k, len(x)))
+                        v[k] = []
+                    else:
+                        st.append(x)
+            elif isinstance(v, list):
+                st.extend(v)
 
     def drop_mcc_resources(self, ref, tree):
         st = [tree]
@@ -285,9 +304,14 @@ class Converter:
             if k >= len(hw): continue
             d = hw[k]['Gen3ResourceID'][0]
             mdd = self.mr.definition(d) if d != 0xffffffff else b''
+            segs = None
             if mdd and self.mr.entry(d)['SegmentIndex'] >= 0:
-                req, opt = self.mr.segments(d)
-                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, req, opt)
+                try:
+                    segs = self.mr.segments(d)
+                except SharedVersionMismatch:
+                    note('bitmap in another build of MCC shared.map (placeholder)', ref[1])
+            if segs is not None:
+                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs)
             else:
                 note('bitmap without data (placeholder)', ref[1])
                 dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)
@@ -419,9 +443,34 @@ class Converter:
         for e in E:
             if e['Flags'] != 0xBABA and e['Flags'] & 2 and not e['Flags'] & 1:
                 script_names.add(int.from_bytes(bytes(e['Data']), 'little') & 0xffff)
+        # MCC's mp_wake_script names its script by a string (value type 9: a script-string address); the 360's wake,
+        # which it maps to, takes a script reference (value type 10: the script's index, as retail: 0036ffff). Kept
+        # as a string, wake got a string offset for a script index and Icebox's train and hornet never woke.
+        wake_args = {}
+        script_index = {sc['ScriptName'].split(b'\0')[0].decode('latin-1'): k for k, sc in enumerate(t['Scripts'])}
+        strings = bytes(t.get('ScriptStrings') or b'')
+        nxt = lambda e: (e['NextExpressionHandle'][0] if isinstance(e['NextExpressionHandle'], tuple)
+                         else e['NextExpressionHandle']) & 0xffff
+        for i, e in enumerate(E):
+            if e['Flags'] == 0xBABA or e['Flags'] & 0x17 or fname.get(e['Opcode']) != 'mp_wake_script': continue
+            fn = int.from_bytes(bytes(e['Data']), 'little') & 0xffff
+            a = nxt(E[fn])
+            if a == 0xffff: continue
+            sa = E[a]['StringAddress']
+            name = strings[sa:strings.index(b'\0', sa)].decode('latin-1') if sa is not None and 0 <= sa < len(strings) else None
+            if name in script_index:
+                wake_args[a] = script_index[name]
+            else:
+                note('mp_wake_script of an unknown script', name)
         for i, e in enumerate(E):
             f = e['Flags']
             if f == 0xBABA: continue
+            if i in wake_args:
+                e['ValueType'] = {'Halo3Retail': 10} if isinstance(e['ValueType'], dict) else 10
+                e['Opcode'] = 10
+                e['Data'] = list(wake_args[i].to_bytes(2, 'big') + b'\xff\xff')
+                note('mp_wake_script argument made a script reference', wake_args[i])
+                continue
             vt = e['ValueType']['Halo3Retail'] if isinstance(e['ValueType'], dict) else e['ValueType']
             if i not in script_names and ((f & 1 and vt == 2) or (f & 0x17) == 0):
                 new = fmap.get(e['Opcode'])
@@ -469,17 +518,50 @@ class Converter:
         """Forge (sandbox) palettes keep only objects taken from 360 maps, once each: MCC-only objects, entries whose
         object was removed (a null object crashed Forge on entry) and duplicates left by substitutions go. Objects
         already placed in the map stay placed."""
+        retail = self.retail_forge_names()
         for key in [k for k in t if k.startswith('Sandbox') and isinstance(t[k], list)]:
             kept, seen = [], set()
             for e in t[key]:
                 o = e.get('Object')
                 r = (o[0], self.subs.get(o[1], o[1])) if o else None
                 why = ('no object' if r is None else 'removed' if r in self.removed else
-                       'MCC-only' if r not in self.S.where else 'duplicate' if r in seen else None)
+                       'MCC-only' if r not in self.S.where else
+                       'in no retail Forge palette' if '|'.join(r) not in retail['by_object'] else
+                       'duplicate' if r in seen else None)
                 if why:
                     note('Forge palette entry dropped (%s)' % why, (key, o[1] if o else None)); continue
+                # the menu shows the name through the game's text: an MCC-only name shows blank, so an entry takes
+                # the name retail Forge gives the object
+                name = e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
+                if name not in retail['names']:
+                    names = retail['by_object']['|'.join(r)]
+                    e['Name'] = max(names, key=names.get)
+                    note('Forge palette name from retail', (name, e['Name']))
                 seen.add(r); kept.append(e)
             t[key] = kept
+
+    def retail_forge_names(self):
+        """the names retail Forge palettes give their objects (every 360 multiplayer scenario's sandbox blocks)"""
+        path = '/home/claude/mcc/maps/forge_names.json'
+        if os.path.exists(path):
+            return json.load(open(path))
+        by_object, names = {}, set()
+        for p in self.S.order:
+            b = os.path.basename(p)
+            if b[0].isdigit(): continue
+            c = self.S.cache(p)
+            t = c.read_tag(c.index[[k for k in c.index if k[0] == 'scnr'][0]])
+            for key in [k for k in t if k.startswith('Sandbox') and isinstance(t[k], list)]:
+                for e in t[key]:
+                    n = e['Name'] if isinstance(e['Name'], str) else c.sid_str(e['Name'])
+                    names.add(n)
+                    if e['Object']:
+                        d = by_object.setdefault('|'.join(e['Object']), {})
+                        d[n] = d.get(n, 0) + 1
+        out = {'names': sorted(names), 'by_object': by_object}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        json.dump(out, open(path, 'w'), indent=0)
+        return out
 
     def finish_scripts(self):
         for e, kind, val in getattr(self, 'late', []):

@@ -272,3 +272,25 @@
   opcodes, the hlmt -> jmad chain, animation names and playback data all match MCC; MCC's
   object_set_custom_animation_speed maps to the 360's unit_set_animation_speed (any animated object). The port now
   logs script prints and scenery_animation_start results ("port: script ...") to find what fails at run time.
+
+## The other Halo Online maps (2026-12-01)
+- maps/maps.json: display name, map id (the MCC scenario's: 31, 700-711; no retail DLC id clashes), description
+  (the user's document, text after the dash; Burnout shortened to fit 127 characters, by the user's choice),
+  picture, players. maps/package_all.py packages each into its own zip. s3d_lockout is shown as Burnout.
+- Converted: Icebox, Edge, Burnout (lockout), Waterfall. Not yet: Diamondback (avalanche), Reactor, Skybridge, whose
+  collision BSPs are MCC 'large' ones the 360 format cannot hold: plane references are 15 bits (surfaces,
+  references, 3D nodes mask 0x7fff), 2D node links 15 bits. Diamondback 60153 distinct planes, Reactor 57998;
+  Skybridge's planes fit (12537) but it has 42706 2D nodes. Needs large-BSP support in the port or a rebuilt BSP.
+- MCC maps were saved against two builds of MCC's shared.map: Icebox / Edge / Waterfall against the 935.8 MB copy
+  we have, Burnout / Diamondback / Reactor / Skybridge against another (pages up to 938.6 MB). mccres detects it and
+  refuses those pages (SharedVersionMismatch); a bitmap that needs one gets a placeholder (Burnout: sparklenoisemap).
+- Bitmap format 28 (A16B16G16R16; H3 numbering skips Reach-only members): Xenos 16_16_16_16, the swizzle of retail
+  abgrfp16, unsigned fraction (texconv); checked by the port's converter.
+- Undefined (TagTool NullBlock) blocks are emptied: Burnout's 10 sbsp weather polyhedra were written with a bad
+  address; the game never reads weather_polyhedra.
+- Forge: entries keep only objects some retail Forge palette offers (dropping e.g. autoturret / invincibility /
+  invisibility equipment, never Forge items), and a name retail does not use takes the retail name for the object
+  (an MCC-only string id showed blank). maps/forge_names.json caches the retail names.
+- MCC's mp_wake_script names its script with a string (value type 9); the 360's wake wants a script reference
+  (type 10, index + ffff, as retail). Icebox's train and hornet scripts never woke. Icebox 2, Waterfall 7 calls.
+- Placeholders for 'bitmap without data' are bitmaps the MCC map itself strips (no type, data or pages).

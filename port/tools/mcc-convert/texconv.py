@@ -49,10 +49,14 @@ lib.halo3_bitmap_texture_sources.argtypes = [ctypes.POINTER(Desc), ctypes.c_int,
                                             ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(Sources)]
 
 FORMATS = json.load(open('/home/claude/mcc/out/d3dformats.json'))
+# formats no retail 360 map uses, so d3dformats.json (taken from the 360 maps) lacks them: A16B16G16R16 (bitmap format
+# 28, 16-bit unsigned channels): Xenos 16_16_16_16 (26), unsigned, fraction, with the channel swizzle of the retail
+# A16B16G16R16F (abgrfp16, 0x1a22aa5d); MCC's R16G16B16A16_UNORM keeps the same channel order in memory
+FORMATS.setdefault('28,0,0,0', 0x1a20001a)
 DIM = {0: 0, 1: 1, 2: 2, 3: 3}          # bitmap type: 2D, 3D, cube, array -> Xenos dimension
 BLOCK = {14: (4, 8), 15: (4, 16), 16: (4, 16), 33: (4, 16), 34: (4, 8), 35: (4, 8), 36: (4, 8), 37: (4, 8),
          38: (4, 16), 39: (1, 4), 0: (1, 1), 1: (1, 1), 2: (1, 2), 3: (1, 2), 6: (1, 2), 9: (1, 2), 10: (1, 4),
-         11: (1, 4), 12: (1, 4), 22: (1, 8), 31: (4, 8)}
+         11: (1, 4), 12: (1, 4), 22: (1, 8), 28: (1, 8), 31: (4, 8)}
 
 
 def d3dformat(fmt, curve, typ):
