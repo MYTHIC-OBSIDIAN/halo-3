@@ -34,6 +34,13 @@ PORT_HOST_IMPORT(int, VirtualProtect, 16, (void *address, __SIZE_TYPE__ size, un
 PORT_HOST_IMPORT(void *, GetModuleHandleA, 4, (const char *name));
 PORT_HOST_IMPORT(int, SetThreadContext, 8, (void *thread, const void *context));
 PORT_HOST_IMPORT(unsigned long, WaitForSingleObject, 8, (void *handle, unsigned long milliseconds));
+PORT_HOST_IMPORT(void *, CreateToolhelp32Snapshot, 8, (unsigned long flags, unsigned long process_id));
+PORT_HOST_IMPORT(int, Thread32First, 8, (void *snapshot, void *entry));
+PORT_HOST_IMPORT(int, Thread32Next, 8, (void *snapshot, void *entry));
+PORT_HOST_IMPORT(void *, OpenThread, 12, (unsigned long access, int inherit, unsigned long thread_id));
+PORT_HOST_IMPORT(int, CloseHandle, 4, (void *handle));
+PORT_HOST_IMPORT(unsigned long, GetCurrentProcessId, 0, (void));
+PORT_HOST_IMPORT(unsigned long, GetCurrentThreadId, 0, (void));
 
 __declspec(dllimport) char *__cdecl getenv(const char *name);
 __declspec(dllimport) int __cdecl atoi(const char *text);
@@ -302,6 +309,80 @@ static unsigned long __stdcall port_watchdog(void *parameter)
     return 0;
 }
 
+// stall: when no frame has been presented for 10 seconds (port_note_frame_presented, called on every present), every
+// thread of the process is sampled three times, 300 ms apart, and its frames written to the log, once per stall; the run
+// goes on. A black, frozen window with the game still ticking (sounds, the log) shows here which thread is stuck where.
+static volatile unsigned long port_frames_presented;
+
+void port_note_frame_presented(void)
+{
+    __atomic_add_fetch(&port_frames_presented, 1, __ATOMIC_RELAXED);
+}
+
+static void port_sample_all_threads(void)
+{
+    typedef struct { unsigned long size, usage, thread_id, owner_process_id; long base_priority, delta_priority;
+                     unsigned long flags; } port_thread_entry;
+    const unsigned long self = host_GetCurrentThreadId(), process = host_GetCurrentProcessId();
+    for (int sample = 0; sample < 3; sample++) {
+        void *snapshot = host_CreateToolhelp32Snapshot(4 /* TH32CS_SNAPTHREAD */, 0);
+        if (snapshot == (void *)-1)
+            return;
+        port_thread_entry entry;
+        entry.size = sizeof(entry);
+        for (int ok = host_Thread32First(snapshot, &entry); ok; entry.size = sizeof(entry), ok = host_Thread32Next(snapshot, &entry)) {
+            if (entry.owner_process_id != process || entry.thread_id == self)
+                continue;
+            void *thread = host_OpenThread(0x0002 | 0x0008 /* SUSPEND_RESUME | GET_CONTEXT */, 0, entry.thread_id);
+            if (thread == 0)
+                continue;
+            __attribute__((aligned(16))) unsigned char context[PORT_CONTEXT_SIZE] = {0};
+            *(unsigned long *)(context + PORT_CONTEXT_FLAGS_OFF) = PORT_CONTEXT_CONTROL;
+            if (host_SuspendThread(thread) != ~0ul) {
+                if (host_GetThreadContext(thread, context)) {
+                    char line[64];
+                    unsigned long n = 0, id = entry.thread_id;
+                    const char *t = "port: stall: thread ";
+                    while (*t) line[n++] = *t++;
+                    char digits[12]; int d = 0;
+                    do { digits[d++] = (char)('0' + id % 10); id /= 10; } while (id && d < 11);
+                    while (d) line[n++] = digits[--d];
+                    line[n++] = '\n'; line[n] = 0;
+                    port_write_error(line);
+                    port_write_frames(context);
+                }
+                host_ResumeThread(thread);
+            }
+            host_CloseHandle(thread);
+        }
+        host_CloseHandle(snapshot);
+        host_Sleep(300);
+    }
+}
+
+static unsigned long __stdcall port_stall_watch(void *parameter)
+{
+    (void)parameter;
+    unsigned long last = 0, still = 0;
+    int reported = 0;
+    for (;;) {
+        host_Sleep(1000);
+        const unsigned long now = __atomic_load_n(&port_frames_presented, __ATOMIC_RELAXED);
+        if (now == 0 || now != last) {   // before the first frame (loading the game) nothing is watched
+            last = now;
+            still = 0;
+            reported = 0;
+            continue;
+        }
+        if (++still >= 10 && !reported) {
+            port_write_error("port: stall: no frame presented for 10 seconds; every thread's frames:\n");
+            port_sample_all_threads();
+            reported = 1;
+        }
+    }
+    return 0;
+}
+
 // PORT_WATCH: a thread's own debug registers are set from another thread, with the target suspended.
 static unsigned long __stdcall port_watch_arm(void *thread)
 {
@@ -373,6 +454,7 @@ void port_install_crash_handler(void)
     port_find_image();
     host_AddVectoredExceptionHandler(1, port_crash_handler);
     port_install_watch();
+    host_CreateThread(0, 0, port_stall_watch, 0, 0, 0);
     const char *seconds = getenv("PORT_WATCHDOG");
     if (seconds == 0 || atoi(seconds) <= 0)
         return;

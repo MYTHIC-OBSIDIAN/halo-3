@@ -148,3 +148,8 @@ void port_set_page_protection(void *address, unsigned long size, int access)
     int protect = access == PORT_ACCESS_NONE ? PROT_NONE : access == PORT_ACCESS_READ ? PROT_READ : PROT_READ | PROT_WRITE;
     mprotect((void *)first, end - first, protect);
 }
+
+// The stall watch is Windows-only (crash_windows.c); the present path calls this on both hosts.
+void port_note_frame_presented(void)
+{
+}

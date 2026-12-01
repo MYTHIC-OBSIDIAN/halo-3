@@ -5732,6 +5732,7 @@ extern "C" void vulkan_cmd_blit_to_swapchain(s_vulkan_backend *backend, s_vulkan
     backend->swapchain_layouts[image] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 }
 
+extern "C" void port_note_frame_presented(void);
 extern "C" VkResult vulkan_swapchain_present(s_vulkan_backend *backend)
 {
     uint32_t image = backend->present_image;
@@ -5747,6 +5748,7 @@ extern "C" VkResult vulkan_swapchain_present(s_vulkan_backend *backend)
     present.swapchainCount = 1;
     present.pSwapchains = &backend->swapchain;
     present.pImageIndices = &image;
+    port_note_frame_presented();   // port/sdk/runtime/crash_windows.c: the stall watch
     return backend->vk.vkQueuePresentKHR(backend->queue, &present);
 }
 
