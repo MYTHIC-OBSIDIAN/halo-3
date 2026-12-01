@@ -329,3 +329,16 @@
   (Edge and Waterfall skies). An MCC halogram with no 360 halogram template but a 360 shader template of the same
   albedo, self-illumination, blend mode and misc becomes that shader (rmsh, rmdf shaders\shader): Edge's and
   Waterfall's from_diffuse alpha-blended skies use sidewinder's _0_0_0_0_0_0_4_3_0_0.
+- Missing shader textures: a detail or bump map the MCC shader lacks takes the neutral default bitmap
+  (default_detail, default_vector), not a 360 sample shader's map (Burnout's lava terrain turned green). Moving to or
+  from albedo constant_color costs more in template matching (Burnout's lava falls were black slabs), MCC-only
+  terrain material options match their nearest 360 option, and soft fade no longer stops a halogram becoming a shader.
+- Per-mesh part visibility (MeshClusterVisibility) is dropped: converted, it culled parts in view (Diamondback's and
+  Reactor's missing floors and walls). With none the game draws every part of each visible cluster's mesh.
+- Pages shared between maps (shared.map's, which every converted map references): a converted map keeps only the
+  shared.map tags it uses, so two maps can know different subsets of one shared page's resources (Edge has the
+  warthog, Burnout does not; Waterfall the hornet, Edge does not). The port converts a page with the resources the
+  map that reads it knows, and a later map took the page over as it was: its own extra resources were still big
+  endian (Edge and Waterfall crashed decompressing an animation when loaded after another map). The port now records
+  which resources each page was converted with and reads a page again when the next map's differ
+  (port_resource_page_host_order_matches_view, tag_resource_page_relocated_to_disc_order).

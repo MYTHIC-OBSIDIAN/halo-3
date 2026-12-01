@@ -17,10 +17,26 @@ import rmroutes
 # Edge and Waterfall), then alpha test and self-illumination; the rest change shading detail.
 WEIGHTS = {
     # albedo, bump, alpha_test, specular_mask, material_model, environment, self_illumination, blend_mode, parallax, misc
-    'shader_templates': [3, 3, 10, 1, 2, 1, 6, 20, 1, 1],
+    'shader_templates': [3, 3, 5, 1, 2, 1, 6, 20, 1, 1],
     # albedo, self_illumination, blend_mode, misc, warp, overlay, edge_fade
     'halogram_templates': [3, 6, 20, 1, 1, 2, 4],
 }
+# albedo constant_color (2) draws one colour instead of the textures: from or to it costs much more (Burnout's lava
+# falls became black slabs on a constant colour the MCC shader had no value for)
+CONSTANT_ALBEDO_COST = 8
+# MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
+# dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
+# _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
+TERRAIN_MATERIAL_NEAREST = {3: 0, 4: 1, 5: 1, 6: 0, 7: 1}
+
+
+def neutral_texture(name):
+    """the default bitmap that leaves a missing detail or bump layer without effect, or None"""
+    if 'detail_bump' in name or name.startswith('bump_map') or '_bump_map' in name:
+        return 'shaders\\default_bitmaps\\bitmaps\\default_vector'
+    if 'detail_map' in name:
+        return 'shaders\\default_bitmaps\\bitmaps\\default_detail'
+    return None
 
 
 def _note():
@@ -65,6 +81,11 @@ class ShaderMapper:
                 if len(c) != ncat: continue
                 if weights:
                     d = sum(weights[i] for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
+                    if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
+                elif base.endswith('terrain_templates'):
+                    near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))
+                    d = sum((3 if i < 3 else 1) * (1 if c[i] != near[i] else 0) + (1 if c[i] == near[i] != head[i] else 0)
+                            for i in range(ncat)) + sum(1 for x in tail if x)
                 else:
                     d = sum((3 if i < 3 else 1) for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
                 if best is None or d < best[0]: best = (d, name)
@@ -88,7 +109,9 @@ class ShaderMapper:
         shaders (sidewinder's _0_0_0_0_0_0_4_3_0_0)."""
         if template is None or template[0] != 'rmt2' or 'halogram_templates' not in template[1]: return None
         v = tuple(int(x) for x in template[1].rpartition('\\')[2].strip('_').split('_'))
-        if len(v) < 7 or any(v[4:]): return None
+        # soft fade (MCC's ninth category) only softens where the card meets geometry: a halogram that has it is
+        # still drawn as the shader rather than as a 360 halogram of other blend or self-illumination
+        if len(v) < 7 or any(v[4:8]): return None
         if any(c == v[:7] for c, _ in self.h3.get('shaders\\halogram_templates', [])): return None
         name = 'shaders\\shader_templates\\_%d_0_0_0_0_0_%d_%d_0_%d' % (v[0], v[1], v[2], v[3])
         return ('rmt2', name) if ('rmt2', name) in self.conv.S.where else None
@@ -151,6 +174,11 @@ class ShaderMapper:
                 out = []
                 for n in hnames:
                     if n in have: out.append(have[n])
+                    elif block == 'TextureConstants' and n in fallback and neutral_texture(n):
+                        # a detail or bump map the MCC shader lacks: the neutral default rather than another
+                        # map's (Burnout's lava terrain took a 360 map's detail maps and turned green)
+                        v = copy.deepcopy(fallback[n]); v['Bitmap'] = ('bitm', neutral_texture(n))
+                        out.append(v); note('shader texture neutral default', (ref[1], n))
                     elif n in fallback:
                         out.append(copy.deepcopy(fallback[n])); note('shader parameter from a 360 shader', (ref[1], n))
                     else:

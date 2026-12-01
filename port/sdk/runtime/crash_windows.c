@@ -41,6 +41,7 @@ PORT_HOST_IMPORT(void *, OpenThread, 12, (unsigned long access, int inherit, uns
 PORT_HOST_IMPORT(int, CloseHandle, 4, (void *handle));
 PORT_HOST_IMPORT(unsigned long, GetCurrentProcessId, 0, (void));
 PORT_HOST_IMPORT(unsigned long, GetCurrentThreadId, 0, (void));
+PORT_HOST_IMPORT(int, SetThreadStackGuarantee, 4, (unsigned long *stack_size_in_bytes));
 
 __declspec(dllimport) char *__cdecl getenv(const char *name);
 __declspec(dllimport) int __cdecl atoi(const char *text);
@@ -276,6 +277,8 @@ static long __stdcall port_crash_handler(void *exception_pointers)
     port_crash_reporting = 1;
     port_write_error("port: exception ");
     port_write_hex(code);
+    if (code == 0xc00000fd)
+        port_write_error(" (stack overflow)");
     if (code == 0xc0000005) {
         port_write_error(info[0] ? " writing " : " reading ");
         port_write_hex(info[1]);
@@ -452,6 +455,11 @@ static void port_install_watch(void)
 void port_install_crash_handler(void)
 {
     port_find_image();
+    // A stack overflow leaves its handler what the guarantee reserves (a page or two by default): too little for the
+    // report, which then faults into the game's own crash path and dies without a word. Reserve enough on the main
+    // thread, where the game loads and runs.
+    unsigned long guarantee = 0x10000;
+    host_SetThreadStackGuarantee(&guarantee);
     host_AddVectoredExceptionHandler(1, port_crash_handler);
     port_install_watch();
     host_CreateThread(0, 0, port_stall_watch, 0, 0, 0);
