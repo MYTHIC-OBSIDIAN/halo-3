@@ -14,7 +14,7 @@ from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
-import build360, shaders, sounds
+import build360, shaders, sounds, moppkeys
 
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
@@ -351,6 +351,13 @@ class Converter:
             dd, req, opt, fx, root = w.write_root(key, tr)
             t['CollisionBspResource']['Gen3ResourceID'] = (self.add_converted(ref, 'structure_bsp_tag_resources', dd, fx, [],
                                                                                root, req, opt),)
+        # the BSP's MOPP: surface keys in the 360 layout (moppkeys.py)
+        for mc in t['Physics']['CollisionMoppCodes']:
+            data = mc['Data']
+            raw = bytes((x['Value'] if isinstance(x, dict) else x) & 0xff for x in data)
+            new, n = moppkeys.convert_bsp_mopp(raw)
+            mc['Data'] = [({'Value': b} if isinstance(x, dict) else b) for x, b in zip(data, new)]
+            note('BSP MOPP surface keys rewritten for the 360', (ref, n))
         # surfaces, seams and pathfinding: in an MCC resource, in the 360 tag
         pf = self.structured(ref, t['PathfindingResource'], 'TagTool.Tags.Resources.StructureBspCacheFileTagResources', None)
         if pf is not None:

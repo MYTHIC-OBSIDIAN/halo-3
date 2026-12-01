@@ -207,3 +207,15 @@
 - convert.restore_stripped_resources takes such a resource from another 360 map that has the same tag with it
   (matched by position among the tag's resource references). Icebox: 5 restored (icicle from snowbound.map; snow
   decal, reference grids, alpha_grey50); monochrome_alpha_grid is stripped in every map and stays empty, as retail.
+
+## BSP MOPP shape keys (2026-12-01)
+- Icebox loads and plays; players fell through the floor at some spawns and died to the safe-zone ("Guardians")
+  damage below z -5.7 (logged: damage effect flags 4, 125). The collision BSP polygons were right (surface 24104 at
+  z 0 under the fall point); the BSP MOPP reached it, but with MCC's key: type 1 at bit 29 with the sink layer at
+  bit 26 (0x34000000 | surface), where the 360 reads index | sub << 16 | type << 29 (havok_shape_key.h).
+- moppkeys.convert_bsp_mopp rewrites the absolute key operands (TERM_REOFFSET32, TERM32) of reachable instructions:
+  2130 in Icebox. Instanced-geometry MOPPs use small local keys in both; type 2 (instance) keys match. Icebox has no
+  sink vertices (all sub 5); retail sidewinder gives sink surfaces keys sub 0-4.
+- /tmp-style check: a Python port of hkMoppSphereVirtualMachine (opcodes per phys_bvh_commands.h) hits every
+  sampled floor surface of retail sidewinder and of Icebox.
+- Still open on Icebox: very bright light blooms, dark floor patches, some broken textures.
