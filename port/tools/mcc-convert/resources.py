@@ -52,9 +52,15 @@ class Source:
         self.play = cache.read_tag(cache.index[pk])
         u = lambda o: struct.unpack_from('>I', cache.m, o)[0]
         self.res_off = (u(0x47c + 8) + u(0x46c + 4)) & 0xffffffff
-        zs = self.zone['ZonesOnlyZoneSetManifests'][0]
-        self.req, self.opt, self.stream = (bits(zs['RequiredResourcesBitVector']), bits(zs['OptionalResourcesBitVector']),
-                                           bits(zs['StreamedResourcesBitVector']))
+        # what the map loads in any of its zone sets (a campaign map's resources are spread over several; a resource
+        # in none, such as another language's dialogue, is not loaded)
+        self.req, self.opt, self.stream = set(), set(), set()
+        for zs in self.zone['ZonesOnlyZoneSetManifests']:
+            self.req |= set(bits(zs['RequiredResourcesBitVector']))
+            self.opt |= set(bits(zs['OptionalResourcesBitVector']))
+            self.stream |= set(bits(zs['StreamedResourcesBitVector']))
+        self.opt -= self.req
+        self.stream -= self.req | self.opt
         self.shared_paths = [sf['MapPath'].split(b'\0')[0].decode() for sf in self.play['SharedFiles']]
 
 

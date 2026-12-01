@@ -133,6 +133,9 @@
 - Range 5 is read-only after load as well: groups whose blocks the game writes at load (retail keeps those blocks in
   range 3: scnr script expressions/strings, mopp codes, sbsp clusters/physics, pixl/vtsh shaders, havok shapes, sncl,
   skya) go wholly to range 3 (mapfile.WRITABLE_GROUPS); writing the script expressions in range 5 crashed.
+- A copied resource is classed (required/optional/streamed) by every zone set of its source map: a campaign map's
+  resources are spread over many, and the first one alone left e.g. the flock rat's animations out of Icebox's
+  zone set, so they were never loaded and a spawning rat crashed (c_model_animation_graph::get_animation_data).
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next
