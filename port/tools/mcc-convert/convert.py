@@ -220,7 +220,11 @@ class Converter:
             rp, ro = self.rb.add_segment(required) if required else (-1, -1)
             op, oo = self.rb.add_segment(optional, 'optional') if optional else (-1, -1)
             sec = self.rb.add_section(rp, ro, op, oo)
-        return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls)
+        # as the 360's maps set them: a texture with an optional (high-res) segment has Unknown1 3, the others 1; the
+        # structure BSP's collision resource has Flags 4, every other resource 2
+        unknown1 = 3 if (type_name == 'bitmap_texture_interop_resource' and optional) else 1
+        flags = 4 if type_name == 'structure_bsp_tag_resources' else 2
+        return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls, flags=flags, unknown1=unknown1)
 
     def mcc_bitm(self, ref, t):
         hw = t.get('HardwareTextures', [])
@@ -248,7 +252,10 @@ class Converter:
         if d == 0xffffffff: return
         e = self.mr.entry(d)
         if self.mr.types[e['ResourceTypeIndex']] != 'render_geometry_api_resource_definition' or e['SegmentIndex'] < 0:
-            geo['Resource']['Gen3ResourceID'] = (self.rb.add_resource(ref, 'structure_bsp_tag_resources', b'', [], [], 0, -1),)
+            # no geometry to convert: no resource. (An empty structure_bsp_tag_resources resource here was registered
+            # as the BSP's collision and its null root crashed collision_model_instance_list_fixup.)
+            note('render geometry without an MCC geometry resource (none)', (ref, self.mr.types[e['ResourceTypeIndex']]))
+            geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
         dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req)

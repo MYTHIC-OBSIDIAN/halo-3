@@ -126,6 +126,10 @@
 - Tag memory ranges 1 and 5 are made read-only after load; the game writes the zone's DefinitionData (resource
   fixups) and the sound gestalt's runtime blocks, which retail keeps in range 2. The converter puts zone and ugh!
   wholly in range 2 (the zone in range 1 crashed in tag_resource_fixup_cache_data_references).
+- A geometry with no MCC render geometry resource gets no resource (null id). An empty structure_bsp_tag_resources
+  resource there was registered as the BSP's collision and its null root crashed collision_model_instance_list_fixup;
+  retail's equivalent is a null resource entry. Resource Flags/Unknown1 as retail: collision Flags 4; textures with
+  an optional segment Unknown1 3.
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next
