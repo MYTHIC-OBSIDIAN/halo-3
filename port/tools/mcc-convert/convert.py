@@ -1,0 +1,391 @@
+"""Convert an MCC Halo 3 multiplayer map into an Xbox 360 Halo 3 map for the PC port.
+
+usage: convert.py <mcc map> <out map> [donor 360 map name, default sidewinder]
+
+Tags the 360 maps have are taken from them (with their dependencies and resources); the rest is converted from the
+MCC map. See NOTES.md.
+"""
+import collections, copy, json, os, struct, sys, time
+sys.path.insert(0, '/home/claude/mcc/conv')
+from caches import Cache
+from mccres import MccResources
+from mapfile import MapWriter
+from resources import ResourceBuilder, Source
+from plan import Sources, load_subs, ref_iter, DONOR_ONLY
+from resview import ResourceReader, ResourceWriter, struct_key
+from layout import layouts
+import build360, shaders, sounds
+
+LOG = collections.Counter()
+EXAMPLES = collections.defaultdict(list)
+
+
+def note(kind, detail=None):
+    LOG[kind] += 1
+    if detail is not None and len(EXAMPLES[kind]) < 5: EXAMPLES[kind].append(detail)
+
+
+def map_refs(tree, fn):
+    """replace every (group, name) reference in place: fn(ref) -> new ref or None"""
+    st = [tree]
+    while st:
+        v = st.pop()
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], str) and isinstance(x[1], str) and len(x[0]) == 4:
+                    v[k] = fn(x)
+                elif isinstance(x, (dict, list)):
+                    st.append(x)
+        elif isinstance(v, list):
+            for k, x in enumerate(v):
+                if isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], str) and isinstance(x[1], str) and len(x[0]) == 4:
+                    v[k] = fn(x)
+                elif isinstance(x, (dict, list)):
+                    st.append(x)
+
+
+class Converter:
+    def __init__(self, mcc_path, donor='sidewinder'):
+        t0 = time.time()
+        self.mcc = Cache(mcc_path)
+        self.mr = MccResources(self.mcc)
+        self.S = Sources(donor)
+        self.donor_path = self.S.order[0]
+        self.donor = self.S.cache(self.donor_path)
+        self.w = MapWriter(self.donor)
+        self.sources = {}
+        self.rb = ResourceBuilder(self.w, self.source(self.donor_path))
+        self.subs = load_subs()
+        self.removed = set(tuple(x.split('|', 1)) for x in json.load(open('/home/claude/mcc/substitutions.json')).get('remove', []))
+        self.origin = {}        # (group, name) -> '360:path' | 'mcc'
+        self.queue = collections.deque()
+        self.shaders = shaders.ShaderMapper(self)
+        self.sounds = sounds.SoundMerger(self)
+        print('loaded in %.1fs' % (time.time() - t0))
+
+    def source(self, path):
+        if path not in self.sources:
+            self.sources[path] = Source(self.S.cache(path))
+        return self.sources[path]
+
+    # ---------------------------------------------------------------- deciding where a tag comes from
+    def want(self, ref, from_origin):
+        """the (possibly substituted) reference to keep for `ref` seen in a tag of `from_origin`"""
+        if ref is None: return None
+        g, n = ref
+        if from_origin == 'mcc':
+            if n in self.subs: n = self.subs[n]; ref = (g, n)
+            if ref in self.removed: note('removed reference', ref); return None
+            if g in ('rmt2', 'pixl', 'vtsh'):
+                return self.shaders.template_for(ref)
+            if g == 'jmad' and ref not in self.S.where:
+                note('MCC animation not converted yet (reference dropped)', ref); return None
+            if g in ('snd!', 'lsnd') and ref not in self.S.where:
+                note('MCC sound not converted yet (reference dropped)', ref); return None
+        if g in DONOR_ONLY and g != 'scnr':
+            k = [k for k in self.donor.index if k[0] == g]
+            return k[0] if k else None
+        if g in ('cmpu', 'rsod', 'Lbsp'):
+            return None
+        if ref not in self.origin:
+            if from_origin.startswith('360:'):
+                path = from_origin[4:]
+                if ref in self.S.cache(path).index:
+                    self.add(ref, from_origin)
+                else:
+                    note('missing 360 dependency', (from_origin, ref)); return None
+            else:
+                p = self.S.where.get(ref)
+                if p is not None: self.add(ref, '360:' + p)
+                elif ref in self.mcc.index: self.add(ref, 'mcc')
+                else: note('missing MCC tag', ref); return None
+        return ref
+
+    def add(self, ref, origin):
+        self.origin[ref] = origin
+        self.w.add_tag(ref[0], ref[1], None)
+        self.queue.append(ref)
+
+    # ---------------------------------------------------------------- building
+    def run(self, out):
+        t0 = time.time()
+        for i, g, n in self.donor.tags():
+            if g in DONOR_ONLY and g not in ('scnr', 'zone', 'play'):
+                self.add((g, n), '360:' + self.donor_path)
+        scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
+        self.scenario = scn
+        self.add(scn, 'mcc')
+        for g in ('zone', 'play'):
+            k = [k for k in self.donor.index if k[0] == g][0]
+            self.origin[k] = 'built'; self.w.add_tag(g, k[1], None)
+        done = 0
+        while self.queue:
+            ref = self.queue.popleft()
+            origin = self.origin[ref]
+            try:
+                tree = self.convert_tag(ref, origin)
+            except Exception as e:
+                import traceback
+                note('conversion failed', (ref, origin, repr(e)[:200]))
+                if LOG['conversion failed'] <= 3: traceback.print_exc()
+                tree = None
+            self.w.tags[self.w.tag_index[ref]][2] = tree
+            done += 1
+            if done % 2000 == 0: print('  %d tags (%d queued) %.0fs' % (done, len(self.queue), time.time() - t0))
+        # drop tags that failed
+        self.sounds.finish()
+        failed = [t for t in self.w.tags if t[2] is None and t[0] not in ('zone', 'play')]
+        for t in failed: note('tag dropped (not converted)', (t[0], t[1]))
+        if failed:
+            self.w.tags = [t for t in self.w.tags if t[2] is not None or t[0] in ('zone', 'play')]
+            self.w.tag_index = {(t[0], t[1]): i for i, t in enumerate(self.w.tags)}
+        self.finish_scripts()
+        bsps = [k for k in self.w.tag_index if k[0] == 'sbsp']
+        z, p = self.rb.build_tags(len(self.w.tags), bsps, self.scenario[1])
+        for k, i in self.w.tag_index.items():
+            if k[0] == 'zone': self.w.tags[i][2] = z
+            if k[0] == 'play': self.w.tags[i][2] = p
+        self.copy_locale()
+        info = self.w.write(out, map_name=os.path.basename(self.scenario[1]), scenario_path=self.scenario[1])
+        print('wrote %s: %d bytes, %d tags, %.0fs' % (out, info['size'], len(self.w.tags), time.time() - t0))
+        for k, v in sorted(LOG.items()): print('  %-34s %6d  %s' % (k, v, EXAMPLES.get(k, [])[:3]))
+        return info
+
+    def copy_locale(self):
+        """the donor's text (its matg language packs point into its locale section)"""
+        c = self.donor
+        laddr = struct.unpack_from('>I', c.m, 0x47c + 24)[0]
+        loff = (laddr + struct.unpack_from('>I', c.m, 0x46c + 12)[0]) & 0xffffffff
+        lsize = struct.unpack_from('>I', c.m, 0x480 + 24)[0]
+        self.w.locale = bytes(c.m[loff:loff + lsize])
+        for k, i in self.w.tag_index.items():
+            if k[0] == 'matg':
+                for lp in self.w.tags[i][2]['LanguagePacks']:
+                    for f in ('LocaleIndexTableAddress', 'LocaleDataIndexAddress'):
+                        if lp[f]: lp[f] = 0x30000000 + (lp[f] - laddr)
+
+    def convert_tag(self, ref, origin):
+        g, n = ref
+        if origin.startswith('360:'):
+            path = origin[4:]
+            c = self.S.cache(path)
+            tree = c.read_tag(c.index[ref])
+            if tree is None: return None
+            self.rb.remap_tree(self.source(path), tree)
+            if g == 'snd!' and path != self.donor_path:
+                self.sounds.merge(path, tree)
+            map_refs(tree, lambda r: self.want(r, origin))
+            return tree
+        # MCC
+        tree = self.mcc.read_tag(self.mcc.index[ref])
+        if tree is None:
+            note('MCC group without layout', g); return None
+        handler = getattr(self, 'mcc_' + g.replace(' ', '_').replace('!', '_'), None)
+        if g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
+            handler = self.shaders.convert
+        if handler is not None:
+            tree = handler(ref, tree)
+        else:
+            self.drop_mcc_resources(ref, tree)
+        if tree is not None:
+            map_refs(tree, lambda r: self.want(r, 'mcc'))
+        return tree
+
+    def drop_mcc_resources(self, ref, tree):
+        st = [tree]
+        while st:
+            v = st.pop()
+            if isinstance(v, dict):
+                if 'Gen3ResourceID' in v and isinstance(v['Gen3ResourceID'], tuple):
+                    if v['Gen3ResourceID'][0] != 0xffffffff:
+                        note('MCC resource not converted: ' + ref[0], ref)
+                        v['Gen3ResourceID'] = (0xffffffff,)
+                    continue
+                st.extend(v.values())
+            elif isinstance(v, list): st.extend(v)
+
+    # ---------------------------------------------------------------- MCC handlers
+    def page(self, data, cls='required'):
+        return data
+
+    def add_converted(self, parent, type_name, dd, fx, io, root, required=b'', optional=b'', cls='required'):
+        sec = -1
+        if required or optional:
+            rp, ro = self.rb.add_segment(required) if required else (-1, -1)
+            op, oo = self.rb.add_segment(optional) if optional else (-1, -1)
+            sec = self.rb.add_section(rp, ro, op, oo)
+        return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls)
+
+    def mcc_bitm(self, ref, t):
+        hw = t.get('HardwareTextures', [])
+        for k, img in enumerate(t['Images']):
+            img['XboxFlags'] = 2 | 16
+            img['RuntimeTagBaseAddress'] = 0
+            if k >= len(hw): continue
+            d = hw[k]['Gen3ResourceID'][0]
+            mdd = self.mr.definition(d) if d != 0xffffffff else b''
+            if mdd and self.mr.entry(d)['SegmentIndex'] >= 0:
+                req, opt = self.mr.segments(d)
+                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, req, opt)
+            else:
+                note('bitmap without data (placeholder)', ref[1])
+                dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)
+            if split: img['XboxFlags'] |= 32
+            interop = [{'Address': (root,), 'ResourceStructureTypeIndex': self.rb.interop_index('s_tag_d3d_texture')}]
+            hw[k]['Gen3ResourceID'] = (self.add_converted(ref, 'bitmap_texture_interop_resource', dd, fx, interop, root,
+                                                          prim, sec),)
+        t['InterleavedHardwareTextures'] = []
+        return t
+
+    def geometry(self, ref, geo):
+        d = geo['Resource']['Gen3ResourceID'][0]
+        if d == 0xffffffff: return
+        e = self.mr.entry(d)
+        if self.mr.types[e['ResourceTypeIndex']] != 'render_geometry_api_resource_definition' or e['SegmentIndex'] < 0:
+            geo['Resource']['Gen3ResourceID'] = (self.rb.add_resource(ref, 'structure_bsp_tag_resources', b'', [], [], 0, -1),)
+            return
+        req, _ = self.mr.segments(d)
+        dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req)
+        geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
+                                                                root, seg),)
+
+    def mcc_mode(self, ref, t):
+        self.geometry(ref, t['Geometry'])
+        return t
+
+    def mcc_decs(self, ref, t):
+        self.drop_mcc_resources(ref, t)
+        return t
+
+    def structured(self, ref, holder, cls_mcc, cls_360, transform=None):
+        d = holder['Gen3ResourceID'][0]
+        if d == 0xffffffff: return None
+        e = self.mr.entry(d)
+        req, opt = self.mr.segments(d) if e['SegmentIndex'] >= 0 else (b'', b'')
+        Lm = layouts('MCC')
+        tr = ResourceReader('MCC', self.mr.definition(d), e, bytes(req), bytes(opt), sid_str=self.mcc.sid_str,
+                            tag_by_datum=self.mcc.tag_by_datum).read_root(struct_key(Lm, cls_mcc))
+        if transform: tr = transform(tr)
+        return tr
+
+    def mcc_sbsp(self, ref, t):
+        # the collision: StructureBspTagResources (small collision BSPs only on the 360)
+        def small(tr):
+            if tr['LargeCollisionBsps'][2]:
+                raise ValueError('large collision BSP: needs the PC build to read 16-bit unsigned plane indices')
+            return tr
+        tr = self.structured(ref, t['CollisionBspResource'], 'TagTool.Tags.Resources.StructureBspTagResources',
+                             'TagTool.Tags.Resources.StructureBspTagResources', small)
+        if tr is not None:
+            w = ResourceWriter(self.w.sids.value, self.w.ref_datum)
+            # references inside the resource go through the same decisions
+            map_refs(tr, lambda r: self.want(r, 'mcc'))
+            key = struct_key(layouts('Original'), 'TagTool.Tags.Resources.StructureBspTagResources')
+            dd, req, opt, fx, root = w.write_root(key, tr)
+            t['CollisionBspResource']['Gen3ResourceID'] = (self.add_converted(ref, 'structure_bsp_tag_resources', dd, fx, [],
+                                                                               root, req, opt),)
+        # surfaces, seams and pathfinding: in an MCC resource, in the 360 tag
+        pf = self.structured(ref, t['PathfindingResource'], 'TagTool.Tags.Resources.StructureBspCacheFileTagResources', None)
+        if pf is not None:
+            t['StructureSurfaces'] = pf['SurfacePlanes'][2]
+            t['StructureSurfaceToTriangleMapping'] = pf['Planes'][2]
+            t['EdgeToSeamEdge'] = pf['EdgeToSeams'][2]
+            if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
+        t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
+        self.geometry(ref, t['DecoratorGeometry'])
+        self.geometry(ref, t['Geometry'])
+        return t
+
+    def mcc_sLdT(self, ref, t):
+        maps = []
+        for r in t.get('PerPixelLightmapDataReferences', []):
+            lr = r.get('LightmapBspData') if isinstance(r, dict) else None
+            if lr is None:
+                lr = next((v for v in r.values() if isinstance(v, tuple)), None) if isinstance(r, dict) else None
+            if lr is None or lr not in self.mcc.index: continue
+            lb = self.mcc.read_tag(self.mcc.index[lr])
+            self.geometry(ref, lb['Geometry'])
+            maps.append(lb)
+        t['Lightmaps'] = maps
+        t['PerPixelLightmapDataReferences'] = []
+        t['PerVertexLightmapDataReferences'] = []
+        return t
+
+    # ---------------------------------------------------------------- scripts
+    HS = None
+
+    def hs_tables(self):
+        if Converter.HS is None:
+            hs = json.load(open('/home/claude/mcc/out/hs_tables.json'))
+            fmap = {int(k): v for k, v in hs['Scripts']['map'].items()}
+            fname = {int(k): v for k, v in hs['Scripts']['mcc_names'].items()}
+            gmap = {int(k): v for k, v in hs['Globals']['map'].items()}
+            h360 = {v: int(k) for k, v in hs['Scripts']['map'].items() if v is not None}
+            # MCC-only functions and their 360 equivalents
+            wake = next(int(k) for k, v in fname.items() if v == 'wake')
+            extra = {'mp_wake_script': fmap[wake]}
+            for op, name in fname.items():
+                if fmap.get(op) is None and name in extra: fmap[op] = extra[name]
+            Converter.HS = (fmap, fname, gmap)
+        return Converter.HS
+
+    WIDTHS = [4, 4, 4, 4, 4, 1, 4, 2, 4, 4, 2, 4, 4, 2, 2, 2, 2, 2, 4, 4, 2, 2, 2, 2, 4, 2, 2, 2, 2, 4] + [4] * 20 + \
+        [2] * 15 + [4] * 5 + [4, 4, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4]
+
+    def width(self, vt, flags):
+        if not (flags & 1) or (flags & 4): return 4
+        return self.WIDTHS[vt] if vt < len(self.WIDTHS) else 4
+
+    def mcc_scnr(self, ref, t):
+        fmap, fname, gmap = self.hs_tables()
+        self.late = []
+        E = t['ScriptExpressions']
+        # script calls (flag 2) carry a script index, and so does their name node
+        script_names = set()
+        for e in E:
+            if e['Flags'] != 0xBABA and e['Flags'] & 2 and not e['Flags'] & 1:
+                script_names.add(int.from_bytes(bytes(e['Data']), 'little') & 0xffff)
+        for i, e in enumerate(E):
+            f = e['Flags']
+            if f == 0xBABA: continue
+            vt = e['ValueType']['Halo3Retail'] if isinstance(e['ValueType'], dict) else e['ValueType']
+            if i not in script_names and ((f & 1 and vt == 2) or (f & 0x17) == 0):
+                new = fmap.get(e['Opcode'])
+                if new is None:
+                    note('script function without a 360 equivalent', fname.get(e['Opcode'], e['Opcode']))
+                else:
+                    e['Opcode'] = new
+            w = self.width(vt, f)
+            raw = bytes(e['Data'])
+            v = int.from_bytes(raw[:w], 'little')
+            if f & 4 and v & 0x8000:
+                g = gmap.get(v & 0x7fff)
+                if g is None: note('script engine global without a 360 equivalent', v & 0x7fff)
+                else: v = 0x8000 | g
+            if (f & 1) and not (f & 0x16) and 33 <= vt <= 49 and v != 0xffffffff and w == 4:
+                tag = self.mcc.tag_by_datum(v)
+                self.late.append((e, 'tag', self.want(tag, 'mcc') if tag else None)); continue
+            if (f & 1) and not (f & 0x16) and vt == 11 and w == 4:
+                self.late.append((e, 'sid', self.mcc.sid_str(v))); continue
+            e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
+        return t
+
+    def finish_scripts(self):
+        for e, kind, val in getattr(self, 'late', []):
+            if kind == 'tag':
+                v = self.w.ref_datum(val) if val else 0xffffffff
+            else:
+                v = self.w.sids.value(val) if val else 0
+            e['Data'] = list(v.to_bytes(4, 'big'))
+
+    def mcc_snd_(self, ref, t):
+        return self.sounds.mcc_sound(ref, t)
+
+    def mcc_jmad(self, ref, t):
+        self.drop_mcc_resources(ref, t)
+        return t
+
+
+if __name__ == '__main__':
+    conv = Converter(sys.argv[1], sys.argv[3] if len(sys.argv) > 3 else 'sidewinder')
+    conv.run(sys.argv[2])

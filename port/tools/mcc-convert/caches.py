@@ -183,8 +183,11 @@ class Cache:
             grp, _, _, d = struct.unpack_from(E + 'IIII', m, o)
             return self.tag_by_datum(d)
         if kind == 'raw':
+            if info in ('PixelShaderReference', 'VertexShaderReference') and not self.le:
+                return self.shader_object(info, struct.unpack_from('>I', m, o)[0])
             return struct.unpack_from(E + RAWFMT[info], m, o)
         if kind == 'pad':
+            if self.le and info != 'string': return b''     # MCC padding: little-endian leftovers, not kept
             return bytes(m[o:o + sz])
         if kind == 'struct':
             return self.read_struct(info, o)
@@ -208,6 +211,20 @@ class Cache:
             ek, einfo, es, n = info
             return [self.read_value(ek, einfo, es, o + k * es) for k in range(n)]
         raise ValueError(kind)
+
+    def shader_object(self, info, addr):
+        """a 360 D3D shader object in tag memory (outside every block): ('shaderobj', kind, object bytes, microcode
+        bytes). The object's microcode container sits at +0x28 (pixel) / +0x368 (vertex); its Identifier (+0x10) holds
+        the physical microcode's address."""
+        if not addr: return (0,)
+        m = self.m
+        o = self.ptr(addr)
+        ch = 0x28 if info == 'PixelShaderReference' else 0x368
+        magic, vsize, psize = struct.unpack_from('>III', m, o + ch)
+        if magic & 0xffffff00 != 0x102a1100: return (0,)
+        obj = bytes(m[o:o + ch + vsize])
+        po = self.ptr(struct.unpack_from('>I', m, o + 0x10)[0])
+        return ('shaderobj', info, obj, bytes(m[po:po + psize]))
 
     def read_struct(self, key, o):
         st = self.L.structs[key]

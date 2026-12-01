@@ -66,7 +66,36 @@
 - Forge additions: warthog_troop→warthog, wraith_anti_air→wraith; wrecked hog turret + MCC ammo packs removed
   (substitutions.json 'remove').
 
+## Progress (2026-12-01, later): Icebox (s3d_turf) converts end to end
+- `conv/convert.py <mcc map> <out map>`: 11,365 tags, 319 MB; swapcheck 0 errors; shaderpack (Vulkan) 2720 shaders,
+  0 failed; every page decompresses; no dangling references.
+- Geometry (`geomdef.py`, `geomconv.py` via libgeomswap.so built from port/data/geometry_swap.cpp): MCC
+  normals/tangents/binormals Short4N → DHEN3N, PRT Short4N → DEC3N, format 9 (ambient PRT) = 1 byte a vertex, 4 to
+  an element; format 10 bytes b-127 / b-126.
+- sbsp: MCC's render geometry lives in the Lbsp tag (inlined into sLdT.Lightmaps[]); surfaces / surface-to-triangle
+  / edge-to-seam are moved out of MCC's pathfinding resource into the tag. Small collision BSP only: the 360 casts
+  plane indices to short (< 32768). Diamondback (62,263 planes), Reactor (60,744) and Skybridge (42,706 2D nodes)
+  need the port's collision BSP to take unsigned plane indices first.
+- Shader objects: XboxShaderReference points outside the pixl/vtsh blocks (D3D object at +0x28 / +0x368, magic
+  0x102a1100, microcode at +0x10): copied and relocated (writer.py 'shaderobj').
+- Scripts (`mcc_scnr`): function opcodes remapped by name (hs_tables.json); mp_wake_script → wake; engine globals
+  (flag 4, 0x8000) remapped; node data re-encoded big-endian by hs_syntax_data_width (port/data/cache_swap_internal.h).
+  Script calls (flag 2) and their name node carry a script index, not a function: left as they are.
+- Signed content: converted maps carry "MCC->360 CONVERTED MAP (UNSIGNED)" in the signature; port overrides
+  (cache_files.cpp, autosave_queue.cpp, network_storage_cache.cpp) accept such maps and unsigned add-on
+  .mapinfo / image files (downloadable content only).
+- `conv/package.py`: the DLC drop-in folder (<data>/dlc/MCC Maps/): <map>.map, .mapinfo (levl v3), images.
+  Map id = the MCC scenario's MapId (Icebox 31; retail ids 30, 300-400, DLC 410-740).
+- Still dropped in Icebox: MCC-only animation graphs (turf_train, turf_hornet: 10 refs), MCC ambient sounds
+  (18 refs), 5 decal bitmaps with no data (placeholders).
+
 ## Next
+1. Sort order: retail maps\info and odst_mythic .mapinfo sort orders (from the user) so the MCC maps sort
+   alphabetically among the stock maps (gui_selected_items_map.cpp sorts by sort_order).
+2. MCC jmad and sound resources → 360 (Icebox's train/hornet animations and snow ambience).
+3. Edge, Lockout, Waterfall (small collision BSPs); then the collision change for Diamondback, Reactor, Skybridge.
+
+## Next (earlier)
 1. convert MCC tag trees (zero pads, subs/removals, shader template remap + postprocess re-routing).
 2. MCC resources → 360: bitmaps (306), render geometry (mode/sbsp/decs), sbsp collision/structure resource,
    jmad, sounds (ugh! merge), lightmap.

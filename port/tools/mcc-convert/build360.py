@@ -1,0 +1,101 @@
+"""360 resources the converter makes: bitmap textures and render geometry, as (definition data, segment bytes,
+fixups, interop locations, root address) for ResourceBuilder.add_resource."""
+import struct, sys, zlib
+sys.path.insert(0, '/home/claude/mcc/conv')
+import texconv, geomconv, geomdef
+
+ADDR_DEF, ADDR_REQ, ADDR_OPT = 1, 2, 3
+
+
+def enc(part, off):
+    return (part << 29) | off
+
+
+def fixup(offset, part, target):
+    return {'BlockOffset': offset, 'Address': (enc(part, target),)}
+
+
+# ---------------------------------------------------------------- bitmaps
+def bitmap_definition(w, h, depth, levels, typ, split, d3dformat, primary_size, secondary_size):
+    """the 64-byte 360 bitmap_texture_interop_resource control data with its fixups"""
+    dd = bytearray(64)
+    struct.pack_into('>I', dd, 0, primary_size)
+    struct.pack_into('>I', dd, 0x14, secondary_size)
+    struct.pack_into('>hhBbBBI', dd, 0x28, w, h, depth, levels, typ, 1 if split else 0, d3dformat)
+    struct.pack_into('>I', dd, 0x3c, 0xb0063001)
+    fx = [fixup(12, ADDR_REQ, 0)]
+    if secondary_size: fx.append(fixup(32, ADDR_OPT, 0))
+    fx.append(fixup(0x34, ADDR_DEF, 0))
+    return bytes(dd), fx, enc(ADDR_DEF, 0x34)
+
+
+def convert_bitmap_image(img, mcc_definition, req, opt):
+    """MCC image + its resource -> (definition, fixups, root, primary bytes, secondary bytes)"""
+    psize = struct.unpack_from('<I', mcc_definition, 0)[0]
+    ssize = struct.unpack_from('<I', mcc_definition, 0x14)[0]
+    w, h = struct.unpack_from('<hh', mcc_definition, 0x28)
+    depth, levels, typ, hires = struct.unpack_from('<BbBB', mcc_definition, 0x2c)
+    prim, sec, fmtv, split = texconv.convert(img['Format'], img['Curve'], typ, w, h, depth, levels,
+                                             bytes(req[:psize]), bytes(opt[:ssize]) if ssize else b'')
+    dd, fx, root = bitmap_definition(w, h, depth, levels, typ, split, fmtv, len(prim), len(sec))
+    return dd, fx, root, prim, sec, split
+
+
+def placeholder_bitmap(img):
+    """a 4x4 one-level texture of the image's format (for MCC bitmaps whose data the MCC map does not have)"""
+    fmt = img['Format']
+    bw, bpb = texconv.BLOCK.get(fmt, (1, 4))
+    w, h = 4, 4
+    blocks = ((w + bw - 1) // bw) * ((h + bw - 1) // bw)
+    data = bytes(blocks * bpb)
+    prim, sec, fmtv, split = texconv.convert(fmt, img['Curve'], 0, w, h, 1, 1, data, b'')
+    dd, fx, root = bitmap_definition(w, h, 1, 1, 0, False, fmtv, len(prim), 0)
+    return dd, fx, root, prim, b'', False
+
+
+# ---------------------------------------------------------------- render geometry
+def geometry_definition(vertex_buffers, index_buffers, segment):
+    """vertex_buffers: [(count, format, stride, data)], index_buffers: [(format, data)] ->
+    (definition, segment, fixups, interops, root): laid out as the retail maps lay it out"""
+    seg = bytearray(segment)
+    dd = bytearray()
+    fx, interops = [], []
+    vb_defs, ib_defs = [], []
+    for count, fmt, stride, data in vertex_buffers:
+        off = len(seg); seg += data
+        while len(seg) % 4: seg.append(0)
+        o = len(dd); dd += struct.pack('>ihhIIIII', count, fmt, stride, len(data), 0, 0, 0, 0)
+        fx.append(fixup(o + 20, ADDR_REQ, off)); vb_defs.append(o)
+    vb_d3d = len(dd)
+    for k, o in enumerate(vb_defs):
+        d = len(dd); dd += struct.pack('>III', 0, 0, 0)
+        fx.append(fixup(d, ADDR_DEF, o)); interops.append({'Address': (enc(ADDR_DEF, d),), 'ResourceStructureTypeIndex': 0})
+    for fmt, data in index_buffers:
+        off = len(seg); seg += data
+        while len(seg) % 4: seg.append(0)
+        o = len(dd); dd += struct.pack('>iIIIII', fmt, len(data), 0, 0, 0, 0)
+        fx.append(fixup(o + 16, ADDR_REQ, off)); ib_defs.append(o)
+    ib_d3d = len(dd)
+    for o in ib_defs:
+        d = len(dd); dd += struct.pack('>III', 0, 0, 0)
+        fx.append(fixup(d, ADDR_DEF, o)); interops.append({'Address': (enc(ADDR_DEF, d),), 'ResourceStructureTypeIndex': 1})
+    root = len(dd)
+    dd += struct.pack('>12I', 0, 0, 0, 0, 0, 0, len(vb_defs), 0, 0, len(ib_defs), 0, 0)
+    if vb_defs: fx.append(fixup(root + 28, ADDR_DEF, vb_d3d))
+    if ib_defs: fx.append(fixup(root + 40, ADDR_DEF, ib_d3d))
+    return bytes(dd), bytes(seg), fx, interops, enc(ADDR_DEF, root)
+
+
+def convert_geometry(mcc_definition, entry, req):
+    """an MCC render_geometry_api_resource_definition -> 360 (definition, segment, fixups, interops, root)"""
+    p = geomdef.parse(mcc_definition, entry, '<')
+    vbs, ibs = [], []
+    for vb in p['vertex']:
+        o = vb['addr'] & 0x1fffffff
+        data = bytes(req[o:o + vb['size']])
+        out, stride, _, count = geomconv.convert_vertices(vb['format'], vb['count'], data)
+        vbs.append((count, vb['format'], stride, out))
+    for ib in p['index']:
+        o = ib['addr'] & 0x1fffffff
+        ibs.append((ib['format'], geomconv.convert_indices(2, bytes(req[o:o + ib['size']]))))
+    return geometry_definition(vbs, ibs, b'')

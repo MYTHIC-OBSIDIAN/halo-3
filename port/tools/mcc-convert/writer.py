@@ -114,6 +114,17 @@ class TagHeap:
                     b[o:o + 4] = g
                     struct.pack_into(E + 'III', b, o + 4, 0, 0, d)
         elif kind == 'raw':
+            if v and v[0] == 'shaderobj':
+                _, _, obj, phys = v
+                oo = self.alloc(len(obj), 16)
+                b[oo:oo + len(obj)] = obj
+                po = self.alloc(len(phys), 256)
+                b[po:po + len(phys)] = phys
+                struct.pack_into(E + 'I', b, oo + 0x10, self.addr(po))
+                struct.pack_into(E + 'I', b, o, self.addr(oo))
+                if hasattr(self, 'pointer_slots'):
+                    self.pointer_slots.append(oo + 0x10); self.pointer_slots.append(o)
+                return
             struct.pack_into(E + RAWFMT[info], b, o, *v)
         elif kind == 'pad':
             if isinstance(v, (bytes, bytearray)): b[o:o + min(sz, len(v))] = v[:sz]

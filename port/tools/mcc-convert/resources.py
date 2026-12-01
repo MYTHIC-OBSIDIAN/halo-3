@@ -60,6 +60,11 @@ class ResourceBuilder:
         self.page_map, self.sub_map = {}, {}
         self.copied = {}           # (source path, resource index) -> new datum
 
+    def interop_index(self, name):
+        for k, d in enumerate(self.interops):
+            if d['Name'] == name: return k
+        raise KeyError(name)
+
     # -------- pages
     def copy_page(self, src, i):
         key = (src.c.path, i)
@@ -86,6 +91,72 @@ class ResourceBuilder:
             self.sub_map[key] = len(self.subpages)
             self.subpages.append(copy.deepcopy(src.play['SubpageTables'][i]))
         return self.sub_map[key]
+
+    PAGE_LIMIT = 4 << 20
+
+    def add_segment(self, data, align=0x1000):
+        """put a segment into the open page (a new one past PAGE_LIMIT): (page index, offset)"""
+        if not hasattr(self, 'open_page') or self.open_page is None or len(self.open_page) + len(data) > self.PAGE_LIMIT:
+            self.close_page()
+            self.open_page = bytearray()
+            self.open_index = len(self.pages)
+            self.pages.append(None)
+        b = self.open_page
+        b.extend(b'\0' * ((-len(b)) % align))
+        off = len(b)
+        b.extend(data)
+        return self.open_index, off
+
+    def close_page(self):
+        import zlib
+        if getattr(self, 'open_page', None) is None: return
+        data = bytes(self.open_page)
+        co = zlib.compressobj(6, zlib.DEFLATED, -15)
+        comp = co.compress(data) + co.flush()
+        i = self.open_index
+        self.pages[i] = {'Salt': 0, 'XboxFlags': 2, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+                         'Unknown0': i, 'BlockAddress': self.w.add_page(comp),
+                         'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'CrcChecksum': 0,
+                         'EntireBufferHash': [0] * 20, 'FirstChunkHash': [0] * 20, 'LastChunkHash': [0] * 20,
+                         'UnknownSize': 0}
+        self.open_page = None
+
+    def source_page(self, src, i):
+        import zlib
+        key = (src.c.path, i)
+        if getattr(self, '_sp_key', None) != key:
+            p = src.play['Pages'][i]
+            a = src.res_off + p['BlockAddress']
+            blob = bytes(src.c.m[a:a + p['CompressedBlockSize']])
+            self._sp = blob if p['CompressionCodecIndex'] == -1 else zlib.decompress(blob, -15)
+            self._sp_key = key
+        return self._sp
+
+    def segment_extent(self, src, page, offset):
+        """a segment's end: the next segment of that page in the source map, else the page's end"""
+        if not hasattr(src, 'offsets'):
+            src.offsets = {}
+            for s in src.play['Sections']:
+                for pk, ok in (('RequiredPageIndex', 'RequiredSegmentOffset'), ('OptionalPageIndex', 'OptionalSegmentOffset')):
+                    if s[pk] >= 0: src.offsets.setdefault(s[pk], set()).add(s[ok])
+            src.offsets = {k: sorted(v) for k, v in src.offsets.items()}
+        import bisect
+        offs = src.offsets.get(page, [])
+        j = bisect.bisect_right(offs, offset)
+        return offs[j] if j < len(offs) else src.play['Pages'][page]['UncompressedBlockSize']
+
+    def copy_segment(self, src, page, offset):
+        """a local page's segment cut out and put into a new page; shared pages are referenced"""
+        p = src.play['Pages'][page]
+        if p['SharedCacheIndex'] != -1:
+            return self.copy_page(src, page), offset
+        key = (src.c.path, page, offset)
+        if not hasattr(self, 'seg_map'): self.seg_map = {}
+        if key not in self.seg_map:
+            end = self.segment_extent(src, page, offset)
+            data = self.source_page(src, page)[offset:end]
+            self.seg_map[key] = self.add_segment(data)
+        return self.seg_map[key]
 
     def add_page(self, uncompressed, compressed, flags=3):
         """a page this converter made: deflate data, no hash check"""
@@ -120,8 +191,14 @@ class ResourceBuilder:
         e['DefinitionDataOffset'] = new_off if n else 0
         if e['SegmentIndex'] >= 0:
             s = copy.deepcopy(src.play['Sections'][e['SegmentIndex']])
-            if s['RequiredPageIndex'] >= 0: s['RequiredPageIndex'] = self.copy_page(src, s['RequiredPageIndex'])
-            if s['OptionalPageIndex'] >= 0: s['OptionalPageIndex'] = self.copy_page(src, s['OptionalPageIndex'])
+            if s['RequiredSizeIndex'] >= 0 or s['OptionalSizeIndex'] >= 0:
+                # subpage tables: offsets within the whole page; keep the page whole
+                if s['RequiredPageIndex'] >= 0: s['RequiredPageIndex'] = self.copy_page(src, s['RequiredPageIndex'])
+                if s['OptionalPageIndex'] >= 0: s['OptionalPageIndex'] = self.copy_page(src, s['OptionalPageIndex'])
+            elif s['RequiredPageIndex'] >= 0:
+                s['RequiredPageIndex'], s['RequiredSegmentOffset'] = self.copy_segment(src, s['RequiredPageIndex'], s['RequiredSegmentOffset'])
+            if s['OptionalPageIndex'] >= 0:
+                s['OptionalPageIndex'], s['OptionalSegmentOffset'] = self.copy_segment(src, s['OptionalPageIndex'], s['OptionalSegmentOffset'])
             s['RequiredSizeIndex'] = self.copy_subpage(src, s['RequiredSizeIndex'])
             s['OptionalSizeIndex'] = self.copy_subpage(src, s['OptionalSizeIndex'])
             self.sections.append(s)
@@ -167,6 +244,7 @@ class ResourceBuilder:
 
     # -------- the tags
     def page_size(self, i):
+        if self.pages[i] is None: return 0
         return self.pages[i]['UncompressedBlockSize']
 
     def usage(self, indices):
@@ -185,6 +263,7 @@ class ResourceBuilder:
                 'DvdMemorySize': r + o}
 
     def build_tags(self, tag_count, bsp_refs, zone_set_name):
+        self.close_page()
         n = len(self.entries)
         used = [i for i in range(n) if self.classes[i] is not None]
         all_tags = range(tag_count)

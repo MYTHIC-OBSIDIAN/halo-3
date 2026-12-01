@@ -4,10 +4,11 @@ Converts Halo 3 MCC multiplayer maps (the Halo Online remakes `s3d_*.map`) into 
 this port loads, taking every tag the 360 maps already have from them and converting only what is MCC's own
 (level geometry, textures, shaders, lighting, sky, ambient sound, the few MCC-only objects).
 
-Status: the layout reader, map writer, resource tables and texture conversion work and are checked against the
-port's own code (`port/data/cache_swap.cpp`, `port/data/texture_convert.cpp`). Geometry, shaders, the structure
-BSP, lighting, sounds, text and the port's acceptance of unsigned maps are still to do. `NOTES.md` has the
-formats, findings and next steps; `substitutions.json` the MCC-only weapons and vehicles and what replaces them.
+Status: Icebox (`s3d_turf`) converts end to end (`convert.py`) and is packaged as a DLC folder (`package.py`);
+the result passes the port's own tag walk (`swapcheck`) and Vulkan shader translation. Still to do: MCC-only
+animation graphs and sounds (dropped for now), the other maps (Diamondback, Reactor and Skybridge first need the
+collision BSP change described in `NOTES.md`), and the stock maps' sort orders. `NOTES.md` has the formats,
+findings and next steps; `substitutions.json` the MCC-only weapons and vehicles and what replaces them.
 
 The scripts are Python 3 (run with `python3 -I`) and still use the paths of the machine they were written on:
 - TagTool's C# definitions (read as text only, never built or run): a clone of
@@ -15,6 +16,7 @@ The scripts are Python 3 (run with `python3 -I`) and still use the paths of the 
 - the 360 maps (`/home/claude/h3maps`), the MCC maps and MCC's `shared.map`;
 - `libtexconv.so`: `port/data/texture_convert.cpp` built as a shared library
   (`g++ -O2 -std=c++17 -shared -fPIC -DPORT_MS_ABI= -Iport/data -Iport port/data/texture_convert.cpp`);
+- `libgeomswap.so`: `port/data/geometry_swap.cpp` built the same way;
 - `swapcheck`: `swapcheck.cpp` + `port/data/cache_swap.cpp`, which walks a map's tag section as the game does.
 
 | Script | Does |
@@ -28,4 +30,11 @@ The scripts are Python 3 (run with `python3 -I`) and still use the paths of the 
 | mccres.py | Reads MCC resources (deflate pages, MCC shared.map) |
 | texconv.py, bitmap_formats.py | MCC textures to 360 bitmap data, checked by converting back |
 | plan.py | Where each tag of a converted map comes from (360 map or MCC) |
+| convert.py | Converts an MCC map: `convert.py <MCC map> <output map>` |
+| build360.py, geomdef.py, geomconv.py | 360 bitmap and render-geometry resources from MCC's |
+| resview.py | Reads and writes structured resources (collision, pathfinding) |
+| shaders.py | MCC shaders onto 360 templates, constants re-routed by name |
+| sounds.py | Merges sounds taken from other 360 maps into the donor's sound gestalt |
+| package.py | The DLC drop-in folder: map, unsigned `.mapinfo` and preview images |
+| hs_tables.json, d3dformats.json | Script function/global tables (MCC → 360), 360 texture formats |
 | repack.py, rebuild_test.py, roundtrip.py | Checks: a 360 map rebuilt through the writer reads back the same |
