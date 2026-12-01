@@ -9,6 +9,7 @@ the 360 template; a parameter the MCC shader lacks takes its value from a 360 sh
 """
 import collections, copy, json, sys
 sys.path.insert(0, '/home/claude/mcc/conv')
+import rmroutes
 
 
 class ShaderMapper:
@@ -119,6 +120,10 @@ class ShaderMapper:
                 elif spp is not None and (spp['BooleanConstants'] >> i) & 1:
                     bits |= 1 << i
             pp['BooleanConstants'] = bits
+            # routing: MCC's registers belong to MCC's template (and carry MCC flags in the high byte, e.g. 0x7101):
+            # rebuilt from the 360 template for the same animated parameters, as retail lays it out
+            pp['EntryPoints'], pp['Passes'], pp['RoutingInfo'] = rmroutes.rebuild(
+                htree, rmroutes.animated_by_name(pp, mtree, htree, note))
             pp['Template'] = ht
             if spp is not None:
                 pp['QueryableProperties'] = copy.deepcopy(spp['QueryableProperties'])

@@ -189,3 +189,13 @@
   (112), coll, sddt. MCC-converted phmos carry no Mopps shapes and no MoppData.
 - Player deaths ~45 ticks after spawn still unexplained: the scenario's safe zone (trigger volume 1, the only
   ScenarioSafeTriggers entry) contains the logged spawn points. The port now logs damage to and deaths of player units.
+
+## Render-method routing (2026-12-01)
+- Next Icebox crash: SetPixelShaderConstantF with register 0x1c42 from render_method_submit_update_animated_state.
+  MCC render methods kept MCC's EntryPoints / Passes / RoutingInfo: their registers belong to MCC's templates and
+  carry a high byte (0x7101 = 28929 in nearly every MCC route), and the converter swaps in a 360 template anyway.
+- rmroutes.rebuild lays them out from the 360 template as retail does (see its docstring); MCC's animated parameters
+  are matched to the 360 template by name (shaders.py). rmroutes_test.py reproduces all 914 retail render methods
+  checked (sidewinder, ghosttown; 571 more in chillout, sandbox, mainmenu). Unanimated: all three blocks empty.
+- Icebox: 15 MCC render methods animated (273 routes, registers <= 235), 130 static; one animation lost
+  (detail_map2, absent from the nearest 360 template). All 667 render methods in the map pass a bounds check.
