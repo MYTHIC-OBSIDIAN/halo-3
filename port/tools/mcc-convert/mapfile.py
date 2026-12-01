@@ -46,9 +46,14 @@ class SidTable:
 # (resource fixups) and to the sound gestalt's permutation chunks, pitch ranges, promotions and runtime flags, which
 # the retail maps keep in range 2 while the tags themselves are in range 1. The converter keeps whole tags together,
 # so zone and ugh! go to range 2 (writing the zone's definition data in range 1 crashed the map load).
+# Range 5 is read-only after load too, so every tag group whose blocks the game writes at load (the retail maps keep
+# those blocks in range 3: script expressions and strings, mopp codes, BSP clusters and physics, shader microcode,
+# havok shapes, sound classes, atmosphere settings) goes wholly to range 3, which stays writable.
+WRITABLE_GROUPS = ('scnr', 'sbsp', 'sLdT', 'pixl', 'vtsh', 'glps', 'glvs', 'sddt', 'skya', 'sncl', 'vehi', 'bipd')
 RANGE_OF_GROUP = {'play': 0, 'ugh!': 2, 'zone': 2, 'snd!': 1, 'matg': 2, 'phmo': 3, 'weap': 3, 'eqip': 3,
                   'vehi': 3, 'bipd': 3, 'proj': 3, 'scen': 3, 'bloc': 3, 'mach': 3, 'ctrl': 3, 'term': 3, 'crea': 3,
                   'gint': 3, 'efsc': 3, 'ssce': 3}
+RANGE_OF_GROUP.update({g: 3 for g in WRITABLE_GROUPS})
 
 
 def cached_map_checksum(parts):
