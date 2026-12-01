@@ -22,7 +22,7 @@
   "name": "Edge",
   "map_id": 703,
   "description": "The remote frontier world of Partition has provided this ancient databank with the safety of seclusion. 4-12 players.",
-  "picture": "/mnt/user-data/uploads/29723ef2-image.webp",
+  "picture": "/mnt/user-data/uploads/a401aac4-image.webp",
   "min_players": 4,
   "max_players": 12
  },
@@ -58,7 +58,7 @@
   "name": "Waterfall",
   "map_id": 706,
   "description": "The UNSC constructed many secret holdfasts during the final years of the Covenant War. 6-12 players.",
-  "picture": "/mnt/user-data/uploads/a401aac4-image.webp",
+  "picture": "/mnt/user-data/uploads/29723ef2-image.webp",
   "min_players": 6,
   "max_players": 12
  }

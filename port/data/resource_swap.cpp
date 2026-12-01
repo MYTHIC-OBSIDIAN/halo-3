@@ -66,8 +66,9 @@ struct s_known_structs {
     uint32_t vertex_buffer;    // VertexBufferDefinition (s_render_vertex_buffer_descriptor, 0x1c)
     uint32_t index_buffer;     // IndexBufferDefinition (s_render_index_buffer_descriptor, 0x18)
     uint32_t animation_member; // ModelAnimationTagResource::GroupMember (0x30)
+    uint32_t collision_geometry; // StructureBspTagResources::CollisionBsps element (collision_bsp, 0x60)
 };
-s_known_structs g_known = { 0, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+s_known_structs g_known = { 0, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
 
 const s_tag_resource_swap_type *find_type_by_name(const char *name)
 {
@@ -121,6 +122,11 @@ void initialize_known_structs()
     if (const s_tag_resource_swap_type *animation = find_type_by_name("model_animation_tag_resource")) {
         const uint32_t member = nth_block_element(animation->struct_idx, 0);
         if (member < t.struct_count && t.structs[member].size == 0x30) g_known.animation_member = member;
+    }
+    // StructureBspTagResources: CollisionBsps (a large collision BSP is told apart by its signature, below).
+    if (const s_tag_resource_swap_type *bsp = find_type_by_name("structure_bsp_tag_resources")) {
+        const uint32_t collision = nth_block_element(bsp->struct_idx, 0);
+        if (collision < t.struct_count && t.structs[collision].size == 0x60) g_known.collision_geometry = collision;
     }
     g_known.initialized = 1;
 }
@@ -371,8 +377,55 @@ void walk_control_array(s_resource_walk *w, const uint8_t *base, uint32_t struct
     for (uint32_t i = 0; i < count; i++) walk_control_struct(w, base + (size_t)i * s.size, struct_idx);
 }
 
+// Port extension (include/physics/collision_bsp_large.h): a large collision BSP, its bsp3d_nodes block header's
+// definition word 'lbsp'. Its blocks are retail but for bsp2d_references (8-byte elements) and bsp2d_nodes (20-byte),
+// all 32-bit words; the converter keeps those two in paged data.
+const uint32_t k_collision_bsp_large_signature = 0x6c627370u;
+
+bool is_large_collision_geometry(const uint8_t *base)
+{
+    const uint32_t word = load_u32(base + 8);
+    return word == k_collision_bsp_large_signature || word == bswap32(k_collision_bsp_large_signature);
+}
+
+void walk_large_collision_geometry(s_resource_walk *w, const uint8_t *base)
+{
+    for (uint32_t block = 0; block < 8; block++) {
+        const uint8_t *p = base + block * 12u;
+        const uint32_t element = nth_block_element(g_known.collision_geometry, block);
+        const uint32_t wide_words = block == 3 ? 2u : block == 4 ? 5u : 0u;
+        const uint32_t element_size = wide_words ? wide_words * 4u : element < w->t->struct_count ? w->t->structs[element].size : 0u;
+        const int32_t count = (int32_t)load_u32(p);
+        if (count < 0 || !element_size) {
+            record_error(w->stats, w->resource_index, k_port_resource_swap_error_bounds, (uint32_t)count);
+            continue;
+        }
+        if (count == 0) continue;
+        uint32_t which = 0, offset = 0;
+        const e_target target = resolve(w, p + 4, (uint64_t)(uint32_t)count * element_size, &which, &offset);
+        if (target == k_target_control) {
+            if (wide_words) record_error(w->stats, w->resource_index, k_port_resource_swap_error_bounds, offset);
+            else if (!test_and_mark(w->control_walked, offset))
+                walk_control_array(w, w->control + offset, element, (uint32_t)count);
+        } else if (target == k_target_paged) {
+            if (uint8_t *data = claim_paged(w, which, offset)) {
+                if (wide_words) swap32_n(data, (uint32_t)count * wide_words);
+                else swap_flat_array(w, data, element, (uint32_t)count, 0);
+                if (w->stats) {
+                    w->stats->paged_blocks++;
+                    w->stats->paged_elements += (uint32_t)count;
+                }
+            }
+        }
+    }
+}
+
 void walk_control_struct(s_resource_walk *w, const uint8_t *base, uint32_t struct_idx)
 {
+    if (struct_idx == g_known.collision_geometry && is_large_collision_geometry(base)) {
+        walk_large_collision_geometry(w, base);
+        return;
+    }
     if (w->depth >= 64) {
         record_error(w->stats, w->resource_index, k_port_resource_swap_error_nested_reference, struct_idx);
         return;

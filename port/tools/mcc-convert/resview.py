@@ -125,6 +125,14 @@ class ResourceWriter:
 
     def flush(self, item, pending):
         kind, part_slot, slot, value, info = item
+        if kind == 'rawblock':
+            _, part, count, data, definition = value
+            o = self.alloc(part, len(data), 16 if part != 1 else 4)
+            self.parts[part][o:o + len(data)] = data
+            struct.pack_into('>I', self.parts[part_slot], slot, count)
+            self.pointer(part_slot, slot + 4, part, o)
+            struct.pack_into('>I', self.parts[part_slot], slot + 8, definition)
+            return
         if kind == 'data':
             _, part, data = value
             o = self.alloc(part, len(data), self.data_align)
@@ -171,7 +179,11 @@ class ResourceWriter:
         elif kind == 'data':
             if v[2]: pending.append(('data', part, o, v, None))
         elif kind == 'block':
-            if v[2]: pending.append(('block', part, o, v, info))
+            if v[0] == 'rawblock':
+                # elements already laid out (big-endian bytes): ('rawblock', part, count, data, definition word)
+                if v[2]: pending.append(('rawblock', part, o, v, info))
+                else: struct.pack_into('>I', b, o + 8, v[4])
+            elif v[2]: pending.append(('block', part, o, v, info))
         elif kind == 'array':
             ek, einfo, es, n = info
             for k in range(min(n, len(v))):

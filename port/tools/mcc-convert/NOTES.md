@@ -294,3 +294,26 @@
 - MCC's mp_wake_script names its script with a string (value type 9); the 360's wake wants a script reference
   (type 10, index + ffff, as retail). Icebox's train and hornet scripts never woke. Icebox 2, Waterfall 7 calls.
 - Placeholders for 'bitmap without data' are bitmaps the MCC map itself strips (no type, data or pages).
+
+## Large collision BSPs; script object constants; Forge text (2026-12-01)
+- Diamondback, Reactor and Skybridge keep their collision in MCC's LargeCollisionBsps (62263 / 60744 planes;
+  Skybridge 42706 2D nodes): past what the retail layout holds (15-bit plane designators, 15-bit 2D children).
+  The port reads a large layout (include/physics/collision_bsp_large.h), told apart by the signature 'lbsp' in
+  the bsp3d_nodes block header's definition word, which no retail BSP has; every retail map runs the original
+  code. Only the BSP tree changes: 3D node planes read unsigned (16-bit), references 8 bytes and 2D nodes 20
+  bytes (32-bit, flag 0x80000000). largebsp.py orders the planes so every surface and cluster portal plane is
+  below 32768, so surfaces, edges, vertices, leaves, portals and everything reading them stay retail. Engine:
+  collision_bsp.cpp (large_* sphere/vector tests), bsp3d.cpp (bsp3d_test_point), port/data/resource_swap.cpp
+  (the two wide blocks swapped as 32-bit words; kept in paged data). Checked: point-in-leaf and 2D lookups match
+  MCC's traversal on 20000 random samples per map; the port's walker swaps every block of Diamondback's BSP to the
+  values written (resswapcheck.cpp). Fallback: branch pre-large-collision-fallback (9088c4f).
+- Script constants of object types (object .. effect scenery, value types 65-71) are two shorts, name index and
+  -1 (retail 030_outskirts: 0036ffff). Converted as one long they came out ffff006e: scenery_animation_start got
+  no scenery on every map (Icebox's hornet and train, Waterfall's pelicans and hornet).
+- Forge names: the menu reads palette names from ui\halox\sandbox_ui\strings, whose text is in the map's locale
+  tables (matg language packs: {string id, offset} table + utf8 data, both SHA-1 checked at load). The donor's
+  tables lack DLC objects' names (golf club, crates, rust walls, shield doors, filters): forgetext.py takes their
+  text in every language from the 360 maps that have it and rebuilds the locale section (unic ranges after the
+  sandbox strings shift).
+- Sounds for the large maps: closest 360 multiplayer sounds (substitutions.json); Skybridge's rain has none in
+  multiplayer and takes 040_voi's rain loop.

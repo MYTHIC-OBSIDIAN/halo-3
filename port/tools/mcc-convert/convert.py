@@ -14,7 +14,7 @@ from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
-import build360, shaders, sounds, moppkeys, animconv
+import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext
 
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
@@ -158,7 +158,21 @@ class Converter:
         return info
 
     def copy_locale(self):
-        """the donor's text (its matg language packs point into its locale section)"""
+        """the donor's text (its matg language packs point into its locale section), with the Forge palette names
+        the donor's sandbox strings lack (forgetext.py)"""
+        unic = {k[1]: self.w.tags[i][2] for k, i in self.w.tag_index.items() if k[0] == 'unic'}
+        matg = next(self.w.tags[i][2] for k, i in self.w.tag_index.items() if k[0] == 'matg')
+        scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
+        if forgetext.SANDBOX in unic:
+            names = []
+            for key in [k for k in scnr if k.startswith('Sandbox') and isinstance(scnr[k], list)]:
+                for e in scnr[key]:
+                    n = e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
+                    if n and n not in names: names.append(n)
+            paths = [p for p in self.S.order if not os.path.basename(p)[0].isdigit()]
+            texts = forgetext.source_texts(paths)
+            self.w.locale = forgetext.add_names(self.donor, unic, matg, self.w.sids.value, names, texts, note)
+            return
         c = self.donor
         laddr = struct.unpack_from('>I', c.m, 0x47c + 24)[0]
         loff = (laddr + struct.unpack_from('>I', c.m, 0x46c + 12)[0]) & 0xffffffff
@@ -363,7 +377,10 @@ class Converter:
         # the collision: StructureBspTagResources (small collision BSPs only on the 360)
         def small(tr):
             if tr['LargeCollisionBsps'][2]:
-                raise ValueError('large collision BSP: needs the PC build to read 16-bit unsigned plane indices')
+                if tr['CollisionBsps'][2] or len(tr['LargeCollisionBsps'][2]) != 1:
+                    raise ValueError('large collision BSP: expected one large BSP and no small one')
+                tr['CollisionBsps'] = ('block', 1, [largebsp.convert(tr['LargeCollisionBsps'][2][0], t)])
+                note('large collision BSP (port layout)', ref)
             return tr
         tr = self.structured(ref, t['CollisionBspResource'], 'TagTool.Tags.Resources.StructureBspTagResources',
                              'TagTool.Tags.Resources.StructureBspTagResources', small)
@@ -490,6 +507,12 @@ class Converter:
                 self.late.append((e, 'tag', self.want(tag, 'mcc') if tag else None)); continue
             if (f & 1) and not (f & 0x16) and vt == 11 and w == 4:
                 self.late.append((e, 'sid', self.mcc.sid_str(v))); continue
+            if (f & 1) and not (f & 0x16) and 65 <= vt <= 71 and w == 4:
+                # an object-typed constant (object .. effect scenery) is two shorts, the object name index and -1
+                # (retail 030_outskirts: scenery 0036ffff); taken as one long it came out ffff006e, the game read
+                # name -1 and every scenery_animation_start (Icebox's hornet and train) got no scenery
+                e['Data'] = list(raw[1::-1] + raw[3:1:-1] + raw[4:])
+                continue
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
         self.forge_palette_360_only(t)
         return t

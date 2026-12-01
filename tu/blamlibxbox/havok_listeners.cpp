@@ -162,8 +162,38 @@ phys_bool c_havok_error::is_error_enabled(int id)
     return enabled;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text);
+// Port diagnostics: each Havok message id once with its text, then again at 1000 and 100000 occurrences (a message
+// repeated without end means Havok is stuck on something; converted maps hung in one).
+static void havok_error_log(int severity, int id, const char *description, const char *file, int line)
+{
+    static int s_ids[64];
+    static unsigned long s_counts[64];
+    static int s_id_count;
+    int slot = -1;
+    for (int i = 0; i < s_id_count; i++)
+        if (s_ids[i] == id) { slot = i; break; }
+    if (slot < 0) {
+        if (s_id_count >= 64) return;
+        slot = s_id_count++;
+        s_ids[slot] = id;
+        s_counts[slot] = 0;
+    }
+    unsigned long count = ++s_counts[slot];
+    if (count != 1 && count != 1000 && count != 100000) return;
+    c_static_string<256> text;
+    text.print("port: havok message %08x severity %d (%lu times): %s (%s:%d)\n", (unsigned int)id, severity, count,
+        description ? description : "", file ? file : "", line);
+    port_write_error(text.get_string());
+}
+#endif
+
 int c_havok_error::message(phys_error::error_message severity, int id, const char *description, const char *file, int line)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    havok_error_log((int)severity, id, description, file, line);
+#endif
     if (is_error_enabled(id)) {
         switch (severity) {
         case phys_error::MESSAGE_REPORT:
