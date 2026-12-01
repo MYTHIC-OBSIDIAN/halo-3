@@ -117,6 +117,9 @@
   first) for those and for the required shared pages' global indices. The game reads required pages through it;
   the donor's table (Avalanche's two pages) made every required read fail. resources.layout_pages /
   precache_header_patch.
+- Header timestamp (0x16c, FILETIME low word first): the game keeps a map copied to a cache slot for as long as
+  the source's header timestamp matches the copy's (cache_files_windows.cpp), so each conversion writes its own;
+  with the donor's, every later Icebox build was ignored for the first copied one.
 - zone MapId/CampaignId are the converted scenario's (they were the donor's).
 
 ## Next

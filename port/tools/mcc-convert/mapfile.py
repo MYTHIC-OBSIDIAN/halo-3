@@ -5,7 +5,7 @@ The layout follows the retail maps (sidewinder.map): a 0x3000-byte header; the d
 string id data, tag name data, tag name indices, each 0x1000-aligned); the resource section (pages); the tag section
 (loaded at tag_memory_base, ending at 0xBFC00000); the locale section.
 """
-import struct, sys
+import struct, sys, time
 sys.path.insert(0, '/home/claude/mcc/conv')
 from caches import index_to_sid, sid_to_index, H3_SETS
 from writer import TagHeap
@@ -173,6 +173,10 @@ class MapWriter:
         hdr[0x330:0x36c] = b'\0' * 60                          # digest hashes
         hdr[0x36c:0x46c] = MARKER.ljust(256, b'\0')            # signature
         if header_patch: header_patch(hdr)
+        # the build time (FILETIME, low word first): the game keeps a copied map in its cache slot while the source's
+        # header timestamp is the same, so every conversion needs its own (the donor's made old copies stay in use)
+        ft = int((time.time() + 11644473600) * 10000000)
+        hdr[0x16c:0x174] = struct.pack('>II', ft & 0xffffffff, ft >> 32)
         hdr[0x2c4:0x2c8] = struct.pack('>I', cached_map_checksum((debug, pages, tags, locale)))
         with open(path, 'wb') as f:
             f.write(hdr); f.write(debug); f.write(pages); f.write(tags); f.write(locale)
