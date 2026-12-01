@@ -42,8 +42,10 @@ static void tag_resource_fixup_data_references(c_basic_buffer<void> data_to_fixu
     for (long index = 0; index < fixups.count(); index++)
     {
         const s_tag_resource_fixup_location &fixup = fixups[index];
-        uintptr_t *destination = data_to_fixup.get_as_type_from_offset<uintptr_t>(fixup.offset);
-        *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+        // A fixed-up field is a 32-bit tag address (TAG_POINTER), as on the 360: a pointer-sized store on a 64-bit
+        // host also wrote the 4 bytes after it (a tag block's definition word, which marks a large collision BSP).
+        unsigned int *destination = data_to_fixup.get_as_type_from_offset<unsigned int>(fixup.offset);
+        *destination = (unsigned int)get_value_from_fixup(fixup.value, data, cache_data, optional_data);
     }
 }
 

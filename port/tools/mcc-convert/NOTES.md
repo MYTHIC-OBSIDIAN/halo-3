@@ -342,3 +342,11 @@
   endian (Edge and Waterfall crashed decompressing an animation when loaded after another map). The port now records
   which resources each page was converted with and reads a page again when the next map's differ
   (port_resource_page_host_order_matches_view, tag_resource_page_relocated_to_disc_order).
+- Function data (TagFunction.Data, c_function_definition) is bytes in the tag, so the readers keep it as it is; MCC
+  writes its words little endian and the 360 game (and the port's swap) reads them big endian. Copied as they were,
+  every converted function read garbage (Edge's and Waterfall's waterfalls stood still). functions.py converts each
+  blob as the MCC reader reads it (caches.py), by the layout port/data/cache_swap.cpp swap_function_blob walks.
+- Large collision BSPs were never used in game: resource fixups wrote a 64-bit pointer into each 32-bit address
+  field, which zeroed the word after it, the bsp3d_nodes block's definition word that marks the BSP as large. Every
+  query on Diamondback, Reactor and Skybridge ran the retail code over the wider blocks; on Skybridge its 2D tree
+  recursed until the stack overflowed while loading. Fixed in tu/blamlibxbox/tag_resource_internals.cpp.

@@ -231,4 +231,8 @@ class Cache:
         out = {}
         for name, fo, sz, kind, info in st['fields']:
             out[name] = self.read_value(kind, info, sz, o + fo)
+        if self.le and key == 'TagTool.Tags.TagFunction' and out.get('Data'):
+            # function data is bytes whose words MCC writes little endian: in the 360's order (functions.py)
+            import functions
+            out['Data'] = functions.le_to_be(out['Data'])
         return out
