@@ -95,6 +95,14 @@
   64-bit word after the 0x3000-byte header, halves XORed. mapfile.py computes it (the donor's value made the copy
   fail: "Players failed to load content").
 
+- Page records (play Pages = s_cache_file_tag_resource_element): the last word is (number of sections using the
+  page << 16) | 0xffff (first_handle, shared_page_index; 0 there made a page "shared page 0"); Unknown0 is the
+  global page index (shared pages: their shared map's; local pages: -1). Retail pages are all hashed (XboxFlags 1):
+  salted SHA-1 (salt = default.xex resource "00"[0:34], xexsalt.py) of the uncompressed page, its first and last
+  0x400 bytes; converter pages are hashed the same way. Unhashed pages crashed the match load (dirty disc error).
+- Map image .blf files must be under 0xc000 bytes (c_gui_custom_bitmap_widget's read buffer); package.py lowers the
+  JPEG quality to fit (the large image was missing in the lobby).
+
 ## Next
 1. Sort order: retail maps\info and odst_mythic .mapinfo sort orders (from the user) so the MCC maps sort
    alphabetically among the stock maps (gui_selected_items_map.cpp sorts by sort_order).

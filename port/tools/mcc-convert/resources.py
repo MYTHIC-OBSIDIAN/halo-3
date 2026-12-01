@@ -25,6 +25,23 @@ def bitvec(indices, count):
     return {'Words': [{'Value': w - (1 << 32) if w >= 1 << 31 else w} for w in words]}
 
 
+_SALT = None
+
+
+def page_hashes(data):
+    """a page's hash fields as the 360's pages have them (XboxFlags bit 0: the game checks them when it reads the
+    page, tag_resource_page_compute_hash): salted SHA-1 of the whole uncompressed page, of its first and of its last
+    0x400 bytes. The salt is the first 34 bytes of default.xex's resource "00" (xexsalt.py; MCC_XEX names the file)."""
+    global _SALT
+    import hashlib, os, xexsalt
+    if _SALT is None:
+        _SALT = xexsalt.salt(os.environ.get('MCC_XEX', '/home/claude/retail/default.xex'))
+    h = lambda b: list(hashlib.sha1(_SALT + b).digest())
+    c = min(0x400, len(data))
+    return {'XboxFlags': 1, 'CrcChecksum': -1, 'EntireBufferHash': h(data), 'FirstChunkHash': h(data[:c]),
+            'LastChunkHash': h(data[len(data) - c:])}
+
+
 class Source:
     """One 360 map's resource tables."""
     def __init__(self, cache):
@@ -79,7 +96,9 @@ class ResourceBuilder:
                 self.shared_index[path] = len(self.shared)
                 self.shared.append(copy.deepcopy(src.play['SharedFiles'][p['SharedCacheIndex']]))
             p['SharedCacheIndex'] = self.shared_index[path]
-        p['Unknown0'] = len(self.pages)
+        # the global page index: a shared page keeps its source's (an index into the shared map's precached pages,
+        # the same in every map built against that shared map); a local page has none
+        if p['SharedCacheIndex'] == -1: p['Unknown0'] = -1
         self.page_map[key] = len(self.pages)
         self.pages.append(p)
         return self.page_map[key]
@@ -114,11 +133,10 @@ class ResourceBuilder:
         co = zlib.compressobj(6, zlib.DEFLATED, -15)
         comp = co.compress(data) + co.flush()
         i = self.open_index
-        self.pages[i] = {'Salt': 0, 'XboxFlags': 2, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
-                         'Unknown0': i, 'BlockAddress': self.w.add_page(comp),
-                         'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'CrcChecksum': 0,
-                         'EntireBufferHash': [0] * 20, 'FirstChunkHash': [0] * 20, 'LastChunkHash': [0] * 20,
-                         'UnknownSize': 0}
+        self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+                              'Unknown0': -1, 'BlockAddress': self.w.add_page(comp),
+                              'CompressedBlockSize': len(comp), 'UncompressedBlockSize': len(data), 'UnknownSize': 0},
+                             **page_hashes(data))
         self.open_page = None
 
     def source_page(self, src, i):
@@ -159,11 +177,11 @@ class ResourceBuilder:
         return self.seg_map[key]
 
     def add_page(self, uncompressed, compressed, flags=3):
-        """a page this converter made: deflate data, no hash check"""
-        p = {'Salt': 0, 'XboxFlags': flags & ~0x21, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
-             'Unknown0': len(self.pages), 'BlockAddress': self.w.add_page(compressed),
-             'CompressedBlockSize': len(compressed), 'UncompressedBlockSize': len(uncompressed), 'CrcChecksum': 0,
-             'EntireBufferHash': [0] * 20, 'FirstChunkHash': [0] * 20, 'LastChunkHash': [0] * 20, 'UnknownSize': 0}
+        """a page this converter made: deflate data, hashed as a retail page is"""
+        p = dict({'Salt': 0, 'CompressionCodecIndex': 0, 'SharedCacheIndex': -1,
+                  'Unknown0': -1, 'BlockAddress': self.w.add_page(compressed),
+                  'CompressedBlockSize': len(compressed), 'UncompressedBlockSize': len(uncompressed), 'UnknownSize': 0},
+                 **page_hashes(uncompressed))
         self.pages.append(p)
         return len(self.pages) - 1
 
@@ -262,8 +280,19 @@ class ResourceBuilder:
         return {'RequiredPageableSize': r, 'DeferredRequiredSize': 0, 'OptionalMemorySize': o, 'StreamedSize': s,
                 'DvdMemorySize': r + o}
 
+    def page_reference_counts(self):
+        """each page's last word (s_cache_file_tag_resource_element first_handle, shared_page_index): the number of
+        sections that use the page, and 0xffff (a page of this map's own page table)"""
+        uses = [0] * len(self.pages)
+        for sec in self.sections:
+            for k in ('RequiredPageIndex', 'OptionalPageIndex'):
+                if sec[k] >= 0: uses[sec[k]] += 1
+        for i, p in enumerate(self.pages):
+            p['UnknownSize'] = (uses[i] << 16) | 0xffff
+
     def build_tags(self, tag_count, bsp_refs, zone_set_name):
         self.close_page()
+        self.page_reference_counts()
         n = len(self.entries)
         used = [i for i in range(n) if self.classes[i] is not None]
         all_tags = range(tag_count)

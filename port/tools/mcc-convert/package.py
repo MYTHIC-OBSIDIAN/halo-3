@@ -48,12 +48,19 @@ def image_blf(jpeg):
     return body + end_of_file(len(body))
 
 
+# c_gui_custom_bitmap_widget reads a map image file into a 0xc000-byte buffer and loads only a smaller file
+IMAGE_FILE_LIMIT = 0xc000
+
+
 def jpeg_of(path, width):
     im = Image.open(path).convert('RGB')
     if im.width > width:
         im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
-    b = io.BytesIO()
-    im.save(b, 'JPEG', quality=90)
+    for quality in range(92, 20, -4):
+        b = io.BytesIO()
+        im.save(b, 'JPEG', quality=quality)
+        if len(image_blf(b.getvalue())) < IMAGE_FILE_LIMIT:
+            break
     return b.getvalue()
 
 
@@ -65,8 +72,10 @@ def package(out_dir, map_file, scenario_file, map_id, name, description, picture
     large, small = jpeg_of(picture, 640), jpeg_of(picture, 256)
     for suffix, data in (('.blf', large), ('_variant.blf', large), ('_film.blf', large), ('_clip.blf', large),
                          ('_sm.blf', small)):
+        blf = image_blf(data)
+        assert len(blf) < IMAGE_FILE_LIMIT, (suffix, len(blf))
         with open(os.path.join(out_dir, scenario_file + suffix), 'wb') as f:
-            f.write(image_blf(data))
+            f.write(blf)
 
 
 if __name__ == '__main__':
