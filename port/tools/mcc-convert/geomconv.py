@@ -82,7 +82,10 @@ def encode(fmt, els):
         return struct.pack('<3f', *els[0])
     if fmt == 20:
         pos, variant, normal, color = els
-        return struct.pack('<4H', *pos, variant[0]) + bytes(normal) + struct.pack('<I', color[0])
+        # the orientation quaternion: signed bytes on the 360 (retail x, y around 0, z around +60); MCC biases each
+        # byte by 127 like the lighting data (x, y around 127, z around 187), which tilted Icebox's litter decorators
+        quat = bytes(((b - 127) if b >= 127 else (b - 126)) & 0xff for b in normal)
+        return struct.pack('<4H', *pos, variant[0]) + quat + struct.pack('<I', color[0])
     if fmt == 24:
         pos, uv, n = els
         return struct.pack('<4H2HI', *pos, *uv, dhen3n(*map(n16, n[:3])))

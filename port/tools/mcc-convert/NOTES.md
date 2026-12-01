@@ -226,3 +226,13 @@
   MCC biases each byte like the PRT data (s + 127, s + 126 below zero). Per coefficient/component means, retail
   (snowbound, guardian) vs MCC unbiased vs MCC raw: retail DC terms +50..+107 with w -13..-35; MCC unbiased
   +57..+115, w -5..-14; MCC raw -69..-14 with w +44..+105 (black, and overbright). geomconv now unbiases them.
+
+## Decorator orientation (2026-12-01)
+- Icebox's litter (decorators) stood at odd angles. Decorator placements (vertex format 20) carry an orientation
+  quaternion in bytes 8..11: retail signed (sidewinder: x, y wrapping around 0, z ~ +60, w broad); MCC biased by
+  127 like the lighting data (x, y ~127, z ~187, w ~130). geomconv now unbiases them; colors (bytes 12..15) match.
+- Icebox features still missing: MCC animation graphs (turf_train, turf_hornet, fabric_01/04/15_moving: train,
+  hornet and moving fabric stand still); MCC sounds (snow/wind ambience, energy barrier, vent hum, water, sparks,
+  moving fabric, distant gunfire, ghosttown spooky tubes); 5 decal bitmaps the MCC map has no data for
+  (placeholders); MCC ammo packs and the wrecked warthog turret removed; red plasma rifle -> plasma rifle, silenced
+  SMG -> SMG; textures above 512 lose their top mip levels; one animated detail_map2 parameter.
