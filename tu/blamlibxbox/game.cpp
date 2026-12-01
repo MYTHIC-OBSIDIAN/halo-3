@@ -2203,9 +2203,39 @@ static __forceinline void game_tick_destroy_update(simulation_update *update)
 }
 
 // @address 0xa39f0 ?game_tick@@YAXXZ
+#if !defined(_XBOX) || defined(__clang__)
+// PC: a line in the log about each player every 3 seconds of game time and whenever its unit changes (spawn, death):
+// its unit, dead unit, position and BSP cluster (bsp -1 / cluster -1: outside the level). For diagnosing maps that
+// load but do not play (a converted map's black screen).
+extern "C" void port_write_error(const char *text);
+static void game_tick_log_players()
+{
+    static long s_last_unit[16] = { -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2, -2 };
+    const long time = game_time_globals->time;
+    c_player_in_game_iterator iterator;
+    iterator.begin();
+    while (iterator.next()) {
+        const player_datum *player = iterator.get_datum();
+        const long index = iterator.get_absolute_index() & 15;
+        if (time % 90 != 0 && s_last_unit[index] == player->unit_index)
+            continue;
+        s_last_unit[index] = player->unit_index;
+        const unsigned char *cluster = (const unsigned char *)&player->cluster_reference;
+        c_static_string<256> line;
+        line.print("port: player %ld at game time %ld: unit %08lx, dead unit %08lx, position (%.2f, %.2f, %.2f), bsp %d cluster %d\n",
+            index, time, (unsigned long)player->unit_index, (unsigned long)player->dead_unit_index,
+            player->position.x, player->position.y, player->position.z, (signed char)cluster[0], (signed char)cluster[1]);
+        port_write_error(line.get_string());
+    }
+}
+#endif
+
 void game_tick()
 {
     game_globals->game_had_an_update_tick_this_frame = true;
+#if !defined(_XBOX) || defined(__clang__)
+    game_tick_log_players();
+#endif
     const char *status_name = "game_tick";
     long time = game_time_globals->time;
     {
