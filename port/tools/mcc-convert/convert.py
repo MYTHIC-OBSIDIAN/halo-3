@@ -60,6 +60,7 @@ class Converter:
         self.origin = {}        # (group, name) -> '360:path' | 'mcc'
         self.queue = collections.deque()
         self.shaders = shaders.ShaderMapper(self)
+        self.alias = {}            # converted ref -> the MCC tag it is made from (halograms drawn as shaders)
         self.sounds = sounds.SoundMerger(self)
         print('loaded in %.1fs' % (time.time() - t0))
 
@@ -74,6 +75,13 @@ class Converter:
         if ref is None: return None
         g, n = ref
         if from_origin == 'mcc':
+            if g == 'rmhg' and ref in self.mcc.index:
+                # an MCC halogram the 360 can only draw with a shader template (shaders.halogram_as_shader)
+                tree = self.mcc.read_tag(self.mcc.index[ref])
+                pps = tree.get('ShaderProperties') or []
+                if pps and self.shaders.halogram_as_shader(pps[0]['Template']) is not None:
+                    self.alias[('rmsh', n)] = ref
+                    g, ref = 'rmsh', ('rmsh', n)
             if ref in self.subs: n = self.subs[ref]; ref = (g, n)
             elif n in self.subs: n = self.subs[n]; ref = (g, n)
             if ref in self.removed: note('removed reference', ref); return None
@@ -96,7 +104,7 @@ class Converter:
             else:
                 p = self.S.where.get(ref)
                 if p is not None: self.add(ref, '360:' + p)
-                elif ref in self.mcc.index: self.add(ref, 'mcc')
+                elif ref in self.mcc.index or ref in self.alias: self.add(ref, 'mcc')
                 else: note('missing MCC tag', ref); return None
         return ref
 
@@ -248,7 +256,7 @@ class Converter:
             map_refs(tree, lambda r: self.want(r, origin))
             return tree
         # MCC
-        tree = self.mcc.read_tag(self.mcc.index[ref])
+        tree = self.mcc.read_tag(self.mcc.index[self.alias.get(ref, ref)])
         if tree is None:
             note('MCC group without layout', g); return None
         handler = getattr(self, 'mcc_' + g.replace(' ', '_').replace('!', '_'), None)

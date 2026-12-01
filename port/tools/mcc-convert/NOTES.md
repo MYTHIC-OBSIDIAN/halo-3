@@ -317,3 +317,15 @@
   sandbox strings shift).
 - Sounds for the large maps: closest 360 multiplayer sounds (substitutions.json); Skybridge's rain has none in
   multiplayer and takes 040_voi's rain loop.
+- Visibility MOPP headers (lightmap and BSP render geometry MeshClusterVisibility): MCC fills unused header words
+  with cbcbcbcb on Burnout, Diamondback, Reactor and Skybridge. The converter recognised the header by its
+  0x30/0x80 words and left those unconverted: the game read garbage sizes ('Unknown command' every frame, nothing
+  drawn: Burnout and Diamondback's black screen; Skybridge crashed loading). Recognised now by the sizes chaining
+  to the end of the data.
+- Reactor's faux lightmap holds water vertex buffers (MCC formats 26 water triangle indices, 27 tessellated water
+  parameters, 28 eight float4): converted to the 360 declarations (3 SHORT2, 3 FLOAT3, 8 FLOAT4); it was dropped.
+- Shader templates: when no 360 template has MCC's options, blend mode weighs most, then alpha test and
+  self-illumination (shaders.WEIGHTS): alpha-blended sky cards and panoramas had been drawn additive or opaque
+  (Edge and Waterfall skies). An MCC halogram with no 360 halogram template but a 360 shader template of the same
+  albedo, self-illumination, blend mode and misc becomes that shader (rmsh, rmdf shaders\shader): Edge's and
+  Waterfall's from_diffuse alpha-blended skies use sidewinder's _0_0_0_0_0_0_4_3_0_0.

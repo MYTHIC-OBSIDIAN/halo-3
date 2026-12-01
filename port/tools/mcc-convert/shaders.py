@@ -12,6 +12,26 @@ sys.path.insert(0, '/home/claude/mcc/conv')
 import rmroutes
 
 
+# How much a differing category costs when no 360 template has MCC's exact options. The blend mode decides what a
+# surface looks like at all (alpha-blended sky cards and horizon panoramas drawn additive or opaque showed as boxes on
+# Edge and Waterfall), then alpha test and self-illumination; the rest change shading detail.
+WEIGHTS = {
+    # albedo, bump, alpha_test, specular_mask, material_model, environment, self_illumination, blend_mode, parallax, misc
+    'shader_templates': [3, 3, 10, 1, 2, 1, 6, 20, 1, 1],
+    # albedo, self_illumination, blend_mode, misc, warp, overlay, edge_fade
+    'halogram_templates': [3, 6, 20, 1, 1, 2, 4],
+}
+
+
+def _note():
+    """convert.py's note: run as the script, convert.py is __main__ (a fresh 'convert' import keeps its own log, and
+    the notes made here never reached the report)"""
+    main = sys.modules.get('__main__')
+    if main is not None and hasattr(main, 'note'): return main.note
+    from convert import note
+    return note
+
+
 class ShaderMapper:
     def __init__(self, conv):
         self.conv = conv
@@ -40,12 +60,16 @@ class ShaderMapper:
         if cands:
             ncat = len(cands[0][0])
             head, tail = v[:ncat], v[ncat:]
+            weights = WEIGHTS.get(base.rpartition('\\')[2])
             for c, name in cands:
                 if len(c) != ncat: continue
-                d = sum((3 if i < 3 else 1) for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
+                if weights:
+                    d = sum(weights[i] for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
+                else:
+                    d = sum((3 if i < 3 else 1) for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
                 if best is None or d < best[0]: best = (d, name)
         if best is None:
-            from convert import note
+            note = _note()
             note('shader template without a 360 equivalent', n)
             self.memo[n] = None
             return None
@@ -55,6 +79,19 @@ class ShaderMapper:
             self.conv.add(ref360, '360:' + self.conv.S.where[ref360])
         self.memo[n] = ref360
         return ref360
+
+    def halogram_as_shader(self, template):
+        """The 360 shader (rmsh) template drawing an MCC halogram template the same way, when no 360 halogram template
+        has its options: halogram albedo, self-illumination, blend mode and misc are the shader's own categories (same
+        option lists), so _a_s_b_m (no warp, overlay, edge fade, distortion or soft fade) is shader _a_0_0_0_0_0_s_b_0_m.
+        Edge's and Waterfall's skies are from_diffuse alpha-blended halograms (_0_4_3), which the 360 has only as
+        shaders (sidewinder's _0_0_0_0_0_0_4_3_0_0)."""
+        if template is None or template[0] != 'rmt2' or 'halogram_templates' not in template[1]: return None
+        v = tuple(int(x) for x in template[1].rpartition('\\')[2].strip('_').split('_'))
+        if len(v) < 7 or any(v[4:]): return None
+        if any(c == v[:7] for c, _ in self.h3.get('shaders\\halogram_templates', [])): return None
+        name = 'shaders\\shader_templates\\_%d_0_0_0_0_0_%d_%d_0_%d' % (v[0], v[1], v[2], v[3])
+        return ('rmt2', name) if ('rmt2', name) in self.conv.S.where else None
 
     def template_tree(self, ref, origin):
         if origin == 'mcc':
@@ -83,11 +120,19 @@ class ShaderMapper:
         return found
 
     def convert(self, ref, t):
-        from convert import note
+        note = _note()
         for pp in t['ShaderProperties']:
             mt = pp['Template']
             if mt is None: continue
-            ht = self.template_for(mt)
+            ht = self.halogram_as_shader(mt) if ref[0] == 'rmsh' else None
+            if ht is not None:
+                ref360 = ht
+                if ref360 not in self.conv.origin:
+                    self.conv.add(ref360, '360:' + self.conv.S.where[ref360])
+                t['BaseRenderMethod'] = ('rmdf', 'shaders\\shader')
+                note('halogram drawn with a 360 shader template', (ref[1], mt[1].rpartition('\\')[2], ht[1].rpartition('\\')[2]))
+            else:
+                ht = self.template_for(mt)
             if ht is None:
                 note('render method left without template', ref)
                 continue

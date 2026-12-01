@@ -143,8 +143,15 @@ def convert_mopp_code_sequence(blob):
     always starts at +0x30 and the step is the same in both, so each header is rewritten in place. Retail capacity
     equals the size; its build-type byte is uninitialised (0 is the most common value). Left unconverted, the game read
     a size of 0 and ran the next header as MOPP code, endlessly reporting 'Unknown command'."""
-    if len(blob) < 0x30 or blob[8:12] != b'\x30\x00\x80\x00':
-        return blob
+    # MCC's header words other than the offset and size can hold the debug fill cbcbcbcb (Burnout, Diamondback): the
+    # layout is recognised by the sizes chaining exactly to the end of the data, not by the 0x30/0x80 words
+    if len(blob) < 0x30: return blob
+    o = 0
+    while o + 0x30 <= len(blob):
+        size = struct.unpack_from('<I', blob, o + 0x28)[0]
+        if size == 0 or size > len(blob): return blob
+        o += (size + 63) & ~15
+    if o != len(blob): return blob
     out = bytearray(blob)
     o = 0
     while o + 0x30 <= len(blob):

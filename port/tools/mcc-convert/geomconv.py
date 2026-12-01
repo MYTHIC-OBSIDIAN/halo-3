@@ -25,6 +25,9 @@ MCC = {
     14: ['f3'],
     20: ['u16x3', 'u16', 'u8x4', 'u32'],
     24: ['u16x4', 'u16x2', 's16x4'],
+    26: ['u16x2'] * 3,
+    27: ['f3'] * 3,
+    28: ['f4'] * 8,
 }
 SIZE = {'f1': 4, 'f2': 8, 'f3': 12, 'f4': 16, 'u16x4': 8, 'u16x2': 4, 'u16x3': 6, 'u16': 2, 's16x4': 8, 'u8x4': 4,
         'u32': 4}
@@ -89,6 +92,16 @@ def encode(fmt, els):
     if fmt == 24:
         pos, uv, n = els
         return struct.pack('<4H2HI', *pos, *uv, dhen3n(*map(n16, n[:3])))
+    if fmt == 26:
+        # water triangle indices: three (mesh vertex, water vertex) pairs; the 360 three SHORT2
+        return struct.pack('<6H', *els[0], *els[1], *els[2])
+    if fmt == 28:
+        # the 360 declaration: eight FLOAT4 (water)
+        return struct.pack('<32f', *[x for e in els for x in e])
+    if fmt == 27:
+        # tessellated water parameters: nine floats (local info, base texcoord); the 360 three FLOAT3. Reactor's
+        # faux lightmap failed on it and was dropped, and the map had no lighting
+        return struct.pack('<9f', *els[0], *els[1], *els[2])
     raise ValueError('vertex format %d' % fmt)
 
 
@@ -102,6 +115,8 @@ def convert_vertices(fmt, count, data):
         return out, 4, 4, len(out) // 4
     kinds = MCC[fmt]
     stride_in = sum(SIZE[k] for k in kinds)
+    if len(data) < count * stride_in:
+        raise ValueError('format %d: %d bytes for %d vertices of %d' % (fmt, len(data), count, stride_in))
     stride_out = g.port_geometry_vertex_declaration_stride(fmt)
     if not stride_out: raise ValueError('no 360 declaration for vertex format %d' % fmt)
     out = bytearray()

@@ -88,7 +88,7 @@ class SoundMerger:
         self.merged += 1
 
     def conv_note(self, kind, detail):
-        from convert import note
+        from shaders import _note; note = _note()
         note(kind, detail)
 
     def mcc_sound(self, ref, t):
@@ -99,5 +99,5 @@ class SoundMerger:
         k = w.tag_index.get(self.ugh_key)
         if k is not None:
             w.tags[k][2] = self.ugh
-        from convert import note
+        from shaders import _note; note = _note()
         if self.merged: note('sounds merged from other 360 maps', self.merged)
