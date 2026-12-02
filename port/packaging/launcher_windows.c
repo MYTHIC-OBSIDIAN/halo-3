@@ -2880,6 +2880,12 @@ static int launch_game(void) {
                              join_path(odst_intro, PATH_CAP, odst_dir, L"intro_60.bik") &&
                              GetFileAttributesW(odst_intro) != INVALID_FILE_ATTRIBUTES;
     SetEnvironmentVariableW(L"HALO3_INTRO", mythic_intro ? odst_intro : NULL);
+    // the console's startup animation, which the game plays at the head of its opening movie (bin\media\startup.mpg:
+    // port/sdk/bink/bink_mpeg.h); without it, the older bin\media\startup.mp4 plays in its own window first
+    wchar_t startup_movie[PATH_CAP];
+    const int in_game_startup = join_path(startup_movie, PATH_CAP, g_cfg.bin_dir, L"media\\startup.mpg") &&
+                                file_exists(startup_movie);
+    SetEnvironmentVariableW(L"HALO3_STARTUP_MOVIE", in_game_startup ? startup_movie : NULL);
     if (g_cfg.profile_name[0] && !gamertag_ieq(g_cfg.profile_name, "Player 1")) {
         wchar_t wprof[64] = {0};
         MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name, -1, wprof, 63);
@@ -2902,7 +2908,8 @@ static int launch_game(void) {
         return 1;
     }
     // the console's own startup first, then the game's (bink\\intro_60.bik: Halo 3's or Halo 3 Mythic's)
-    play_startup_video();
+    if (!in_game_startup)
+        play_startup_video();
 
     wchar_t cmd[CMD_CAP];
     const wchar_t *argv[] = { game_exe, NULL };

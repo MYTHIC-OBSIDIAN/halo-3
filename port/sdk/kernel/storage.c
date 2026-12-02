@@ -5,7 +5,8 @@
 //                         "./local/h3disc", "." or the user's data folder, the first with "maps" inside it; halo3.ini's
 //                         maps_dir sets HALO3_DISC: port/sdk/runtime/port_config.h); HALO3_MAINMENU, when set to a
 //                         host file, is d:\maps\mainmenu.map (the launcher's Main Menu choice), and HALO3_INTRO
-//                         d:\bink\intro_60.bik (that disc's startup video);
+//                         d:\bink\intro_60.bik (that disc's startup video), and HALO3_STARTUP_MOVIE
+//                         d:\bink\startup.mpg (the console's startup animation, played at the head of the intro);
 //   cache: / cache0:      utility partition 0 (cached maps, cached_fonts, preferences.dat), mounted by
 //                         XMountUtilityDrive under <HALO3_DATA or user_data>/cache0;
 //   cache1:               utility partition 1 (autosaves, saved film snippets), mounted under .../cache1 when
@@ -320,8 +321,11 @@ int port_storage_path(const char *xbox_path, int access, char host_path[PORT_STO
     // The launcher's Main Menu choice: HALO3_MAINMENU, a host file that d:\maps\mainmenu.map reads as (ODST Disc 2's
     // main menu, dumped by port/tools/extract-odst-dlc)
     const int intro = drive == PORT_DRIVE_DISC && port_is_disc_file(rest, "bink\\intro_60.bik");
-    if (drive == PORT_DRIVE_DISC && (intro || port_is_disc_file(rest, "maps\\mainmenu.map"))) {
-        const char *main_menu = getenv(intro ? "HALO3_INTRO" : "HALO3_MAINMENU");
+    // and HALO3_STARTUP_MOVIE, d:\bink\startup.mpg: the console's startup animation the opening movie begins with
+    // (bin\media\startup.mpg, set by the launcher; port/sdk/bink/bink_mpeg.h)
+    const int startup = drive == PORT_DRIVE_DISC && port_is_disc_file(rest, "bink\\startup.mpg");
+    if (drive == PORT_DRIVE_DISC && (intro || startup || port_is_disc_file(rest, "maps\\mainmenu.map"))) {
+        const char *main_menu = getenv(startup ? "HALO3_STARTUP_MOVIE" : intro ? "HALO3_INTRO" : "HALO3_MAINMENU");
         const port_size length = main_menu != 0 ? port_str_len(main_menu) : 0;
         void *file = 0;
         unsigned long long file_size = 0;
