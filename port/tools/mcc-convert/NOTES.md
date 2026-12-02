@@ -371,3 +371,9 @@ it there) and converts it as if MCC had shipped it. Copy the folder to `/home/cl
 
 - `levels\multi\s3d_reactor\bitmaps\reactor_holo_01`: the Reactor control panel with the Halo 3 era UNSC logo
   (user-supplied edit; MCC's has the Halo 4 era logo).
+- `levels\solo\s3d_tutorial\bitmaps\decals_all_02` (Waterfall's holographic eagle): Halo 3 era eagle, and plain
+  "UNSC" in place of the Halo 4 era stencil (user-supplied edit).
+- `objects\gear\human\military\bitmaps\unsc_packing_crate_giant_pallet_diff` (Waterfall): Halo 3 era eagle
+  (user-supplied edit).
+- `levels\multi\s3d_waterfall\bitmaps\wtf_decals_all_02`: the same "UNSC" replacement, copied from the edit above
+  (the sheets share their layout) and toned to this sheet's colours.
