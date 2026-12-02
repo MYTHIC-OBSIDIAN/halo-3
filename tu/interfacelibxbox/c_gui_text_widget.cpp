@@ -65,8 +65,9 @@ const real_argb_color *g_gui_text_widget_color_6 = &k_argb_yellow;
 
 #include "interface/user_interface_text_render.h"
 #if !defined(_XBOX) || defined(__clang__)
-// user_interface_text.cpp: while set, button glyphs parsed are a menu legend's (the menu layout's keys)
-void user_interface_kbm_glyphs_for_menus(bool menus);
+// user_interface_text.cpp: which keys button glyphs parsed now name: 0 as the keyboard is (play or the menus: the HUD),
+// 1 the menu layout's, 2 the gameplay bindings'
+void user_interface_kbm_glyphs_mode(int mode);
 #endif
 
 
@@ -153,15 +154,20 @@ void c_gui_text_widget::update_render_state(unsigned long current_milliseconds)
     if (parent_screen != 0 && !parent_screen->transitioning_out())
     {
 #if !defined(_XBOX) || defined(__clang__)
-        // PC: a screen's button key (its legend: "[Enter] Select  [Esc] Back") names the keys that work in the menus;
-        // the rest of its text (the controls diagrams of Settings and Forge) the keys that work in play
+        // PC: a menu's text names the keys that work in the menus (its legend, "[Enter] Select  [Esc] Back", and the
+        // rest: "[X] Cancel countdown"); the controls diagrams of the start menu's game panes and of Settings > Controls
+        // name the keys that work in play (their legends still the menu's)
         bool legend = false;
         for (c_gui_widget *widget = this; widget && widget != parent_screen && !legend; widget = widget->get_parent())
             legend = (void *)widget ==
                 (void *)parent_screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
-        user_interface_kbm_glyphs_for_menus(legend);
+        const long screen_name = parent_screen->m_name;
+        const bool diagram = screen_name == 0x10082 || screen_name == 0x10083 || screen_name == 0x10084 ||
+            screen_name == 0x10085 || screen_name == 0x10086 || screen_name == 0x10092 || screen_name == 0x10093 ||
+            screen_name == 0x10094; // start_menu_game_campaign .. _saved_film, start_menu_settings_controls(_button, _thumbstick)
+        user_interface_kbm_glyphs_mode(!legend && diagram ? 2 : 1);
         get_text_internal()->update(-1);
-        user_interface_kbm_glyphs_for_menus(false);
+        user_interface_kbm_glyphs_mode(0);
 #else
         get_text_internal()->update(-1);
 #endif

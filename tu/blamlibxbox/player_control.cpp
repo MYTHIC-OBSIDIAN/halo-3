@@ -965,14 +965,19 @@ static __forceinline s_player_control_user_state *player_control_get_input_user_
 // console reads the controller's button alone (#else)
 typedef c_input_action player_control_action;
 
-// Where the player is, as the keyboard's bindings ask (kbm_bindings.h: PORT_KBM_CONTEXT_*): dual wielding, in a
-// vehicle's seat with or without a weapon in hand (what a tap of the action button does there: reload, or leave the
-// seat; players.cpp player_submit_actions), or on foot.
+#include "game/game_engine_util.h"
+
+// Where the player is, as the keyboard's bindings ask (kbm_bindings.h: PORT_KBM_CONTEXT_*): Forge's monitor, dual
+// wielding, in a vehicle's seat with or without a weapon in hand (what a tap of the action button does there: reload,
+// or leave the seat; players.cpp player_submit_actions), or on foot.
 static unsigned player_control_keyboard_context(long unit_index)
 {
     if (unit_index == -1)
         return PORT_KBM_CONTEXT_FOOT;
     unit_datum *unit = ((unit_datum *)object_get(unit_index));
+    // Forge's editor mode: the player is the monitor (game_engine_sandbox_spawn_monitor_for_player's object)
+    if (unit->object.definition_index == game_engine_get_game_object_definition_index(0))
+        return PORT_KBM_CONTEXT_EDITOR;
     if (player_control_unit_is_dual_wielding(unit))
         return PORT_KBM_CONTEXT_DUAL;
     if (unit->unit.parent_seat_index != -1 && unit->object.parent_object_index != -1)

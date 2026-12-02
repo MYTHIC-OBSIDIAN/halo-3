@@ -95,33 +95,31 @@ static bool format_kbm_prompt(int kbm_action, wchar_t *out, long cap)
 }
 
 static const wchar_t *g_kbm_parse_context_string = 0; // the string user_interface_parse_string is parsing
-static bool g_kbm_glyphs_for_menus = false;               // c_gui_text_widget: the text is a screen's button key
+static int g_kbm_glyphs_mode = 0; // c_gui_text_widget: 1 a menu's text, 2 a controls diagram's; 0 elsewhere (the HUD)
 
-void user_interface_kbm_glyphs_for_menus(bool menus) { g_kbm_glyphs_for_menus = menus; }
+void user_interface_kbm_glyphs_mode(int mode) { g_kbm_glyphs_mode = mode; }
 static bool kbm_wcs_contains_ci(const wchar_t *haystack, const char *needle);
 
-// The game action a static button glyph (the controller's A, LB, ...) stands for in play: the first of controller 0's
-// actions its button preset puts on that button (s_gamepad_input_preferences::buttons), as the keyboard's binding.
-static int kbm_action_for_gamepad_button(long gamepad_button)
+// The binding a static button glyph (the controller's A, LB, ...) stands for in play, where the player is now (Forge's
+// monitor has bindings of its own): one that presses that controller button itself (the D-pad's, Forge's Drop / Pick Up
+// on A), else the first of controller 0's actions its button preset puts on that button (s_gamepad_input_preferences::
+// buttons) that a binding presses there.
+static int kbm_action_for_gamepad_button(long gamepad_button, unsigned short xinput_button)
 {
+    const unsigned context = port_input_keyboard_context();
+    for (int kbm = 0; kbm < PORT_KBM_ACTION_COUNT && xinput_button; kbm++)
+        if ((port_kbm_action_contexts(kbm) & context) && port_kbm_action_role(kbm) == PORT_KBM_ROLE_CONTROLLER &&
+            port_kbm_action_controller_button(kbm) == xinput_button)
+            return kbm;
     const unsigned char *buttons = input_abstraction_globals.look_settings[0].preferences.buttons;
-    // the Forge monitor's Fly Up / Fly Down are the vertical throttle's actions, on buttons that also switch grenades
-    // or reload on foot (Jump's and Crouch's bindings press them)
-    if (kbm_wcs_contains_ci(g_kbm_parse_context_string, "fly")) {
-        if (buttons[PORT_HALO_RISE] == gamepad_button)
-            return PORT_KBM_JUMP;
-        if (buttons[PORT_HALO_DESCEND] == gamepad_button)
-            return PORT_KBM_CROUCH;
-    }
     for (long action = 0; action < k_input_action_count; action++) {
         if (buttons[action] != gamepad_button)
             continue;
-        if (action == PORT_HALO_ACTION_RELOAD)
+        if (action == PORT_HALO_ACTION_RELOAD && (context & PORT_KBM_CONTEXT_PLAYER))
             return kbm_wcs_contains_ci(g_kbm_parse_context_string, "reload") ? PORT_KBM_RELOAD : PORT_KBM_ACTION;
-        const unsigned context = port_input_keyboard_context();
         for (int kbm = 0; kbm < PORT_KBM_ACTION_COUNT; kbm++) {
             if ((port_kbm_action_contexts(kbm) & context) == 0)
-                continue; // (Vehicle Boost outside a seat, the left hand's fire unless dual wielding)
+                continue; // (Vehicle Boost outside a seat, the left hand's fire unless dual wielding, the player's in Forge)
             if (port_kbm_action_halo(kbm) & (1ul << action))
                 return kbm;
         }
@@ -145,10 +143,10 @@ static bool format_kbm_move(wchar_t *out, long cap)
     return format_kbm_literal(joined, out, cap);
 }
 
-// A static button glyph (0xe100..0xe111) as the key that presses that button: in a screen's button key (its legend of
-// what the menu's buttons do) the fixed menu layout's key (Enter for A, Esc for B, F1 for Start, ...); anywhere else
-// (the HUD, the controls diagrams of Settings and Forge) the binding of the game action controller 0's button preset
-// puts on it (A: Jump's key; RB: Action's or Reload's, or in Forge Fly Up's), and the D-pad, Back and Start bindings.
+// A static button glyph (0xe100..0xe111) as the key that presses that button: in a menu's text the fixed menu layout's
+// key (Enter for A, Esc for B, X for X, F1 for Start, ...); in the start menu's and Settings' controls diagrams, and in
+// the HUD while in play, the binding of the game action controller 0's button preset puts on it (A: Jump's key; RB:
+// Action's or Reload's, or in Forge Fly Up's), and the D-pad, Back and Start bindings.
 // A button whose actions no binding presses where the player is now keeps the controller's glyph.
 static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
 {
@@ -158,7 +156,7 @@ static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
         PORT_XINPUT_DPAD_RIGHT, PORT_XINPUT_START, PORT_XINPUT_BACK, PORT_XINPUT_LEFT_THUMB, PORT_XINPUT_RIGHT_THUMB };
     // the game's gamepad button indices (s_gamepad_input_preferences::buttons)
     static const signed char k_gamepad_button[] = { 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    const bool menus = g_kbm_glyphs_for_menus;
+    const bool menus = g_kbm_glyphs_mode == 1 || (g_kbm_glyphs_mode == 0 && !port_input_keyboard_playing());
     if (character == _ui_character_left_stick)
         return menus ? format_kbm_literal("WASD", out, cap) : format_kbm_move(out, cap);
     if (character == _ui_character_right_stick)
@@ -184,7 +182,7 @@ static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
     case _ui_character_back_button:   return format_kbm_prompt(PORT_KBM_SCOREBOARD, out, cap);
     default: break;
     }
-    const int kbm_action = kbm_action_for_gamepad_button(k_gamepad_button[index]);
+    const int kbm_action = kbm_action_for_gamepad_button(k_gamepad_button[index], k_xinput[index]);
     return kbm_action >= 0 && format_kbm_prompt(kbm_action, out, cap);
 }
 #endif

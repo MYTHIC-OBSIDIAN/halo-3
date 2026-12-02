@@ -1296,6 +1296,16 @@ static void kbm_items(int pane_index, int selected, guide_item *items, int *coun
     port_kbm_bindings bindings;
     port_config_kbm_bindings(&bindings);
     for (int a = 0; a < PORT_KBM_ACTION_COUNT && *count < GUIDE_ITEMS; a++) {
+        if (a == PORT_KBM_FORGE_GRAB && *count + 1 < GUIDE_ITEMS) { // the Forge editor mode's own bindings below
+            guide_item *header = &items[(*count)++];
+            header->id = ITEM_INFO;
+            copy(header->text, GUIDE_LABEL, "Forge Editor Mode");
+            copy(header->detail, GUIDE_LABEL, "Key / Alternate");
+            header->enabled = 1;
+            copy(header->about, sizeof(header->about),
+                 "These apply only while you are the Forge monitor, in place of the bindings above (movement, looking, "
+                 "the D-pad, scoreboard and pause stay the same), so they can share keys with them.");
+        }
         const int index = *count;
         guide_item *item = &items[(*count)++];
         item->id = ITEM_BINDING;

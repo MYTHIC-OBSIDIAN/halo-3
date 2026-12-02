@@ -109,7 +109,15 @@ int port_kbm_codes_overlap(int a, int b);
     X(DPAD_LEFT, "dpad_left", "D-Pad Left", "left", "left")                                                         \
     X(DPAD_RIGHT, "dpad_right", "D-Pad Right", "right", "right")                                                    \
     X(SCOREBOARD, "scoreboard", "Scoreboard", "1", "tab")                                                         \
-    X(PAUSE, "pause", "Pause Menu", "escape", "escape")
+    X(PAUSE, "pause", "Pause Menu", "escape", "escape")                                                             \
+    X(FORGE_GRAB, "forge_grab", "Forge: Drop / Pick Up", "e", "e")                                                  \
+    X(FORGE_MANIPULATE, "forge_manipulate", "Forge: Manipulate Object", "mouse_left", "mouse_left")                 \
+    X(FORGE_ROTATE, "forge_rotate", "Forge: Rotate Item (hold)", "r", "r")                                          \
+    X(FORGE_DELETE, "forge_delete", "Forge: Delete", "delete, x", "delete, x")                                      \
+    X(FORGE_ITEM_MENU, "forge_item_menu", "Forge: Item Menu", "q", "q")                                             \
+    X(FORGE_FLY_UP, "forge_fly_up", "Forge: Fly Up", "space", "space")                                              \
+    X(FORGE_FLY_DOWN, "forge_fly_down", "Forge: Fly Down", "lctrl", "lctrl")                                        \
+    X(FORGE_THRUST, "forge_thrust", "Forge: Thrust", "lshift, mouse_right", "lshift, mouse_right")
 
 enum port_kbm_action {
 #define PORT_KBM_ENUM(id, key, label, modern, classic) PORT_KBM_##id,
@@ -173,7 +181,9 @@ enum port_halo_action {
 #define PORT_KBM_CONTEXT_DUAL 0x2u        // dual wielding
 #define PORT_KBM_CONTEXT_SEAT 0x4u        // in a vehicle's seat, no weapon in hand (driving, a turret)
 #define PORT_KBM_CONTEXT_SEAT_ARMED 0x8u  // in a seat with a weapon in hand (a passenger's)
-#define PORT_KBM_CONTEXT_ALL 0xfu
+#define PORT_KBM_CONTEXT_EDITOR 0x10u     // Forge's editor mode: the player is the monitor (the Forge bindings)
+#define PORT_KBM_CONTEXT_PLAYER 0xfu      // any of the player's (not the monitor's)
+#define PORT_KBM_CONTEXT_ALL 0x1fu
 
 // How a binding presses Halo 3's actions (port_kbm_action_role).
 enum port_kbm_role {

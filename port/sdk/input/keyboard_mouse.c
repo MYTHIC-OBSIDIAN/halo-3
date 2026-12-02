@@ -905,7 +905,8 @@ static void play(const unsigned char *down, int dx, int dy, unsigned long dt_ms,
             continue;
         switch (port_kbm_action_role(a)) {
         case PORT_KBM_ROLE_CONTROLLER:
-            out->buttons |= port_kbm_action_controller_button(a);
+            if (port_kbm_action_contexts(a) & context) // (the Forge bindings press their buttons in editor mode only)
+                out->buttons |= port_kbm_action_controller_button(a);
             break;
         case PORT_KBM_ROLE_AXIS:
             break;
