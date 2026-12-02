@@ -50,6 +50,12 @@ def main():
     from convert import Converter
     sky = Converter.find_sky_bitmaps(type('X', (), {'mcc': m})(), [k for k in m.index if k[0] == 'scnr'][0])
     images = {}                                  # tag -> [(fmt, typ, w, h, depth, levels)]
+    # textures no MCC map has, taken from Halo Online (overrides_ho): the baseline was measured with placeholders in
+    # their place, so their cost at the 512 cap is added to it
+    ho_path = '/home/claude/mcc/overrides_ho/manifest.json'
+    ho = json.load(open(ho_path)) if os.path.exists(ho_path) else {}
+    ho_base = [0, 0]
+    seen_ho = set()
     for ref, (src, _) in decided.items():
         if ref[0] != 'bitm' or src != 'mcc' or ref in sky or ref not in m.index: continue
         t = m.read_tag(m.index[ref])
@@ -58,15 +64,26 @@ def main():
         for k, img in enumerate(t['Images']):
             if k >= len(hw) or img['Format'] not in texconv.BLOCK: continue
             d = hw[k]['Gen3ResourceID'][0]
-            if d == 0xffffffff or mr.entry(d)['SegmentIndex'] < 0: continue
-            mdd = mr.definition(d)
-            if not mdd: continue
+            mdd = None
+            if d != 0xffffffff and mr.entry(d)['SegmentIndex'] >= 0:
+                mdd = mr.definition(d)
+            if not mdd:
+                e = ho.get(ref[1]) if k == 0 else None
+                if e is None or ref[1] in seen_ho: continue
+                seen_ho.add(ref[1])
+                i = (e['fmt'], 0, e['w'], e['h'], 1, e['levels'])
+                r0, o0 = cost(*i, build360.MAX_TEXTURE_SIZE)
+                ho_base[0] += r0; ho_base[1] += o0
+                out.append(i)
+                continue
             w, h = struct.unpack_from('<hh', mdd, 0x28)
             depth, levels, typ, _ = struct.unpack_from('<BbBB', mdd, 0x2c)
             out.append((img['Format'], typ, w, h, depth, levels))
         if out and max(max(i[2], i[3]) for i in out) > build360.MAX_TEXTURE_SIZE:
             images[ref[1]] = out
     caps = {n: build360.MAX_TEXTURE_SIZE for n in images}
+    req_now += ho_base[0]; file_now += int((ho_base[0] + ho_base[1]) * 0.9)
+    print('Halo Online textures at the 512 cap: required +%.1f MB, optional +%.1f MB' % (ho_base[0] / MB, ho_base[1] / MB))
     tag_cost = lambda n, c: [sum(x) for x in zip(*[cost(*i, c) for i in images[n]])]
     req, opt = 0, 0
     steps = 0

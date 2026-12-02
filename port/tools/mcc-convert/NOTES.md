@@ -381,6 +381,22 @@ it there) and converts it as if MCC had shipped it. Copy the folder to `/home/cl
 - `levels\multi\s3d_waterfall\bitmaps\wtf_decals_all_02`: the same "UNSC" replacement, copied from the edit above
   (the sheets share their layout) and toned to this sheet's colours.
 
+## Textures from Halo Online
+
+36 bitmaps have no pixels in any of the 7 MCC maps (pageless resources). `halo_online_textures.py <ElDewrito maps
+folder>` takes 21 of them from Halo Online's tags.dat + textures.dat/textures_b.dat (LZ4 chunks) and writes them,
+all levels, in MCC's byte layout to `/home/claude/mcc/overrides_ho` (+ manifest.json). The converter uses them when
+no MCC map has the pixels (`halo_online_bitmap`), and texbudget.py counts them. Halo Online's tags have no names:
+each was found through its decal system (decal names are string IDs) or its shader, and checked by eye and against
+the neighbouring textures MCC does have (e.g. painted digits 1-7 match Halo Online's exactly).
+
+- DXN: Halo Online's ATI2 is unsigned with the Y block first; MCC's BC5 is signed with X first, so the two 8-byte
+  halves are swapped and each endpoint byte gets ^0x80.
+- Icebox's `water_control` is A8R8G8B8 in MCC and DXT5 in Halo Online; the image takes Halo Online's format.
+- Not in Halo Online's tags.dat (ElDewrito): Waterfall's s3d_tutorial and wtf_cabels_04 textures, Skybridge's
+  `sbr_decals_arrow_01_02` and `unsc_ship_06_diff`. `unsc_wallpanel_06_c_mask` may be tag 27088, which lives in
+  resources_b.dat. These stay placeholders.
+
 ## Texture resolution within the memory budget (texbudget.py)
 
 MCC textures above 512 used to lose their top levels everywhere. `texbudget.py <mcc map> <required MB> <file bytes>`

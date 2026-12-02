@@ -43,7 +43,7 @@ class Sources:
         paths = []
         for d in H3_DIRS:
             paths += sorted(glob.glob(os.path.join(d, '*.map')))
-        paths = [p for p in paths if not p.endswith(('sharedmcc.map', 'shared.map', 'mainmenu.map'))]
+        paths = [p for p in paths if not os.path.basename(p).startswith('sharedmcc') and not p.endswith(('shared.map', 'mainmenu.map'))]
         donor_path = [p for p in paths if os.path.basename(p) == donor + '.map'][0]
         mp = [p for p in paths if not os.path.basename(p)[0].isdigit() and p != donor_path]
         sp = [p for p in paths if os.path.basename(p)[0].isdigit()]

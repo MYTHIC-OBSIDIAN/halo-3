@@ -1,6 +1,9 @@
 {
 "fx\\particles\\weather\\_bitmaps\\ash_01": 1024,
 "levels\\multi\\s3d_edge\\bitmaps\\fr_floor_flat_01_spec": 1024,
+"levels\\multi\\s3d_edge\\bitmaps\\fr_floor_metal_01": 1024,
+"levels\\multi\\s3d_edge\\bitmaps\\fr_floor_metal_01_control": 1024,
+"levels\\multi\\s3d_edge\\bitmaps\\fr_floor_metal_01_zbump": 1024,
 "levels\\multi\\s3d_lockout\\bitmaps\\lct_distant_mountains_blend_01": 1024,
 "levels\\multi\\s3d_lockout\\bitmaps\\lct_dust_01_diff": 1024,
 "levels\\multi\\s3d_lockout\\bitmaps\\lct_dust_01_zbump": 1024,

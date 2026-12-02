@@ -367,6 +367,12 @@ class Converter:
                                 'PixelDataSize', 'HighResPixelsSize'):
                         img[key] = img_other[key]
                     note('bitmap pixels from another MCC map', ref[1])
+            if segs is None:
+                # no MCC map has its pixels: Halo Online's copy of the texture, if it has one
+                ho = self.halo_online_bitmap(ref, k, img)
+                if ho is not None:
+                    mdd, segs = ho
+                    note('bitmap pixels from Halo Online', ref[1])
             if segs is not None:
                 sky = tuple(ref) in self.sky_bitmaps
                 if sky: note('sky bitmap kept up to %d' % build360.MAX_SKY_TEXTURE_SIZE, ref[1])
@@ -439,6 +445,30 @@ class Converter:
             raise ValueError('override %s: %d + %d bytes, the bitmap has %d + %d' % (path, len(primary), len(secondary),
                                                                                      psize, ssize))
         return primary, secondary
+
+    def halo_online_bitmap(self, ref, image_index, img):
+        """(definition, (primary, secondary)) of bitmap `ref`'s first image from mcc/overrides_ho (Halo Online's
+        textures, all levels, already in MCC's byte layout; see overrides_ho/manifest.json), or None. The image's
+        size, format and level count fields are set to Halo Online's."""
+        import os, json
+        if image_index != 0: return None
+        root = '/home/claude/mcc/overrides_ho'
+        if not hasattr(self, 'ho_manifest'):
+            path = os.path.join(root, 'manifest.json')
+            self.ho_manifest = json.load(open(path)) if os.path.exists(path) else {}
+        e = self.ho_manifest.get(ref[1])
+        if e is None: return None
+        data = open(os.path.join(root, *ref[1].split('\\')) + '.bin', 'rb').read()
+        if img['Type'] != 0 or img['Depth'] != 1:
+            raise ValueError('Halo Online bitmap %s: type %d depth %d not supported' % (ref[1], img['Type'], img['Depth']))
+        mdd = bytearray(0x40)
+        struct.pack_into('<I', mdd, 0, len(data))
+        struct.pack_into('<hh', mdd, 0x28, e['w'], e['h'])
+        struct.pack_into('<BbBB', mdd, 0x2c, 1, e['levels'], 0, 0)
+        if img['Format'] != e['fmt'] and e['fmt'] in (14, 15, 16, 33):
+            img['Flags'] |= 2  # compressed (Icebox's water_control is 32-bit in MCC, DXT5 in Halo Online)
+        img['Width'], img['Height'], img['Format'], img['MipmapCount'] = e['w'], e['h'], e['fmt'], e['levels'] - 1
+        return bytes(mdd), (data, b'')
 
     def other_mcc_bitmap(self, ref, image_index):
         """(image, definition, segments) of bitmap `ref`'s image from another MCC map beside this one that has its
