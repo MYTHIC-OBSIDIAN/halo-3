@@ -348,7 +348,11 @@ class Converter:
         # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) is kept: the game only
         # draws a cluster whose parts its MOPP found (c_visibility_collection::generate_cluster_visible_parts sets flag
         # 8, which c_structure_renderer::submit_visibility requires), so without it the lightmap geometry's clusters
-        # were not drawn at all (the ground of every converted map vanished in patches).
+        # were not drawn at all (the ground of every converted map vanished in patches). Its MOPP codes are converted
+        # to the 360's layout (unconverted, every query failed: "Unknown command" every frame).
+        for mv in geo.get('MeshClusterVisibility', []):
+            if mv['MoppCode']:
+                mv['MoppCode'] = build360.convert_mopp_code_sequence(mv['MoppCode'])
         d = geo['Resource']['Gen3ResourceID'][0]
         if d == 0xffffffff: return
         e = self.mr.entry(d)
