@@ -52,10 +52,30 @@ def image_blf(jpeg):
 IMAGE_FILE_LIMIT = 0xc000
 
 
-def jpeg_of(path, width):
+# the stock map images' Bungie watermark (m_guardian.blf, 463x152): white, about 75% opaque, 14% of the image's width,
+# in the bottom-right corner, 2.8% of the width from the right edge and 2.4% from the bottom
+WATERMARK = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bungie_white.png')
+
+
+def watermark(im):
+    logo = Image.open(WATERMARK).convert('RGBA')
+    w = round(im.width * 0.14)
+    logo = logo.resize((w, round(logo.height * w / logo.width)), Image.LANCZOS)
+    alpha = logo.getchannel('A').point(lambda a: round(a * 0.75))
+    logo.putalpha(alpha)
+    x = im.width - round(im.width * 0.028) - logo.width
+    y = im.height - round(im.width * 0.024) - logo.height
+    out = im.convert('RGBA')
+    out.alpha_composite(logo, (x, y))
+    return out.convert('RGB')
+
+
+def jpeg_of(path, width, marked=False):
     im = Image.open(path).convert('RGB')
     if im.width > width:
         im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+    if marked:
+        im = watermark(im)
     for quality in range(92, 20, -4):
         b = io.BytesIO()
         im.save(b, 'JPEG', quality=quality)
@@ -66,11 +86,17 @@ def jpeg_of(path, width):
 
 def package(out_dir, map_file, scenario_file, map_id, name, description, picture, sort_order=0, players=(2, 16)):
     os.makedirs(out_dir, exist_ok=True)
-    shutil.copyfile(map_file, os.path.join(out_dir, scenario_file + '.map'))
+    dest = os.path.join(out_dir, scenario_file + '.map')
+    try:
+        os.link(map_file, dest)            # no second copy of a 300 MB map
+    except OSError:
+        shutil.copyfile(map_file, dest)
     with open(os.path.join(out_dir, scenario_file + '.mapinfo'), 'wb') as f:
         f.write(mapinfo(map_id, name, description, scenario_file, scenario_file, sort_order, *players))
-    large, small = jpeg_of(picture, 640), jpeg_of(picture, 256)
-    for suffix, data in (('.blf', large), ('_variant.blf', large), ('_film.blf', large), ('_clip.blf', large),
+    # the stock maps' main and small images carry the Bungie watermark; their variant, film and clip images do not
+    large, small = jpeg_of(picture, 640), jpeg_of(picture, 256, marked=True)
+    main = jpeg_of(picture, 640, marked=True)
+    for suffix, data in (('.blf', main), ('_variant.blf', large), ('_film.blf', large), ('_clip.blf', large),
                          ('_sm.blf', small)):
         blf = image_blf(data)
         assert len(blf) < IMAGE_FILE_LIMIT, (suffix, len(blf))

@@ -122,6 +122,9 @@ class Converter:
         scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
         self.scenario = scn
         self.sky_bitmaps = self.find_sky_bitmaps(scn)
+        # per-bitmap caps above 512 that fit this map's memory budget (texbudget.py)
+        caps = '/home/claude/mcc/texcaps/%s.json' % scn[1].split('\\')[-1]
+        self.texture_caps = json.load(open(caps)) if os.path.exists(caps) else {}
         self.add(scn, 'mcc')
         for g in ('zone', 'play'):
             k = [k for k in self.donor.index if k[0] == g][0]
@@ -212,7 +215,15 @@ class Converter:
         """a resource the 360 map left empty (no type, data or pages): retail strips a tag's resource from a map that
         never loads it, though the tag is there"""
         e = src.zone['TagResources'][d & 0xffff]
-        return e['ResourceTypeIndex'] < 0 and e['SegmentIndex'] < 0 and e['DefinitionDataLength'] == 0
+        if e['ResourceTypeIndex'] < 0 and e['SegmentIndex'] < 0 and e['DefinitionDataLength'] == 0:
+            return True
+        # a section with no pages: the resource's data is somewhere this map does not hold (030_outskirts and 110_hc
+        # keep sparks_cov_large's sound data outside the map). Copied as it was, the game found no page for it and
+        # crashed reading it (get_location of a null page element) when an effect on Skybridge played the sound.
+        if e['SegmentIndex'] >= 0:
+            sec = src.play['Sections'][e['SegmentIndex']]
+            return sec['RequiredPageIndex'] < 0 and sec['OptionalPageIndex'] < 0
+        return False
 
     def restore_stripped_resources(self, ref, path, tree):
         """Takes a resource stripped from the tag's source map from another 360 map that has the same tag with that
@@ -240,6 +251,15 @@ class Converter:
                 note('stripped resource taken from another map', (ref, os.path.basename(other)))
                 todo.remove(i)
         for i in todo:
+            e = src.zone['TagResources'][refs[i]['Gen3ResourceID'][0] & 0xffff]
+            if e['SegmentIndex'] >= 0:
+                # a section with no pages in every map that has the tag (sparks_cov_large_loop's sound): no resource
+                # at all, which the game reads as nothing to load (submit_resource_read of -1), where a section
+                # without pages crashed it
+                refs[i]['Gen3ResourceID'] = (0xffffffff,)
+                refs[i]['_restored'] = True
+                note('resource with no pages in any map (dropped)', (ref, os.path.basename(path)))
+                continue
             # stripped in every map (e.g. the debug monochrome_alpha_grid): kept as the empty entry retail has
             note('stripped resource with no other source (kept empty, as retail)', (ref, os.path.basename(path)))
 
@@ -350,8 +370,9 @@ class Converter:
             if segs is not None:
                 sky = tuple(ref) in self.sky_bitmaps
                 if sky: note('sky bitmap kept up to %d' % build360.MAX_SKY_TEXTURE_SIZE, ref[1])
-                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(
-                    img, mdd, *segs, max_size=build360.MAX_SKY_TEXTURE_SIZE if sky else build360.MAX_TEXTURE_SIZE)
+                cap = build360.MAX_SKY_TEXTURE_SIZE if sky else self.texture_caps.get(ref[1], build360.MAX_TEXTURE_SIZE)
+                if not sky and cap > build360.MAX_TEXTURE_SIZE: note('bitmap cap raised (texbudget)', (ref[1], cap))
+                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap)
             else:
                 note('bitmap without data (placeholder)', ref[1])
                 dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)

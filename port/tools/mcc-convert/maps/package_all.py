@@ -21,4 +21,5 @@ for scenario in sys.argv[1:]:
     with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in sorted(os.listdir(folder)):
             z.write(os.path.join(folder, f), os.path.join('dlc', 'Halo Online Maps', f))
+    os.remove(os.path.join(folder, scenario + '.map'))       # the staged map (the zip holds it)
     print(zpath, os.path.getsize(zpath))

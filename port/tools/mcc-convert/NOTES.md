@@ -380,3 +380,29 @@ it there) and converts it as if MCC had shipped it. Copy the folder to `/home/cl
   (user-supplied edit).
 - `levels\multi\s3d_waterfall\bitmaps\wtf_decals_all_02`: the same "UNSC" replacement, copied from the edit above
   (the sheets share their layout) and toned to this sheet's colours.
+
+## Texture resolution within the memory budget (texbudget.py)
+
+MCC textures above 512 used to lose their top levels everywhere. `texbudget.py <mcc map> <required MB> <file bytes>`
+now raises bitmaps' caps a step (x2) at a time, every bitmap one step before any takes a second and the cheapest
+first, while the map's required resource memory stays within 264 MB (the largest converted maps, Skybridge and
+Diamondback, need 266 MB and play) and its file within 380 MB (the 400 MB cache slot). It writes
+`texcaps/<scenario>.json` (copy to /home/claude/mcc/texcaps), which convert.py reads. Result: Burnout and Edge at
+MCC's full resolution (up to 2048 / 4096), Icebox 168 bitmaps, Waterfall 119 and Reactor 77 at 1024; Diamondback and
+Skybridge unchanged (no room).
+
+## Resources with no pages
+
+A 360 map can hold a resource whose section has no pages (030_outskirts and 110_hc keep sparks_cov_large's sound data
+outside the map). convert.py's `stripped` now treats such a resource as stripped, so another map's copy with pages
+(050_floodvoi's) is taken. Copied pageless, Skybridge crashed when an effect played the sound: the game found no page
+element for it (get_location reading a null element).
+
+## Map images
+
+package.py puts the stock maps' Bungie watermark (m_guardian.blf) on the main and small images: bungie_white.png,
+75% opaque, 14% of the image's width, bottom-right, 2.8% of the width from the right and 2.4% from the bottom. The
+variant, film and clip images have none, as stock. package.py hard-links the map into the staging folder, and
+package_all.py deletes it once zipped (a second copy of each map used to stay in out/pkg).
+  A resource with no pages in every map that has the tag (Skybridge's sparks_cov_large_loop sound) is dropped
+  (null resource id: submit_resource_read reads nothing for -1) instead of copied pageless.
