@@ -345,13 +345,10 @@ class Converter:
         return t
 
     def geometry(self, ref, geo):
-        # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) only lets the game
-        # skip drawing the parts of a cluster mesh outside the view. Converted, it culled parts in view on Diamondback
-        # (floors and walls missing from inside its buildings): the MCC data is dropped, and with no part visibility
-        # the game draws every part of each visible cluster's mesh (render_structure: visible_parts == NULL).
-        if geo.get('MeshClusterVisibility'):
-            note('mesh part visibility dropped (every part drawn)', (ref[1], len(geo['MeshClusterVisibility'])))
-            geo['MeshClusterVisibility'] = []
+        # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) is kept: the game only
+        # draws a cluster whose parts its MOPP found (c_visibility_collection::generate_cluster_visible_parts sets flag
+        # 8, which c_structure_renderer::submit_visibility requires), so without it the lightmap geometry's clusters
+        # were not drawn at all (the ground of every converted map vanished in patches).
         d = geo['Resource']['Gen3ResourceID'][0]
         if d == 0xffffffff: return
         e = self.mr.entry(d)

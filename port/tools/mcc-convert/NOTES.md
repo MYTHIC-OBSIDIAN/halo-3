@@ -333,8 +333,9 @@
   (default_detail, default_vector), not a 360 sample shader's map (Burnout's lava terrain turned green). Moving to or
   from albedo constant_color costs more in template matching (Burnout's lava falls were black slabs), MCC-only
   terrain material options match their nearest 360 option, and soft fade no longer stops a halogram becoming a shader.
-- Per-mesh part visibility (MeshClusterVisibility) is dropped: converted, it culled parts in view (Diamondback's and
-  Reactor's missing floors and walls). With none the game draws every part of each visible cluster's mesh.
+- Per-mesh part visibility (MeshClusterVisibility) is kept. Dropping it (tried for Diamondback's missing floors) hid
+  the ground of every map: c_visibility_collection::generate_cluster_visible_parts only flags a cluster drawable
+  (flag 8, which c_structure_renderer::submit_visibility requires) when its MOPP finds parts.
 - Pages shared between maps (shared.map's, which every converted map references): a converted map keeps only the
   shared.map tags it uses, so two maps can know different subsets of one shared page's resources (Edge has the
   warthog, Burnout does not; Waterfall the hornet, Edge does not). The port converts a page with the resources the
