@@ -10,6 +10,10 @@
 
 101 ICON "halo3.ico"
 #ifndef HALO3_RC_TOOL
+// the pointer over the launcher, the game and its Guide (HALO3_CURSOR_RESOURCE in their sources)
+102 CURSOR "halo3.cur"
+#endif
+#ifndef HALO3_RC_TOOL
 1 RT_MANIFEST "halo3.manifest"
 #endif
 

@@ -180,7 +180,8 @@ fi
     ensure_windows_resources() {
       ensure_icons
       mkdir -p "$WIN_RC_DIR"
-      cp "$ICON_DIR/halo3.ico" /src/port/packaging/halo3.rc /src/port/packaging/halo3.manifest "$WIN_RC_DIR/"
+      cp "$ICON_DIR/halo3.ico" /src/port/packaging/halo3.rc /src/port/packaging/halo3.manifest \
+        /src/port/packaging/halo3.cur "$WIN_RC_DIR/"
       llvm-rc -I /opt/mingw64/include -I "$WIN_RC_DIR" -DHALO3_RC_VER_STR="\"$version\"" \
         /FO "$WIN_RC_DIR/halo3_launcher.res" "$WIN_RC_DIR/halo3.rc"
       llvm-rc -I /opt/mingw64/include -I "$WIN_RC_DIR" -DHALO3_RC_ICON_ONLY \

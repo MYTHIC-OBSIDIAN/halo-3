@@ -2232,8 +2232,21 @@ static void show_profile_menu(HWND hwnd) {
     DestroyMenu(menu);
 }
 
+// The launcher's pointer (halo3.rc's halo3.cur, as the game's), set by setup_window's class registration.
+static HCURSOR g_launcher_cursor;
+
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_SETCURSOR: {
+        // over the window's buttons and lists too (a child asks its parent first); a text field keeps its I-beam
+        wchar_t cls[16];
+        if (g_launcher_cursor && LOWORD(lp) == HTCLIENT &&
+            (!GetClassNameW((HWND)wp, cls, 16) || lstrcmpiW(cls, L"Edit") != 0)) {
+            SetCursor(g_launcher_cursor);
+            return TRUE;
+        }
+        break;
+    }
     case WM_ACTIVATE:
         // a profile imported while the launcher was open (by another launcher): list it
         if (LOWORD(wp) != WA_INACTIVE && !g_ui.busy) {
@@ -2579,7 +2592,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.hInstance = hInst;
     wc.hIcon = g_ui.icon_big;
     wc.hIconSm = g_ui.icon_small;
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    g_launcher_cursor = LoadCursorW(hInst, MAKEINTRESOURCEW(102)); // halo3.rc's halo3.cur, the game's pointer
+    wc.hCursor = g_launcher_cursor ? g_launcher_cursor : LoadCursorW(NULL, IDC_ARROW);
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
