@@ -1,5 +1,5 @@
-"""Rewrite the main and small images (<scenario>.blf, <scenario>_sm.blf) inside the packaged zips from maps.json's
-pictures with package.py's current banner, the maps themselves untouched.  usage: rebanner.py [scenario ...]"""
+"""Rewrite every map image (<scenario>.blf, _sm, _variant, _film, _clip) inside the packaged zips from maps.json's
+pictures as package.py makes them now, the maps themselves untouched.  usage: rebanner.py [scenario ...]"""
 import json, os, shutil, sys, zipfile
 sys.path.insert(0, '/home/claude/mcc/conv')
 import package
@@ -8,9 +8,9 @@ maps = json.load(open(os.path.join(ROOT, 'maps', 'maps.json')))
 for m in maps:
     if sys.argv[1:] and m['scenario'] not in sys.argv[1:]: continue
     zpath = os.path.join(ROOT, 'out', '%s-Halo-Online-Maps.zip' % m['name'])
-    banner = package.image_blf(package.jpeg_of(m['picture'], 0, marked=True, banner=True))
-    assert len(banner) < package.IMAGE_FILE_LIMIT
-    replace = {'dlc/Halo Online Maps/%s.blf' % m['scenario']: banner, 'dlc/Halo Online Maps/%s_sm.blf' % m['scenario']: banner}
+    replace = {'dlc/Halo Online Maps/%s%s' % (m['scenario'], suffix): package.image_blf(jpeg)
+               for suffix, jpeg in package.map_images(m['picture']).items()}
+    assert all(len(b) < package.IMAGE_FILE_LIMIT for b in replace.values())
     tmp = zpath + '.tmp'
     with zipfile.ZipFile(zpath) as zin, zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
         for info in zin.infolist():

@@ -18,6 +18,15 @@ import build360, texconv
 MB = 1 << 20
 
 
+NOT_COLOUR = ('zbump', '_bump', 'material_texture', '_spec', '_mask', 'cmask', '_sf', '_hm', '_em', '_illum', 'control',
+              'blend', 'lightmap', 'cubemap', 'noise')
+
+
+def is_colour(name):
+    leaf = name.split('\\')[-1].lower()
+    return not any(s in leaf for s in NOT_COLOUR)
+
+
 def cost(fmt, typ, w, h, depth, levels, cap):
     """(required, optional) bytes of an image converted with this cap"""
     layers = 6 if typ == 2 else (depth if typ == 3 else 1)
@@ -68,7 +77,10 @@ def main():
             r0, o0 = tag_cost(n, c); r1, o1 = tag_cost(n, c * 2)
             cand.append((r1 - r0, o1 - o0, n))
         if not cand: break
-        cand.sort()
+        # the map's colour textures first (what the eye reads as sharpness), then the objects' colour textures, then the
+        # rest (bump, material, specular, masks), each group cheapest first
+        # (the map's own surfaces, levels\..., before objects: armour and weapons are many and seen up close only)
+        cand.sort(key=lambda c: (not is_colour(c[2]), not c[2].startswith('levels\\'), c[0], c[1], c[2]))
         full = True
         for dr, do, n in cand:
             if req_now + req + dr > budget or file_now + (req + dr + opt + do) * 0.9 > file_limit:

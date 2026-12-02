@@ -408,3 +408,12 @@ variant, film and clip images have none, as stock. package.py hard-links the map
 package_all.py deletes it once zipped (a second copy of each map used to stay in out/pkg).
   A resource with no pages in every map that has the tag (Skybridge's sparks_cov_large_loop sound) is dropped
   (null resource id: submit_resource_read reads nothing for -1) instead of copied pageless.
+
+## Map images, as stock (m_guardian*.blf, m_construct.blf)
+
+Every image is cut from the picture about its centre to the stock size: main and small 463x152 banners with the
+Bungie watermark (65x25, 75% opaque, 12 px from the right, 4 from the bottom, matched against the stock logo); film
+and clip 256x141 white with the picture 192x119 at (32, 11); variant 182x100, the picture folded like a map (two
+flaps, eight facets, zigzag edges, every other facet shaded). texbudget.py raises the map's colour textures first,
+then objects' colour textures, then the rest. A 300 MB-budget Reactor (texbudget ... 298 380) is a test of the
+memory limit (the game's physical memory region is 0x1a790000, about 423 MB, for everything).
