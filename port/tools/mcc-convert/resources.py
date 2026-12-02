@@ -497,6 +497,8 @@ class ResourceBuilder:
         z['GlobalResourceUsage'] = per_type
         z['MinimumCompletePageableDataSize'] = total['RequiredPageableSize'] + total['OptionalMemorySize'] + total['StreamedSize']
         z['MinimumRequiredPageableDataSize'] = total['RequiredPageableSize']
+        print('resource memory: required %.1f MB, optional %.1f MB, streamed %.1f MB' % (
+            total['RequiredPageableSize'] / 2**20, total['OptionalMemorySize'] / 2**20, total['StreamedSize'] / 2**20))
         z['MinimumRequiredDvdDataSize'] = total['DvdMemorySize']
         z['GlobalPageableDataSize'] = z['MinimumCompletePageableDataSize']
         p = {'CodecDefinitions': self.codecs, 'SharedFiles': self.shared, 'Pages': self.pages,

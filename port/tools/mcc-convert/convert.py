@@ -121,6 +121,7 @@ class Converter:
                 self.add((g, n), '360:' + self.donor_path)
         scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
         self.scenario = scn
+        self.sky_bitmaps = self.find_sky_bitmaps(scn)
         self.add(scn, 'mcc')
         for g in ('zone', 'play'):
             k = [k for k in self.donor.index if k[0] == g][0]
@@ -347,7 +348,10 @@ class Converter:
                         img[key] = img_other[key]
                     note('bitmap pixels from another MCC map', ref[1])
             if segs is not None:
-                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs)
+                sky = tuple(ref) in self.sky_bitmaps
+                if sky: note('sky bitmap kept up to %d' % build360.MAX_SKY_TEXTURE_SIZE, ref[1])
+                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(
+                    img, mdd, *segs, max_size=build360.MAX_SKY_TEXTURE_SIZE if sky else build360.MAX_TEXTURE_SIZE)
             else:
                 note('bitmap without data (placeholder)', ref[1])
                 dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)
@@ -357,6 +361,24 @@ class Converter:
                                                           prim, sec),)
         t['InterleavedHardwareTextures'] = []
         return t
+
+    def find_sky_bitmaps(self, scn):
+        """every bitmap the scenario's sky objects draw with (their models, shaders and effects), as MCC names them"""
+        m = self.mcc
+        todo = list(ref_iter(m.read_tag(m.index[scn]).get('SkyReferences', [])))
+        seen, out = set(), set()
+        while todo:
+            k = todo.pop()
+            if k in seen or k not in m.index: continue
+            seen.add(k)
+            if k[0] == 'bitm':
+                out.add(k); continue
+            if k[0] in ('snd!', 'jmad', 'sbsp', 'scnr', 'foot', 'phmo', 'coll'): continue
+            try:
+                todo.extend(ref_iter(m.read_tag(m.index[k])))
+            except Exception:
+                continue
+        return out
 
     def override_pixels(self, ref, image_index, mdd, fmt):
         """(primary, secondary) of a replacement for bitmap `ref`'s first image, from mcc/overrides/<tag path>.png

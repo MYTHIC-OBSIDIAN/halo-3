@@ -108,7 +108,10 @@
   segments shared pages (a page is loaded whole), whole source pages were copied for sounds, and MCC carries ~3x a
   360 map's texture data. Now: required segments share pages, each optional segment has its own page (as retail);
   segments with subpage tables are cut by TotalSize; large textures keep level 0 apart (optional); MCC textures
-  above 512 lose their top levels (build360.MAX_TEXTURE_SIZE). Icebox: 256 MB required (154 local + 101 shared).
+  above 512 lose their top levels (build360.MAX_TEXTURE_SIZE), except the textures the scenario's sky objects draw
+  with, kept up to 4096 (MAX_SKY_TEXTURE_SIZE, the largest size retail uses): capped, a 4096x1024 sky sphere was
+  512x128 and Burnout's ring 512 for 2048. Required resources with full-size skies (convert.py prints them): Burnout
+  182, Edge 226, Icebox 231, Waterfall 244, Reactor 255, Diamondback 266, Skybridge 266 MB (+0.5 to +18 MB). Icebox: 256 MB required (154 local + 101 shared).
 - A page deflate cannot shrink (an empty one too) is stored, codec -1, as retail: the game's inflater reads its
   input a dword at a time and failed on empty pages' 2-byte streams ("resource page could not be read").
 - The header's precache table (s_cache_file_tag_resource_file_header at 0x49c, saved_game_data 0x142 = 1): the map's

@@ -32,6 +32,9 @@ def bitmap_definition(w, h, depth, levels, typ, split, d3dformat, primary_size, 
 # the largest texture a converted map keeps: MCC's maps carry about three times the texture data a 360 map can hold
 # in memory (Icebox: 386 MB against Avalanche's 128 MB), so larger MCC textures lose their top levels
 MAX_TEXTURE_SIZE = 512
+# textures the scenario's sky objects draw with: the sky is a few large textures seen across the whole screen, so they
+# keep their resolution up to the largest retail Halo 3 uses (shrine copper_plate_bump, 1024x4096)
+MAX_SKY_TEXTURE_SIZE = 4096
 
 
 def drop_top_levels(fmt, typ, w, h, depth, levels, primary, secondary, max_size):
