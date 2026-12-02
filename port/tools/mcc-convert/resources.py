@@ -52,10 +52,16 @@ class Source:
         self.play = cache.read_tag(cache.index[pk])
         u = lambda o: struct.unpack_from('>I', cache.m, o)[0]
         self.res_off = (u(0x47c + 8) + u(0x46c + 4)) & 0xffffffff
-        # what the map loads in any of its zone sets (a campaign map's resources are spread over several; a resource
+        # what the map loads in any of its zone sets or zones (a campaign map's resources are spread over several, and
+        # its designer zones' and BSP zones' resources are only in their own manifests: Skybridge's sparks sounds, from
+        # a campaign map, were classed as loaded by none and crashed the game when an effect played them; a resource
         # in none, such as another language's dialogue, is not loaded)
         self.req, self.opt, self.stream = set(), set(), set()
-        for zs in self.zone['ZonesOnlyZoneSetManifests']:
+        manifests = [zs for key in ('GlobalZoneManifests', 'UnattachedDesignerZoneManifests', 'DesignerZoneManifests',
+                                    'DefaultBspZoneManifests', 'StaticBspZoneManifests', 'DynamicBspZoneManifests',
+                                    'CinematicZoneManifests', 'ZonesOnlyZoneSetManifests')
+                     for zs in self.zone.get(key, [])]
+        for zs in manifests:
             self.req |= set(bits(zs['RequiredResourcesBitVector']))
             self.opt |= set(bits(zs['OptionalResourcesBitVector']))
             self.stream |= set(bits(zs['StreamedResourcesBitVector']))

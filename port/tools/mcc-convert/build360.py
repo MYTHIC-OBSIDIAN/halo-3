@@ -119,14 +119,20 @@ def geometry_definition(vertex_buffers, index_buffers, segment):
     return bytes(dd), bytes(seg), fx, interops, enc(ADDR_DEF, root)
 
 
-def convert_geometry(mcc_definition, entry, req):
-    """an MCC render_geometry_api_resource_definition -> 360 (definition, segment, fixups, interops, root)"""
+def convert_geometry(mcc_definition, entry, req, vertex_order=None):
+    """an MCC render_geometry_api_resource_definition -> 360 (definition, segment, fixups, interops, root).
+    vertex_order: {vertex buffer index: [source vertex for each new vertex]} (a decorator mesh's strips rebuilt)"""
     p = geomdef.parse(mcc_definition, entry, '<')
     vbs, ibs = [], []
-    for vb in p['vertex']:
+    for k, vb in enumerate(p['vertex']):
         o = vb['addr'] & 0x1fffffff
         data = bytes(req[o:o + vb['size']])
         out, stride, _, count = geomconv.convert_vertices(vb['format'], vb['count'], data)
+        if vertex_order and k in vertex_order:
+            if count != vb['count']:
+                raise ValueError('vertex buffer %d: %d elements for %d vertices' % (k, count, vb['count']))
+            out = b''.join(out[i * stride:(i + 1) * stride] for i in vertex_order[k])
+            count = len(vertex_order[k])
         vbs.append((count, vb['format'], stride, out))
     for ib in p['index']:
         o = ib['addr'] & 0x1fffffff

@@ -353,3 +353,12 @@
   recursed until the stack overflowed while loading. The store stays pointer sized (readers of native pointers, the
   Havok MOPP shapes among them, rely on the cleared high half: a 32-bit store crashed the campaign); it keeps the
   word after the address when that word is the large BSP signature (tu/blamlibxbox/tag_resource_internals.cpp).
+- Resources copied from campaign maps are classed by every zone manifest of their map (designer, BSP and cinematic
+  zones too), not only its zone sets: Skybridge's sparks sounds, from a campaign map, were in none of the converted
+  map's manifests and crashed the game when an effect played them (no slot for their page).
+- Decorator meshes (non-indexed strips, a subpart per variant) are rebuilt as the 360 lays them out: the game draws a
+  variant's instances as one strip, so each subpart starts with its first vertex three times and ends with its last
+  three times, with an even count. MCC's bare subparts joined each instance to the next (Reactor's grass stretched
+  across the map).
+- An MCC bitmap without its pixels in its own map takes them from another of the MCC maps that has them (painted
+  decals); the rest still get a transparent 4x4 placeholder, as the MCC map shows nothing for them either.

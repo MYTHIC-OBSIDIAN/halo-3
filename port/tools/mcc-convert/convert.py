@@ -332,6 +332,16 @@ class Converter:
                     segs = self.mr.segments(d)
                 except SharedVersionMismatch:
                     note('bitmap in another build of MCC shared.map (placeholder)', ref[1])
+            if segs is None:
+                # the MCC map has the tag but not its pixels (Reactor's and Diamondback's painted decals, Icebox's):
+                # the same bitmap from another of the MCC maps, if one has them
+                other = self.other_mcc_bitmap(ref, k)
+                if other is not None:
+                    img_other, mdd, segs = other
+                    for key in ('Width', 'Height', 'Depth', 'Type', 'Format', 'Flags', 'MipmapCount', 'Curve',
+                                'PixelDataSize', 'HighResPixelsSize'):
+                        img[key] = img_other[key]
+                    note('bitmap pixels from another MCC map', ref[1])
             if segs is not None:
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs)
             else:
@@ -343,6 +353,41 @@ class Converter:
                                                           prim, sec),)
         t['InterleavedHardwareTextures'] = []
         return t
+
+    def other_mcc_bitmap(self, ref, image_index):
+        """(image, definition, segments) of bitmap `ref`'s image from another MCC map beside this one that has its
+        pixels, or None"""
+        import glob, os
+        if not hasattr(self, 'other_mcc'):
+            here = os.path.realpath(self.mcc.path)
+            paths = sorted(glob.glob(os.path.join(os.path.dirname(here), 's3d_*.map')))
+            self.other_mcc = [p for p in paths if os.path.realpath(p) != here]
+            self.other_mcc_open = {}
+        for path in self.other_mcc:
+            if path not in self.other_mcc_open:
+                try:
+                    c = Cache(path)
+                    self.other_mcc_open[path] = (c, MccResources(c))
+                except Exception:
+                    self.other_mcc_open[path] = None
+            opened = self.other_mcc_open[path]
+            if opened is None: continue
+            c, mr = opened
+            i = c.index.get(tuple(ref))
+            if i is None: continue
+            t = c.read_tag(i)
+            hw = t.get('HardwareTextures', [])
+            if image_index >= len(hw) or image_index >= len(t['Images']): continue
+            d = hw[image_index]['Gen3ResourceID'][0]
+            if d == 0xffffffff: continue
+            mdd = mr.definition(d)
+            if not mdd or mr.entry(d)['SegmentIndex'] < 0: continue
+            try:
+                segs = mr.segments(d)
+            except SharedVersionMismatch:
+                continue
+            return t['Images'][image_index], mdd, segs
+        return None
 
     def geometry(self, ref, geo):
         # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) is kept: the game only
@@ -363,9 +408,47 @@ class Converter:
             geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
-        dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req)
+        dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo))
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
+
+    def decorator_strips(self, ref, geo):
+        """A decorator mesh (non-indexed triangle strips, a subpart a variant) in the 360's layout: the game draws a
+        variant's instances as one strip, its subpart repeated, so each subpart begins with its first vertex three
+        times and ends with its last three times (degenerate triangles between instances) and has an even count
+        (sidewinder's branch, snow_mound). MCC's subparts are bare strips joined by vertices outside them: drawn
+        repeated, each instance's last vertex was joined to the next one's first (Reactor's and Diamondback's grass
+        stretched across the map). Rebuilds those meshes' vertices; returns {vertex buffer: source vertices}."""
+        order = {}
+        for mi, me in enumerate(geo.get('Meshes', [])):
+            if me.get('Type') != 15 or me['IndexBufferIndices'][0] != -1 or me.get('IndexBufferType') != 5:
+                continue
+            buffers = [i for i in me['VertexBufferIndices'] if i != -1]
+            others = [i for m2, me2 in enumerate(geo['Meshes']) if m2 != mi for i in me2['VertexBufferIndices'] if i != -1]
+            if not buffers or any(b in order or b in others for b in buffers):
+                note('decorator mesh sharing vertex buffers (strips left as they were)', (ref, mi))
+                continue
+            seq, spans = [], []
+            for sp in me['SubParts']:
+                a, n = sp['FirstIndex'][0], sp['IndexCount'][0]
+                if n == 0:
+                    spans.append((len(seq), 0)); continue
+                strip = [a, a] + list(range(a, a + n)) + [a + n - 1, a + n - 1]
+                if len(strip) % 2: strip.append(a + n - 1)
+                spans.append((len(seq), len(strip)))
+                seq += strip
+            for sp, (first, count) in zip(me['SubParts'], spans):
+                sp['FirstIndex'] = (first,)
+                sp['IndexCount'] = (count,)
+            for part in me['Parts']:
+                subs = spans[part['FirstSubPartIndex']:part['FirstSubPartIndex'] + part['SubPartCount']]
+                if subs:
+                    part['FirstIndex'] = (subs[0][0],)
+                    part['IndexCount'] = (sum(c for _, c in subs),)
+            for b in buffers:
+                order[b] = seq
+            note('decorator strips padded as on the 360', (ref, mi))
+        return order
 
     def mcc_mode(self, ref, t):
         self.geometry(ref, t['Geometry'])

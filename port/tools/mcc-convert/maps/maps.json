@@ -48,10 +48,10 @@
   "scenario": "s3d_sky_bridgenew",
   "name": "Skybridge",
   "map_id": 709,
-  "description": "Seongnam’s state-of-the-art clinics and labs contain knowledge worth dying for. 4-10 players.",
+  "description": "Seongnam’s state-of-the-art clinics and labs contain knowledge worth dying for. 8-16 players.",
   "picture": "/mnt/user-data/uploads/fe7f1971-image.png",
-  "min_players": 4,
-  "max_players": 10
+  "min_players": 8,
+  "max_players": 16
  },
  {
   "scenario": "s3d_waterfall",
