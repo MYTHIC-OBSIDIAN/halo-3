@@ -362,3 +362,12 @@
   across the map).
 - An MCC bitmap without its pixels in its own map takes them from another of the MCC maps that has them (painted
   decals); the rest still get a transparent 4x4 placeholder, as the MCC map shows nothing for them either.
+
+## Bitmap overrides
+
+`overrides/<tag path>.png` replaces the pixels of that bitmap's first image (same size; DXT1/DXT3/DXT5 2D textures).
+The converter encodes each mip level with Pillow in MCC's layout (top level in the secondary segment when MCC keeps
+it there) and converts it as if MCC had shipped it. Copy the folder to `/home/claude/mcc/overrides`.
+
+- `levels\multi\s3d_reactor\bitmaps\reactor_holo_01`: the Reactor control panel with the Halo 3 era UNSC logo
+  (user-supplied edit; MCC's has the Halo 4 era logo).

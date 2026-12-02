@@ -332,6 +332,10 @@ class Converter:
                     segs = self.mr.segments(d)
                 except SharedVersionMismatch:
                     note('bitmap in another build of MCC shared.map (placeholder)', ref[1])
+            override = self.override_pixels(ref, k, mdd, img['Format']) if mdd else None
+            if override is not None:
+                segs = override
+                note('bitmap replaced (mcc/overrides)', ref[1])
             if segs is None:
                 # the MCC map has the tag but not its pixels (Reactor's and Diamondback's painted decals, Icebox's):
                 # the same bitmap from another of the MCC maps, if one has them
@@ -353,6 +357,45 @@ class Converter:
                                                           prim, sec),)
         t['InterleavedHardwareTextures'] = []
         return t
+
+    def override_pixels(self, ref, image_index, mdd, fmt):
+        """(primary, secondary) of a replacement for bitmap `ref`'s first image, from mcc/overrides/<tag path>.png
+        (same size; DXT1, DXT3 or DXT5 images): its levels encoded in MCC's layout (the top level secondary when the
+        MCC image keeps it there), or None"""
+        import os, io
+        if image_index != 0: return None
+        path = os.path.join('/home/claude/mcc/overrides', *ref[1].split('\\')) + '.png'
+        if not os.path.exists(path): return None
+        from PIL import Image
+        psize = struct.unpack_from('<I', mdd, 0)[0]
+        ssize = struct.unpack_from('<I', mdd, 0x14)[0]
+        w, h = struct.unpack_from('<hh', mdd, 0x28)
+        depth, levels, typ, hires = struct.unpack_from('<BbBB', mdd, 0x2c)
+        pixel = {14: 'DXT1', 15: 'DXT3', 16: 'DXT5'}.get(fmt)
+        if pixel is None or typ != 0 or depth != 1:
+            raise ValueError('override %s: format %d type %d not supported' % (path, fmt, typ))
+        src = Image.open(path).convert('RGBA')
+        if src.size != (w, h):
+            raise ValueError('override %s: %dx%d, the bitmap is %dx%d' % (path, src.size[0], src.size[1], w, h))
+        block = 8 if fmt == 14 else 16
+        out = []
+        for level in range(max(1, levels)):
+            lw, lh = max(1, w >> level), max(1, h >> level)
+            im = src.resize((lw, lh), Image.LANCZOS) if level else src
+            if lw < 4 or lh < 4:
+                im = im.resize((max(4, lw), max(4, lh)), Image.NEAREST)
+            b = io.BytesIO()
+            im.save(b, 'DDS', pixel_format=pixel)
+            size = max(1, (lw + 3) // 4) * max(1, (lh + 3) // 4) * block
+            out.append(b.getvalue()[128:128 + size])
+        if ssize:
+            secondary, primary = out[0], b''.join(out[1:])
+        else:
+            secondary, primary = b'', b''.join(out)
+        if len(primary) != psize or len(secondary) != ssize:
+            raise ValueError('override %s: %d + %d bytes, the bitmap has %d + %d' % (path, len(primary), len(secondary),
+                                                                                     psize, ssize))
+        return primary, secondary
 
     def other_mcc_bitmap(self, ref, image_index):
         """(image, definition, segments) of bitmap `ref`'s image from another MCC map beside this one that has its
