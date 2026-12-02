@@ -1,6 +1,7 @@
 // blamlibxbox/tag_resource_internals.obj: from the records 0x86990 0x86b48 0x86ca0 0x86ce0 0x287878
 // @flags /TP /O2 /Oc
 #include "cseries/pointer_utilities.h"
+#include "physics/collision_bsp_large.h"
 #include "phys/phys_shape_container.h"
 #include "memory/wrapped_arrays.h"
 #include "tag_files/tag_resource_internals.h"
@@ -42,10 +43,20 @@ static void tag_resource_fixup_data_references(c_basic_buffer<void> data_to_fixu
     for (long index = 0; index < fixups.count(); index++)
     {
         const s_tag_resource_fixup_location &fixup = fixups[index];
-        // A fixed-up field is a 32-bit tag address (TAG_POINTER), as on the 360: a pointer-sized store on a 64-bit
-        // host also wrote the 4 bytes after it (a tag block's definition word, which marks a large collision BSP).
-        unsigned int *destination = data_to_fixup.get_as_type_from_offset<unsigned int>(fixup.offset);
-        *destination = (unsigned int)get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+        uintptr_t *destination = data_to_fixup.get_as_type_from_offset<uintptr_t>(fixup.offset);
+#if defined(COLLISION_BSP_LARGE_SUPPORT)
+        // The store is pointer sized: on a 64-bit host it also clears the 4 bytes after the address, which readers
+        // of a native pointer there (the Havok shapes' MOPP code among them) rely on. Those 4 bytes keep the
+        // signature of a large collision BSP, though (its bsp3d_nodes block's definition word, after the block's
+        // address: collision_bsp_large.h), which nothing else holds there.
+        unsigned int *after = (unsigned int *)((char *)destination + 4);
+        const unsigned int following = *after;
+        *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+        if (following == k_collision_bsp_large_signature)
+            *after = following;
+#else
+        *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+#endif
     }
 }
 

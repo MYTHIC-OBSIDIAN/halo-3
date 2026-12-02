@@ -347,7 +347,9 @@
   writes its words little endian and the 360 game (and the port's swap) reads them big endian. Copied as they were,
   every converted function read garbage (Edge's and Waterfall's waterfalls stood still). functions.py converts each
   blob as the MCC reader reads it (caches.py), by the layout port/data/cache_swap.cpp swap_function_blob walks.
-- Large collision BSPs were never used in game: resource fixups wrote a 64-bit pointer into each 32-bit address
+- Large collision BSPs were never used in game: resource fixups store a 64-bit pointer into each 32-bit address
   field, which zeroed the word after it, the bsp3d_nodes block's definition word that marks the BSP as large. Every
   query on Diamondback, Reactor and Skybridge ran the retail code over the wider blocks; on Skybridge its 2D tree
-  recursed until the stack overflowed while loading. Fixed in tu/blamlibxbox/tag_resource_internals.cpp.
+  recursed until the stack overflowed while loading. The store stays pointer sized (readers of native pointers, the
+  Havok MOPP shapes among them, rely on the cleared high half: a 32-bit store crashed the campaign); it keeps the
+  word after the address when that word is the large BSP signature (tu/blamlibxbox/tag_resource_internals.cpp).
