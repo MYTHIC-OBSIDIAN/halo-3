@@ -64,6 +64,10 @@ const real_argb_color *g_gui_text_widget_color_6 = &k_argb_yellow;
 #include "interface/text_widget_definition.h"
 
 #include "interface/user_interface_text_render.h"
+#if !defined(_XBOX) || defined(__clang__)
+// user_interface_text.cpp: while set, button glyphs parsed are a menu legend's (the menu layout's keys)
+void user_interface_kbm_glyphs_for_menus(bool menus);
+#endif
 
 
 static __forceinline real_rgb_color *c_gui_text_widget_set_real_rgb_color(real_rgb_color *color, float red, float green, float blue)
@@ -148,7 +152,19 @@ void c_gui_text_widget::update_render_state(unsigned long current_milliseconds)
     c_gui_screen_widget *parent_screen = get_parent_screen();
     if (parent_screen != 0 && !parent_screen->transitioning_out())
     {
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: a screen's button key (its legend: "[Enter] Select  [Esc] Back") names the keys that work in the menus;
+        // the rest of its text (the controls diagrams of Settings and Forge) the keys that work in play
+        bool legend = false;
+        for (c_gui_widget *widget = this; widget && widget != parent_screen && !legend; widget = widget->get_parent())
+            legend = (void *)widget ==
+                (void *)parent_screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
+        user_interface_kbm_glyphs_for_menus(legend);
         get_text_internal()->update(-1);
+        user_interface_kbm_glyphs_for_menus(false);
+#else
+        get_text_internal()->update(-1);
+#endif
     }
 }
 
