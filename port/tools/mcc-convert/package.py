@@ -70,9 +70,29 @@ def watermark(im):
     return out.convert('RGB')
 
 
-def jpeg_of(path, width, marked=False):
+# The main and small images are drawn into a banner the shape of the stock ones (m_guardian.blf, m_guardian_sm.blf:
+# 463x152): a picture of another shape is stretched into it (a 16:9 picture was squashed to a third of its height).
+BANNER = (463, 152)
+
+
+def banner_of(im):
+    """the picture cut to the banner's shape about its centre, at the banner's size"""
+    w, h = im.size
+    target = BANNER[0] / BANNER[1]
+    if w / h > target:
+        cw = round(h * target)
+        im = im.crop(((w - cw) // 2, 0, (w - cw) // 2 + cw, h))
+    else:
+        ch = round(w / target)
+        im = im.crop((0, (h - ch) // 2, w, (h - ch) // 2 + ch))
+    return im.resize(BANNER, Image.LANCZOS)
+
+
+def jpeg_of(path, width, marked=False, banner=False):
     im = Image.open(path).convert('RGB')
-    if im.width > width:
+    if banner:
+        im = banner_of(im)
+    elif im.width > width:
         im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
     if marked:
         im = watermark(im)
@@ -93,9 +113,10 @@ def package(out_dir, map_file, scenario_file, map_id, name, description, picture
         shutil.copyfile(map_file, dest)
     with open(os.path.join(out_dir, scenario_file + '.mapinfo'), 'wb') as f:
         f.write(mapinfo(map_id, name, description, scenario_file, scenario_file, sort_order, *players))
-    # the stock maps' main and small images carry the Bungie watermark; their variant, film and clip images do not
-    large, small = jpeg_of(picture, 640), jpeg_of(picture, 256, marked=True)
-    main = jpeg_of(picture, 640, marked=True)
+    # the stock maps' main and small images carry the Bungie watermark; their variant, film and clip images do not (and
+    # are 16:9, as the large picture)
+    large, small = jpeg_of(picture, 640), jpeg_of(picture, 0, marked=True, banner=True)
+    main = small                                     # as stock, the main and small images are the same banner
     for suffix, data in (('.blf', main), ('_variant.blf', large), ('_film.blf', large), ('_clip.blf', large),
                          ('_sm.blf', small)):
         blf = image_blf(data)

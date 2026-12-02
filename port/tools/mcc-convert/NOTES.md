@@ -400,7 +400,9 @@ element for it (get_location reading a null element).
 
 ## Map images
 
-package.py puts the stock maps' Bungie watermark (m_guardian.blf) on the main and small images: bungie_white.png,
+The main and small images are banners of the stock maps' shape (m_guardian.blf, m_guardian_sm.blf: 463x152), the
+picture cut about its centre: the game stretches them into a banner, which squashed a 16:9 picture (and its
+watermark) to a third of its height. maps/rebanner.py rewrites them in packaged zips. package.py puts the stock maps' Bungie watermark (m_guardian.blf) on the main and small images: bungie_white.png,
 75% opaque, 14% of the image's width, bottom-right, 2.8% of the width from the right and 2.4% from the bottom. The
 variant, film and clip images have none, as stock. package.py hard-links the map into the staging folder, and
 package_all.py deletes it once zipped (a second copy of each map used to stay in out/pkg).
