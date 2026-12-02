@@ -1236,6 +1236,35 @@ static const char *kbm_short_label(int code)
     }
 }
 
+PORT_MS_ABI int port_input_keyboard_playing(void) { return g_playing; }
+
+static int copy_label(const char *label, char *out, unsigned int out_size)
+{
+    if (out == 0 || out_size == 0)
+        return 0;
+    out[0] = 0;
+    if (label == 0 || label[0] == 0)
+        return 0;
+    unsigned int i = 0;
+    while (label[i] != 0 && i + 1 < out_size) {
+        out[i] = label[i];
+        i++;
+    }
+    out[i] = 0;
+    return 1;
+}
+
+PORT_MS_ABI int port_input_menu_button_label(unsigned short xinput_button, char *out, unsigned int out_size)
+{
+    // the triggers are not buttons of the layout: Page Up / Page Down pull them (menus())
+    if (xinput_button == 0)
+        return copy_label(0, out, out_size);
+    for (unsigned i = 0; i < sizeof(k_menu_layout) / sizeof(k_menu_layout[0]); i++)
+        if (k_menu_layout[i].button == xinput_button)
+            return copy_label(kbm_short_label(k_menu_layout[i].code), out, out_size);
+    return copy_label(0, out, out_size);
+}
+
 static int g_label_codes[PORT_KBM_ACTION_COUNT];
 static unsigned long g_label_revision = ~0ul;
 

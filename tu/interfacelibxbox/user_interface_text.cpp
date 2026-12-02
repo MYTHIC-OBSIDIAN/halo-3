@@ -66,6 +66,7 @@ enum { k_number_of_users = 4 };
 #include "game/game_globals_inline.h"
 #if !defined(_XBOX) || defined(__clang__)
 #include "../../port/sdk/input/port_input.h"
+#include "input/input_abstraction.h"
 
 static inline bool user_interface_kbm_prompts_active(long user_index)
 {
@@ -93,28 +94,83 @@ static bool format_kbm_prompt(int kbm_action, wchar_t *out, long cap)
     return format_kbm_literal(buf, out, cap);
 }
 
+static const wchar_t *g_kbm_parse_context_string = 0; // the string user_interface_parse_string is parsing
+static bool kbm_wcs_contains_ci(const wchar_t *haystack, const char *needle);
+
+// The game action a static button glyph (the controller's A, LB, ...) stands for in play: the first of controller 0's
+// actions its button preset puts on that button (s_gamepad_input_preferences::buttons), as the keyboard's binding.
+static int kbm_action_for_gamepad_button(long gamepad_button)
+{
+    const unsigned char *buttons = input_abstraction_globals.look_settings[0].preferences.buttons;
+    for (long action = 0; action < k_input_action_count; action++) {
+        if (buttons[action] != gamepad_button)
+            continue;
+        if (action == PORT_HALO_ACTION_RELOAD)
+            return kbm_wcs_contains_ci(g_kbm_parse_context_string, "reload") ? PORT_KBM_RELOAD : PORT_KBM_ACTION;
+        for (int kbm = 0; kbm < PORT_KBM_ACTION_COUNT; kbm++) {
+            if (kbm == PORT_KBM_VEHICLE_BOOST && !(port_input_keyboard_context() & PORT_KBM_CONTEXT_SEAT))
+                continue;
+            if (port_kbm_action_halo(kbm) & (1ul << action))
+                return kbm;
+        }
+    }
+    return -1;
+}
+
+// "WASD": the Move bindings' four keys (their labels joined when each is one character, else the first's).
+static bool format_kbm_move(wchar_t *out, long cap)
+{
+    static const int k_move[4] = { PORT_KBM_MOVE_FORWARD, PORT_KBM_MOVE_LEFT, PORT_KBM_MOVE_BACK, PORT_KBM_MOVE_RIGHT };
+    char joined[8];
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        char label[32];
+        if (!port_input_kbm_action_label(k_move[i], label, sizeof(label)) || label[1] != 0)
+            return format_kbm_literal("WASD", out, cap);
+        joined[n++] = label[0];
+    }
+    joined[n] = 0;
+    return format_kbm_literal(joined, out, cap);
+}
+
+// A static button glyph (0xe100..0xe111) as the key that presses that button now: in the menus, the fixed menu layout's
+// key (Enter for A, Esc for B, F1 for Start, ...); in play, the binding of the game action the button preset puts on
+// it (A: Jump's key; RB: Action's or Reload's), and the D-pad, Back and Start bindings for those buttons.
 static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
 {
+    static const unsigned short k_xinput[] = {
+        PORT_XINPUT_A, PORT_XINPUT_B, PORT_XINPUT_X, PORT_XINPUT_Y, PORT_XINPUT_LEFT_SHOULDER,
+        PORT_XINPUT_RIGHT_SHOULDER, 0, 0, PORT_XINPUT_DPAD_UP, PORT_XINPUT_DPAD_DOWN, PORT_XINPUT_DPAD_LEFT,
+        PORT_XINPUT_DPAD_RIGHT, PORT_XINPUT_START, PORT_XINPUT_BACK, PORT_XINPUT_LEFT_THUMB, PORT_XINPUT_RIGHT_THUMB };
+    // the game's gamepad button indices (s_gamepad_input_preferences::buttons)
+    static const signed char k_gamepad_button[] = { 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    if (character == _ui_character_left_stick)
+        return port_input_keyboard_playing() ? format_kbm_move(out, cap) : format_kbm_literal("WASD", out, cap);
+    if (character == _ui_character_right_stick)
+        return format_kbm_literal("Mouse", out, cap);
+    if (character < _ui_character_a_button || character > _ui_character_right_thumb)
+        return false;
+    const long index = character - _ui_character_a_button;
+    if (!port_input_keyboard_playing()) {
+        if (character == _ui_character_left_trigger)
+            return format_kbm_literal("PgUp", out, cap);
+        if (character == _ui_character_right_trigger)
+            return format_kbm_literal("PgDn", out, cap);
+        char label[32];
+        return port_input_menu_button_label(k_xinput[index], label, sizeof(label)) && format_kbm_literal(label, out, cap);
+    }
     switch (character)
     {
-    case _ui_character_a_button:      return format_kbm_literal("Enter", out, cap);
-    case _ui_character_b_button:      return format_kbm_literal("Esc", out, cap);
-    case _ui_character_x_button:      return format_kbm_literal("X", out, cap);
-    case _ui_character_y_button:      return format_kbm_literal("Y", out, cap);
-    case _ui_character_left_bumper:   return format_kbm_literal("Q", out, cap);
-    case _ui_character_right_bumper:  return format_kbm_literal("E", out, cap);
-    case _ui_character_left_trigger:  return format_kbm_literal("PgUp", out, cap);
-    case _ui_character_right_trigger: return format_kbm_literal("PgDn", out, cap);
     case _ui_character_dpad_up:       return format_kbm_prompt(PORT_KBM_DPAD_UP, out, cap);
     case _ui_character_dpad_down:     return format_kbm_prompt(PORT_KBM_DPAD_DOWN, out, cap);
     case _ui_character_dpad_left:     return format_kbm_prompt(PORT_KBM_DPAD_LEFT, out, cap);
     case _ui_character_dpad_right:    return format_kbm_prompt(PORT_KBM_DPAD_RIGHT, out, cap);
-    case _ui_character_start_button:  return format_kbm_literal("Esc", out, cap);
-    case _ui_character_back_button:   return format_kbm_literal("Tab", out, cap);
-    case _ui_character_left_stick:    return format_kbm_literal("WASD", out, cap);
-    case _ui_character_right_stick:   return format_kbm_literal("Mouse", out, cap);
-    default: return false;
+    case _ui_character_start_button:  return format_kbm_prompt(PORT_KBM_PAUSE, out, cap);
+    case _ui_character_back_button:   return format_kbm_prompt(PORT_KBM_SCOREBOARD, out, cap);
+    default: break;
     }
+    const int kbm_action = kbm_action_for_gamepad_button(k_gamepad_button[index]);
+    return kbm_action >= 0 && format_kbm_prompt(kbm_action, out, cap);
 }
 #endif
 
@@ -483,7 +539,6 @@ bool c_user_interface_text_parse_manager::parse_magic_character(wchar_t characte
 }
 
 #if !defined(_XBOX) || defined(__clang__)
-static const wchar_t *g_kbm_parse_context_string = 0;
 
 static bool kbm_wcs_contains_ci(const wchar_t *haystack, const char *needle)
 {

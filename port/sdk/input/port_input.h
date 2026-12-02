@@ -194,6 +194,11 @@ PORT_MS_ABI void port_input_note_kbm_activity(void);
 PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned int out_size);
 // Current player context bitmask (PORT_KBM_CONTEXT_*) last reported by player_control_update.
 PORT_MS_ABI unsigned port_input_keyboard_context(void);
+// Whether the keyboard's last poll was in play (its bindings) rather than the menus (the fixed menu layout).
+PORT_MS_ABI int port_input_keyboard_playing(void);
+// The key that presses controller button `xinput_button` (PORT_XINPUT_*) in the menus' fixed layout: its short label
+// into `out` as port_input_kbm_action_label does (1), or 0 when none does.
+PORT_MS_ABI int port_input_menu_button_label(unsigned short xinput_button, char *out, unsigned int out_size);
 
 // ---- hardware gamepads (port/sdk/runtime/input_<host>.c) ----
 

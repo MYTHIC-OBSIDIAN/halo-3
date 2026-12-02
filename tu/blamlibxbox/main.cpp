@@ -494,6 +494,10 @@ void publish_waiting_gamestate()
 }
 
 
+// PC (port/probe/extra/ui_mouse.cpp): the pointer over the title's menus hovers and chooses their rows, the wheel
+// scrolls, the right button goes back; the pointer shows while a menu responds to the first controller.
+void port_ui_mouse_tick();
+
 extern "C" void main_update_startup_menu_launch(void)
 {
     if (main_game_globals.status != 2 && main_game_globals.status != 6)
@@ -2804,6 +2808,7 @@ void main_loop_body()
         g_main_gamestate_timing_data->maximum += world_seconds_elapsed;
         g_main_gamestate_timing_data->flags.set(6, halted);
         user_interface_update(seconds_elapsed);
+        port_ui_mouse_tick(); // PC: the menus' mouse pointer, once the UI update has settled focus (ui_mouse.cpp)
         closed_caption_update();
         bink_playback_update();
         if (g_saved_film_playback)
