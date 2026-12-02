@@ -1,9 +1,12 @@
 """Read an MCC map's resources: control data and segment bytes (pages are raw deflate; shared pages live in MCC's
 shared.map, uploaded as sharedmcc.map)."""
-import mmap, struct, sys, zlib
+import mmap, os, struct, sys, zlib
 sys.path.insert(0, '/home/claude/mcc/conv')
 
 SHARED = {'maps\\shared.map': '/home/claude/h3maps/req/sharedmcc.map'}
+# the builds of MCC's shared.map we have: the maps were saved against one or the other (Edge, Icebox and Waterfall
+# against the May 2025 one; Diamondback, Burnout, Reactor and Skybridge against the newer one)
+SHARED_BUILDS = {'maps\\shared.map': ['/home/claude/h3maps/req/sharedmcc.map', '/home/claude/h3maps/req/sharedmcc_2026.map']}
 
 
 class SharedVersionMismatch(Exception):
@@ -19,27 +22,41 @@ class MccResources:
         self.shared_paths = [sf['MapPath'].split(b'\0')[0].decode() for sf in self.play['SharedFiles']]
         self.files = {}
         self.cache = {}
-        # MCC maps were saved against different builds of MCC's shared.map: one whose pages run past the end of the
-        # copy we have was saved against another build, and its offsets would read the wrong bytes
+        # MCC maps were saved against different builds of MCC's shared.map: file_res takes the build whose pages
+        # decompress where the map says, and a shared file none of ours matches is a mismatch (its offsets would read
+        # the wrong bytes)
         self.shared_mismatch = set()
-        import os
-        for si, path in enumerate(self.shared_paths):
-            if path not in SHARED or not os.path.exists(SHARED[path]): continue
-            end = max([pg['BlockAddress'] + pg['CompressedBlockSize'] for pg in self.play['Pages']
-                       if pg['SharedCacheIndex'] == si] or [0])
-            mm, off = self.file_res(si)
-            if off + end > len(mm): self.shared_mismatch.add(si)
 
     def file_res(self, shared_index):
         if shared_index == -1:
             return self.c.m, self.c.sec_file[1]
         path = self.shared_paths[shared_index]
         if path not in self.files:
-            f = open(SHARED[path], 'rb')
-            m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-            masks = struct.unpack_from('<4I', m, 0x4cc)
-            addr = struct.unpack_from('<I', m, 0x4dc + 8)[0]
-            self.files[path] = (m, (addr + masks[1]) & 0xffffffff)
+            candidates = [c for c in SHARED_BUILDS.get(path, [SHARED[path]]) if os.path.exists(c)]
+            pages = sorted((pg for pg in self.play['Pages'] if pg['SharedCacheIndex'] == shared_index
+                            and pg['CompressionCodecIndex'] != -1), key=lambda pg: pg['BlockAddress'])
+            pages = pages[::max(1, len(pages) // 16)] + pages[-4:]  # spread over the file (the builds share a start)
+            chosen = None
+            for candidate in candidates:
+                f = open(candidate, 'rb')
+                m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                masks = struct.unpack_from('<4I', m, 0x4cc)
+                addr = struct.unpack_from('<I', m, 0x4dc + 8)[0]
+                off = (addr + masks[1]) & 0xffffffff
+                try:  # the build whose pages decompress where this map says they are
+                    for pg in pages:
+                        data = zlib.decompress(bytes(m[off + pg['BlockAddress']:off + pg['BlockAddress'] +
+                                                       pg['CompressedBlockSize']]), -15)
+                        if len(data) != pg['UncompressedBlockSize']:
+                            raise ValueError('size')
+                    chosen = (m, off)
+                    break
+                except (zlib.error, ValueError):
+                    continue
+            if chosen is None:
+                self.shared_mismatch.add(shared_index)
+                raise SharedVersionMismatch(path)
+            self.files[path] = chosen
         return self.files[path]
 
     def page(self, i):

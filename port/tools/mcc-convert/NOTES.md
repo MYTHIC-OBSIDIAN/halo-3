@@ -417,3 +417,12 @@ and clip 256x141 white with the picture 192x119 at (32, 11); variant 182x100, th
 flaps, eight facets, zigzag edges, every other facet shaded). texbudget.py raises the map's colour textures first,
 then objects' colour textures, then the rest. A 300 MB-budget Reactor (texbudget ... 298 380) is a test of the
 memory limit (the game's physical memory region is 0x1a790000, about 423 MB, for everything).
+
+## MCC shared.map builds
+
+The MCC maps were saved against two builds of MCC's shared.map: Edge, Icebox and Waterfall against the May 2025 one
+(sharedmcc.map), Diamondback, Burnout, Reactor and Skybridge against a newer one (sharedmcc_2026.map, 938,651,648
+bytes, user-supplied). mccres.py takes, per map, the build whose pages decompress to their recorded size at offsets
+spread across the file (the builds share their first pages). With both, every shared page of all seven maps reads;
+before, 1,400 shared pages of those four did not (in practice only sparklenoisemap's pixels, recovered from another
+map). The 36 textures in "Missing textures" are not in either: their MCC entries hold no data at all.
