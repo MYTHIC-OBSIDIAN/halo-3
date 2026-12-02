@@ -858,6 +858,10 @@ extern "C" bink_read_state *BinkOpen(const void *data, unsigned long flags)
     bink->sound_enabled = bink->sound_count != 0;
     b->audio_frame = 0;
     b->audio_base_frame = 1;
+    // the startup movie's sound from its start, resampled to the first track's rate (only a restart set the rate
+    // before, so the movie played silent unless it was sought)
+    if (b->prefix && b->track_total)
+        bink_mpeg_audio_seek(b->prefix, 0, b->tracks[0].rate);
     if (bink->sound_count) {
         // the sound service: RAD's callback thread, as the retail BinkOpen sets it up
         s_callback_thread *thread = sound_thread();
