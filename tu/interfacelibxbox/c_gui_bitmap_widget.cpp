@@ -51,6 +51,12 @@
 #include "memory/data_typed_access.h"
 #include "math/color_math.h"
 #include "interface/c_gui_list_item_widget.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/user_interface_text_render.h"
+#include "text/draw_string.h"
+#include "text/font_package_types.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
+#endif
 // @address 0x81da20 g_rasterizer_last_rectangles
 // @address 0x832a88 g_rasterizer_surface_groups
 
@@ -479,6 +485,74 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC, HD Text: the rank numbers (the roster's lvl_sm_ui and the Service Record's font_number_hack_ui: one sequence of
+// 51 sprites, frame n the number n) drawn as the number in the HD menu font, in the sprite's place, size and tint.
+// Known by the sheet's shape (retail tags carry no names).
+static bool hd_rank_number_sheet(long bitmap_definition_index)
+{
+    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_definition_index);
+    if (!group || group->sequences.count != 1 || group->bitmaps.count < 1)
+        return false;
+    const bitmap_sequence *sequence = (const bitmap_sequence *)group->sequences.address;
+    if (sequence->sprites.count != 51)
+        return false;
+    const bitmap_data *image = (const bitmap_data *)group->bitmaps.address;
+    return (image->width == 250 && image->height == 122) || (image->width == 152 && image->height == 120);
+}
+
+static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_data,
+    const gui_real_rectangle2d *quad, const rectangle2d *window_bounds)
+{
+    const long number = render_data->sprite.frame_index;
+    if (number < 1 || number > 50 || render_data->sprite.sequence_index == NONE ||
+        !hd_rank_number_sheet(render_data->bitmap_definition_index))
+        return false;
+    const long k_font = 2; // conduit-32: drawn by HD Text's vector font
+    const s_font_header *header = font_get_header(k_font);
+    if (!header)
+        return false;
+    float x0 = quad->points[0].x, x1 = x0, y0 = quad->points[0].y, y1 = y0;
+    for (long i = 1; i < 4; i++) {
+        const real_point2d &p = quad->points[i];
+        x0 = p.x < x0 ? p.x : x0; x1 = p.x > x1 ? p.x : x1;
+        y0 = p.y < y0 ? p.y : y0; y1 = p.y > y1 ? p.y : y1;
+    }
+    const float w = x1 - x0, h = y1 - y0;
+    if (w <= 1.0f || h <= 1.0f)
+        return false;
+    // the sprite's digits: about 80% of its height (the font's figures are 0.7 of its 32 px em), narrowed to fit
+    const long digits = number >= 10 ? 2 : 1;
+    float scale = h * 0.8f / (0.7f * 32.0f);
+    const float width_scale = w * 0.95f / ((float)digits * 0.6f * 32.0f);
+    if (width_scale < scale)
+        scale = width_scale;
+    const float figure = 0.7f * 32.0f * scale;
+    const float baseline = (y0 + y1) * 0.5f + figure * 0.5f;
+    s_gui_text_widget_extra_large_render_data text;
+    memset(&text, 0, sizeof(text));
+    text.font = k_font;
+    text.style = 0;
+    text.justification = _text_justification_center;
+    text.color = render_data->tint;
+    text.scale = scale;
+    text.bounds.x0 = x0 - w;
+    text.bounds.x1 = x1 + w;
+    text.bounds.y0 = baseline - (float)header->ascending_height * scale;
+    text.bounds.y1 = text.bounds.y0 + (float)(header->ascending_height + header->descending_height) * scale + 2.0f;
+    text.clip_bounds = text.bounds;
+    text.text[0] = (wchar_t)(L'0' + number / 10);
+    text.text[1] = (wchar_t)(L'0' + number % 10);
+    if (digits == 1) {
+        text.text[0] = text.text[1];
+        text.text[1] = 0;
+    }
+    text.text[2] = 0;
+    user_interface_text_render(&text, window_bounds);
+    return true;
+}
+#endif
+
 // @address 0x4e70c0 c_gui_bitmap_widget_render
 extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data *render_data, const rectangle2d *window_bounds)
 {
@@ -649,6 +723,11 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             flipped = bitmap ? TEST_BIT(bitmap->flags, 2) : false;
         }
 
+#if !defined(_XBOX) || defined(__clang__)
+        if (bitmap && !custom_image && port_ui_hd_text_enabled() && render_data->bitmap_definition_index != NONE &&
+            hd_rank_number_render(render_data, &effective_bounds, window_bounds))
+            return;
+#endif
         bool bitmaps_ready = true;
         if (bitmap)
             bitmaps_ready &= c_gui_bitmap_widget_precache_bitmap(bitmap, 0.0f) != NULL;
