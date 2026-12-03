@@ -6,6 +6,7 @@ Textures are written untiled (D3DFORMAT bit 8 clear) and without byte swapping (
 loader reads as it reads tiled big-endian retail data.
 """
 import ctypes, json, struct
+import numpy as np
 
 lib = ctypes.CDLL('/home/claude/mcc/texlib/libtexconv.so')
 U = ctypes.c_uint32
@@ -84,6 +85,56 @@ def flip_bc5(data):
     for o in range(0, len(b) - 15, 16):
         b[o] ^= 0x80; b[o + 1] ^= 0x80; b[o + 8] ^= 0x80; b[o + 9] ^= 0x80
     return bytes(b)
+
+
+def _bc4s_decode(blocks):
+    """(n, 8) uint8 BC4 SNORM blocks -> (n, 16) values in -127..127"""
+    e = blocks[:, :2].astype(np.int8).astype(np.float64)
+    e = np.maximum(e, -127)
+    e0, e1 = e[:, 0:1], e[:, 1:2]
+    bits = np.zeros(len(blocks), np.uint64)
+    for k in range(6):
+        bits |= blocks[:, 2 + k].astype(np.uint64) << np.uint64(8 * k)
+    idx = np.stack([(bits >> np.uint64(3 * i)) & np.uint64(7) for i in range(16)], 1).astype(np.int64)
+    i8 = np.arange(8)[None, :]
+    pal8 = np.where(i8 == 0, e0, np.where(i8 == 1, e1, ((8 - i8) * e0 + (i8 - 1) * e1) / 7))
+    i6 = np.arange(8)[None, :]
+    pal6 = np.where(i6 == 0, e0, np.where(i6 == 1, e1, ((6 - i6) * e0 + (i6 - 1) * e1) / 5))
+    pal6 = np.where(i6 == 6, -127.0, np.where(i6 == 7, 127.0, pal6))
+    pal = np.where(e0 > e1, pal8, pal6)
+    return np.take_along_axis(pal, idx, 1)
+
+
+def _bc4s_encode(v):
+    """(n, 16) values in -127..127 -> (n, 8) uint8 BC4 SNORM blocks (8-value mode; constant blocks all index 0)"""
+    hi = np.clip(np.round(v.max(1)), -127, 127)
+    lo = np.clip(np.round(v.min(1)), -127, 127)
+    flat = hi <= lo
+    hi_e, lo_e = hi[:, None], lo[:, None]
+    i8 = np.arange(8)[None, :]
+    pal = np.where(i8 == 0, hi_e, np.where(i8 == 1, lo_e, ((8 - i8) * hi_e + (i8 - 1) * lo_e) / 7))
+    idx = np.abs(v[:, :, None] - pal[:, None, :]).argmin(2).astype(np.uint64)
+    idx[flat] = 0
+    bits = np.zeros(len(v), np.uint64)
+    for i in range(16):
+        bits |= idx[:, i] << np.uint64(3 * i)
+    out = np.zeros((len(v), 8), np.uint8)
+    out[:, 0] = hi.astype(np.int8).view(np.uint8)
+    out[:, 1] = np.where(flat, hi, lo).astype(np.int8).view(np.uint8)
+    for k in range(6):
+        out[:, 2 + k] = ((bits >> np.uint64(8 * k)) & np.uint64(0xff)).astype(np.uint8)
+    return out
+
+
+def scale_bc5_snorm(data, k):
+    """BC5 SNORM data (whole 16-byte blocks) with both channels scaled by k (clipped to -1..1)"""
+    n = len(data) // 16
+    if n == 0: return bytes(data)
+    b = np.frombuffer(bytes(data[:n * 16]), np.uint8).reshape(n, 2, 8)
+    out = np.empty_like(b)
+    for ch in range(2):
+        out[:, ch] = _bc4s_encode(np.clip(_bc4s_decode(b[:, ch]) * k, -127, 127))
+    return out.tobytes() + bytes(data[n * 16:])
 
 
 SPLIT_MINIMUM = 0x8000

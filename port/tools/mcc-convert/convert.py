@@ -14,7 +14,7 @@ from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
-import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext
+import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv
 
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
@@ -61,6 +61,7 @@ class Converter:
         self.queue = collections.deque()
         self.shaders = shaders.ShaderMapper(self)
         self.alias = {}            # converted ref -> the MCC tag it is made from (halograms drawn as shaders)
+        self.bump_detail_scale = {}  # bump detail bitmap variant -> the MCC shader's bump_detail_coefficient
         self.sounds = sounds.SoundMerger(self)
         print('loaded in %.1fs' % (time.time() - t0))
 
@@ -340,6 +341,8 @@ class Converter:
         return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls, flags=flags, unknown1=unknown1)
 
     def mcc_bitm(self, ref, t):
+        src = self.alias.get(ref, ref)          # a bump detail variant is made from its MCC bitmap
+        scale = self.bump_detail_scale.get(ref)
         hw = t.get('HardwareTextures', [])
         for k, img in enumerate(t['Images']):
             img['XboxFlags'] = 2 | 16
@@ -353,14 +356,14 @@ class Converter:
                     segs = self.mr.segments(d)
                 except SharedVersionMismatch:
                     note('bitmap in another build of MCC shared.map (placeholder)', ref[1])
-            override = self.override_pixels(ref, k, mdd, img['Format']) if mdd else None
+            override = self.override_pixels(src, k, mdd, img['Format']) if mdd else None
             if override is not None:
                 segs = override
                 note('bitmap replaced (mcc/overrides)', ref[1])
             if segs is None:
                 # the MCC map has the tag but not its pixels (Reactor's and Diamondback's painted decals, Icebox's):
                 # the same bitmap from another of the MCC maps, if one has them
-                other = self.other_mcc_bitmap(ref, k)
+                other = self.other_mcc_bitmap(src, k)
                 if other is not None:
                     img_other, mdd, segs = other
                     for key in ('Width', 'Height', 'Depth', 'Type', 'Format', 'Flags', 'MipmapCount', 'Curve',
@@ -369,15 +372,17 @@ class Converter:
                     note('bitmap pixels from another MCC map', ref[1])
             if segs is None:
                 # no MCC map has its pixels: Halo Online's copy of the texture, if it has one
-                ho = self.halo_online_bitmap(ref, k, img)
+                ho = self.halo_online_bitmap(src, k, img)
                 if ho is not None:
                     mdd, segs = ho
                     note('bitmap pixels from Halo Online', ref[1])
             if segs is not None:
-                sky = tuple(ref) in self.sky_bitmaps
+                sky = tuple(src) in self.sky_bitmaps
                 if sky: note('sky bitmap kept up to %d' % build360.MAX_SKY_TEXTURE_SIZE, ref[1])
-                cap = build360.MAX_SKY_TEXTURE_SIZE if sky else self.texture_caps.get(ref[1], build360.MAX_TEXTURE_SIZE)
+                cap = build360.MAX_SKY_TEXTURE_SIZE if sky else self.texture_caps.get(src[1], build360.MAX_TEXTURE_SIZE)
                 if not sky and cap > build360.MAX_TEXTURE_SIZE: note('bitmap cap raised (texbudget)', (ref[1], cap))
+                if scale is not None:
+                    segs = self.scaled_bump_detail(ref, img, mdd, segs, scale)
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap)
             else:
                 note('bitmap without data (placeholder)', ref[1])
@@ -388,6 +393,23 @@ class Converter:
                                                           prim, sec),)
         t['InterleavedHardwareTextures'] = []
         return t
+
+    @staticmethod
+    def scaled_bump_detail(ref, img, mdd, segs, k):
+        """MCC's bump detail pixels with x and y scaled by the shader's bump_detail_coefficient. Halo Online and MCC
+        add detail.xy * bump_detail_coefficient to the bump map's normal; the 360's bump_mapping.fx adds detail.xy
+        whole and has no such parameter, so the coefficient goes into this shader's own copy of the map (exact up to
+        the BC5 re-encoding, and clipped to -1..1 above 1). Edge's Forerunner walls take Halo 3's sparkle noise at
+        0.05: unscaled it speckled every wall."""
+        if img['Format'] != 33:
+            note('bump detail map not scaled (format)', (ref[1], img['Format'])); return segs
+        psize = struct.unpack_from('<I', mdd, 0)[0]
+        ssize = struct.unpack_from('<I', mdd, 0x14)[0]
+        req, opt = segs
+        prim = texconv.scale_bc5_snorm(bytes(req[:psize]), k)
+        sec = texconv.scale_bc5_snorm(bytes(opt[:ssize]), k) if ssize else bytes(opt)
+        if abs(k) > 1: note('bump detail map scaled above 1 (clipped)', (ref[1], k))
+        return prim, sec
 
     def find_sky_bitmaps(self, scn):
         """every bitmap the scenario's sky objects draw with (their models, shaders and effects), as MCC names them"""

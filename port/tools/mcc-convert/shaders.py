@@ -186,6 +186,7 @@ class ShaderMapper:
                     else:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
+            self.bump_detail_strength(ref, htree, pp, mcc_reals, note)
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
@@ -209,6 +210,32 @@ class ShaderMapper:
             opts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
             t['Options'] = [{'OptionIndex': o} for o in opts]
         return t
+
+    def bump_detail_strength(self, ref, htree, pp, mcc_reals, note):
+        """MCC's bump_detail_coefficient (Halo Online's: bump.xy += detail.xy * coefficient) where the 360 template
+        has none (the 360 adds detail.xy whole): the bump detail map becomes a copy scaled by the coefficient
+        (convert.py scaled_bump_detail), one per bitmap and coefficient"""
+        hreal = [x['Name'] for x in htree['RealParameterNames']]
+        htex = [x['Name'] for x in htree['TextureParameterNames']]
+        if 'bump_detail_coefficient' in hreal or 'bump_detail_coefficient' not in mcc_reals: return
+        if 'bump_detail_map' not in htex: return
+        k = float(mcc_reals['bump_detail_coefficient'][0])
+        if abs(k - 1) < 1e-4: return
+        tc = pp['TextureConstants'][htex.index('bump_detail_map')]
+        b = tc.get('Bitmap')
+        flat = 'shaders\\default_bitmaps\\bitmaps\\default_vector'
+        if not b or b[1] == flat: return
+        if abs(k) < 1e-4:
+            tc['Bitmap'] = ('bitm', flat); note('bump detail map off (coefficient 0)', (ref[1], b[1])); return
+        conv = self.conv
+        if tuple(b) not in conv.mcc.index:
+            note('bump detail map not scaled (not in the MCC map)', (ref[1], b[1])); return
+        tag = ('%g' % k).replace('-', 'm').replace('.', 'p')
+        v = ('bitm', '%s_detail_x%s' % (b[1], tag))
+        conv.alias[v] = tuple(b)
+        conv.bump_detail_scale[v] = k
+        tc['Bitmap'] = v
+        note('bump detail map scaled by bump_detail_coefficient', (ref[1], b[1], k))
 
     def chameleon_as_colour(self, ref, mt, ht, htree, pp, mcc_reals, note):
         """MCC's (Halo Online's) chameleon albedo: the colour comes from chameleon_color0..3 (blended by the view angle),
