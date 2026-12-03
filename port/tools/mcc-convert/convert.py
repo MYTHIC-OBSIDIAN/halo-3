@@ -646,9 +646,30 @@ class Converter:
             t['EdgeToSeamEdge'] = pf['EdgeToSeams'][2]
             if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
         t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
+        self.instance_cubemaps(ref, t)
         self.geometry(ref, t['DecoratorGeometry'])
         self.geometry(ref, t['Geometry'])
         return t
+
+    @staticmethod
+    def instance_cubemaps(ref, t):
+        """Each instanced-geometry instance's dynamic cube map: the cluster cube map sample nearest its bounding sphere
+        centre. MCC leaves every instance's CubemapSample at 0 (its renderer picks instances' cube maps itself); the
+        360's draws an instance with the one it names (render_structure: instance->cubemap_index), so every building
+        block, rock and door reflected cube map 0, wherever that was taken (Diamondback's walls a green and pink sheen).
+        Halo Online's own BSPs name, for each instance, exactly that nearest sample (Diamondback: 520 of 520)."""
+        samples = [(cc['Position'], cc['CubemapBitmapIndex']) for cl in t.get('Clusters', [])
+                   for cc in cl.get('ClusterCubemaps', []) if cc.get('CubemapBitmapIndex', -1) >= 0]
+        if not samples: return
+        changed = 0
+        for inst in t.get('InstancedGeometryInstances', []):
+            cs = inst.get('CubemapSample')
+            if not isinstance(cs, dict) or 'BitmapIndex0' not in cs: continue
+            p = inst['WorldBoundingSphereCenter']
+            best = min(samples, key=lambda s: sum((a - b) ** 2 for a, b in zip(s[0], p)))[1]
+            if cs['BitmapIndex0'] != best: changed += 1
+            cs['BitmapIndex0'] = best
+        note('instance cube maps set to the nearest cluster sample', (ref, changed))
 
     def mcc_sLdT(self, ref, t):
         maps = []
