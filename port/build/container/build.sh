@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Halo 3 PC port artifacts inside the pinned multi-stage container image
 # (port/build/container/Containerfile: Debian 11 glibc 2.31 + LLVM/Clang/LLD 22.1.8 +
-# MinGW-w64 13.0.0 + static Odin + static zlib 1.3.1 + AppImage runtime + Flatpak + NSIS).
+# MinGW-w64 13.0.0 + static Odin + static zlib 1.3.1 + AppImage runtime + Flatpak).
 #
 # Usage:
 #   port/build/container/build.sh [target] [ninja arguments...]
@@ -11,9 +11,8 @@
 #   windows      Playable 0-stub 64-bit x86_64 Windows binary         -> build-pc/win64/probe/halo3_probe.exe
 #   appimage     Release 64-bit portable Linux AppImage + .sha256     -> build-pc/dist/Halo3-x86_64.AppImage
 #   flatpak      Release 64-bit Linux Flatpak bundle + .sha256        -> build-pc/dist/Halo3-x86_64.flatpak
-#   windows-exe  Release 64-bit Windows per-user NSIS installer       -> build-pc/dist/Halo3-Setup.exe
 #   windows-zip  Release 64-bit Windows portable zip + .sha256        -> build-pc/dist/Halo3-Windows-Portable.zip
-#   release      Build & verify ALL 4 release packages (AppImage, Flatpak, Windows Setup EXE, Windows Portable ZIP)
+#   release      Build & verify ALL 3 release packages (AppImage, Flatpak, Windows Portable ZIP)
 #   shell        Open an interactive shell inside the pinned build image
 #
 # Environment:
@@ -36,13 +35,13 @@ target=${1:-linux}
 [[ $# -gt 0 ]] && shift
 
 case $target in
-  linux|windows|appimage|flatpak|windows-exe|windows-zip|release|all|shell) ;;
+  linux|windows|appimage|flatpak|windows-zip|release|all|shell) ;;
   -h|--help)
     sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    echo "build.sh: unknown target '$target' (expected: linux, windows, appimage, flatpak, windows-exe, windows-zip, release, shell)" >&2
+    echo "build.sh: unknown target '$target' (expected: linux, windows, appimage, flatpak, windows-zip, release, shell)" >&2
     exit 2
     ;;
 esac
@@ -66,7 +65,7 @@ if [[ -n ${BUILD_TYPE:-} ]]; then
   build_type=$BUILD_TYPE
 else
   case $target in
-    appimage|flatpak|windows-exe|windows-zip|release) build_type=Release ;;
+    appimage|flatpak|windows-zip|release) build_type=Release ;;
     *) build_type=RelWithDebInfo ;;
   esac
 fi
@@ -599,7 +598,7 @@ EOF
     }
 
     # -------------------------------------------------------------------------
-    # Shared Windows Stage (built once, packaged into BOTH Setup.exe & Portable.zip)
+    # Windows Stage (packaged into the Portable.zip)
     # -------------------------------------------------------------------------
     WIN_STAGE_READY=0
     WIN_STAGE_PARENT=/tmp/halo3-win-stage
@@ -688,32 +687,6 @@ EOF
       cat "$dist/Halo3-Windows-Portable.zip.sha256"
     }
 
-    package_windows_exe() {
-      ensure_windows_stage "$@"
-      local dist="/src/$out_dir"
-      mkdir -p "$dist"
-      local out_exe="$dist/Halo3-Setup.exe"
-      echo "==> Building deterministic Windows per-user NSIS installer (Halo3-Setup.exe)..."
-      makensis -V2 \
-        -DAPP_VERSION="$version" \
-        -DSTAGE_DIR="$WIN_STAGE" \
-        -DICON_FILE="$ICON_DIR/halo3.ico" \
-        -DOUT_FILE="$out_exe" \
-        /src/port/packaging/halo3-installer.nsi
-      chmod 0755 "$out_exe"
-      touch -d "@$SOURCE_DATE_EPOCH" "$out_exe"
-      local stype
-      stype=$(file -b "$out_exe")
-      if [[ $stype != *"PE32 executable (GUI) Intel 80386"* ]]; then
-        echo "VERIFY FAIL: Halo3-Setup.exe unexpected format: $stype" >&2
-        exit 1
-      fi
-      echo "    [ok] Halo3-Setup.exe: $(echo "$stype" | cut -d, -f1-2)"
-      (cd "$dist" && sha256sum Halo3-Setup.exe > Halo3-Setup.exe.sha256)
-      echo "==> Built $out_exe ($(du -h "$out_exe" | cut -f1))"
-      cat "$dist/Halo3-Setup.exe.sha256"
-    }
-
     case $target in
       linux)
         bdir=/src/build-pc/lin64; odir=/src/build-pc/lin64/probe
@@ -734,16 +707,12 @@ EOF
       flatpak)
         package_flatpak "$@"
         ;;
-      windows-exe)
-        package_windows_exe "$@"
-        ;;
       windows-zip)
         package_windows_zip "$@"
         ;;
       release)
         package_appimage "$@"
         package_flatpak "$@"
-        package_windows_exe "$@"
         package_windows_zip "$@"
         ;;
     esac

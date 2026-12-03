@@ -66,7 +66,7 @@ HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh windows
 HALO3_DISC=/path/to/halo3-disc ./port/build/container/build.sh release
 ```
 
-Individual package targets: `appimage`, `flatpak`, `windows-exe`, `windows-zip`.
+Individual package targets: `appimage`, `flatpak`, `windows-zip`.
 
 ## Configuration & Launch Options
 
@@ -136,7 +136,7 @@ halo-3/
     ├── sdk/                  # Clean-room Xbox 360 runtime (Vulkan 1.3, audio, networking, Guide)
     ├── data/                 # Load-time .map byte-swapper and Xenos texture converter
     ├── shaders/              # Shader pack loader and clean-room HLSL sources
-    ├── packaging/            # Linux/Windows GUI launchers, AppImage, Flatpak, NSIS installer
+    ├── packaging/            # Linux/Windows GUI launchers, AppImage, Flatpak
     └── tools/                # Build/asset tools (xiso, xex2pe, shaderpack, xenos_spirv, stubgen, datagen, import-profile)
 ```
 
