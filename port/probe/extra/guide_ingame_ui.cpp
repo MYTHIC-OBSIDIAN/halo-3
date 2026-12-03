@@ -178,6 +178,8 @@ const float k_tabs_height = 30.0f;           // LB / RB's blades, under the head
 const float k_slide = 10.0f;                 // the card rises this far as it fades in
 const long k_single_rows = 9;                // rows a one-pane card shows at most
 const long k_hint_lines = 3;
+const float k_fit_min_row_height = 24.0f;    // a page that shows every row (shows_every_row): rows shrink to this
+const float k_fit_card_height = 608.0f;      // ... and its card grows to this
 const unsigned long k_bracket = 0xb0a8c4e4;  // Halo 2-inspired corner brackets
 const unsigned long k_keycap_bg = 0x801c2c44;
 const unsigned long k_keycap_border = 0x998aa8cf;
@@ -1414,6 +1416,23 @@ static float draw_osk_grid(s_frame *frame, long pane_index, float x0, float x1, 
     return (float)rows * (cell_h + gap) - gap;
 }
 
+// The guide's top level, which shows every row without scrolling: the menu and the Settings it leads to (the pages under
+// them, Keyboard & Mouse's bindings and the like, scroll).
+static bool shows_every_row(const guide_view_pane *pane)
+{
+    return strcmp(pane->title, "Guide") == 0 || strcmp(pane->title, "Settings") == 0;
+}
+
+// The row height that fits all of `pane`'s rows from `y` to `bottom` (less the longest hint), at most k_row_height.
+static float every_row_height(const guide_view_pane *pane, float y, float bottom)
+{
+    if (pane->item_count <= 0)
+        return k_row_height;
+    const float room = bottom - (k_hint_lines * k_line_small + 10.0f) - 8.0f - (y + 4.0f);
+    float height = (float)(long)(room / (float)pane->item_count);
+    return height > k_row_height ? k_row_height : height < k_fit_min_row_height ? k_fit_min_row_height : height;
+}
+
 // The contents of a pane (below its header): its page's title (when the card's is another page's), text, field, OSK,
 // list, hint. `narrow`: one of several panes side by side.
 static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long index, float x0, float y, float x1,
@@ -1430,6 +1449,7 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
     const float osk_h = draw_osk_grid(frame, index, x0, x1, y, pane->focused != 0);
     if (osk_h > 0.0f)
         y += osk_h + 10.0f;
+    const float row_height = shows_every_row(pane) ? every_row_height(pane, y, bottom) : k_row_height;
     // the hint, from the bottom up
     float hint_height = 0.0f;
     if (pane->hint[0] != 0) {
@@ -1445,7 +1465,7 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
              _text_justification_left, true);
     }
     if (pane->item_count > 0)
-        draw_list(frame, pane, index, x0 - 6.0f, x1 + 6.0f, y + 4.0f, bottom - hint_height - 8.0f, k_row_height, first,
+        draw_list(frame, pane, index, x0 - 6.0f, x1 + 6.0f, y + 4.0f, bottom - hint_height - 8.0f, row_height, first,
                   focus);
 }
 
@@ -1843,12 +1863,13 @@ static float single_content_height(const s_frame *frame, const guide_view_pane *
     const float osk_h = osk_grid_height(0);
     if (osk_h > 0.0f)
         height += osk_h + 10.0f;
-    const long rows = pane->item_count < k_single_rows ? pane->item_count : k_single_rows;
+    const bool every_row = shows_every_row(pane);
+    const long rows = every_row || pane->item_count < k_single_rows ? pane->item_count : k_single_rows;
     height += rows * k_row_height + 12.0f;
     const bool reserve_hint = tabs || (pane->item_count > 0 && pane->items[0].setting != GUIDE_SETTING_NONE) ||
                               pane->hint[0] != 0;
     if (reserve_hint)
-        height += (tabs ? k_hint_lines : 2) * k_line_small + 14.0f;
+        height += (tabs || every_row ? k_hint_lines : 2) * k_line_small + 14.0f;
     return height;
 }
 
@@ -1890,7 +1911,8 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
         x1 = x0 + k_card_width;
         const float content = single_content_height(frame, &view->panes[0], k_card_width - 2.0f * k_padding, tabs);
         float height = k_header_height + (tabs ? k_tabs_height : 0.0f) + content + k_footer_height;
-        height = height < 240.0f ? 240.0f : height > 560.0f ? 560.0f : height;
+        const float most = shows_every_row(&view->panes[0]) ? k_fit_card_height : 560.0f;
+        height = height < 240.0f ? 240.0f : height > most ? most : height;
         y0 = (float)(long)((k_authored_height - height) * 0.5f);
         y1 = y0 + height;
     }
