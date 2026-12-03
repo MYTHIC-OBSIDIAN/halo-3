@@ -543,11 +543,136 @@ static __forceinline real_rectangle2d *set_rectangle2d_corners(real_rectangle2d 
     return rectangle;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/chud_draw_globals.h"
+#include "interface/chud/chud_draw_types.h"
+// PC: HD Text on the HUD. The HUD builds its text (chud_compute_text_geometry) as quads into one geometry that samples
+// one texture, the font's glyph cache; with HD Text on, a character HD Text has goes in from its atlas, placed as the
+// menus place theirs (on the font's baseline, centred in its advance), and the rest (button icons, a character HD Text
+// lacks) wait aside, to follow them sampling the glyph cache (chud_draw_widget_geometry draws the two runs).
+static struct
+{
+    bool active;
+    long font;
+    int conduit_size;
+    float pixels_per_unit;      // display pixels a HUD unit (the HUD's virtual size to the view's)
+    long hd_count;
+    s_widget_geometry deferred; // the characters sampling the glyph cache
+} g_chud_hd;
+
+// The font's design size when it is Conduit (any size, "conduit-<n>"), else 0
+static int chud_hd_conduit_size(long font)
+{
+    if (font < 0)
+        return 0;
+    const s_font_header *header = font_get_header(font);
+    if (!header || strncmp(header->name, "conduit-", 8) != 0)
+        return 0;
+    int size = 0;
+    for (const char *c = header->name + 8; *c >= '0' && *c <= '9'; c++)
+        size = size * 10 + (*c - '0');
+    return size > 0 && size <= 64 ? size : 0;
+}
+
+bool chud_hd_text_begin(long font)
+{
+    g_chud_hd.active = false;
+    g_chud_hd.hd_count = 0;
+    g_chud_hd.deferred.character_count = 0;
+    if (!port_ui_hd_text_enabled())
+        return false;
+    const int size = chud_hd_conduit_size(font);
+    const float units = g_chud_draw_globals.height;
+    const float pixels = g_chud_draw_globals.display_bounds.y1 - g_chud_draw_globals.display_bounds.y0;
+    if (size <= 0 || units <= 1.0f || pixels <= 1.0f || !port_ui_hd_text_prepare_atlas())
+        return false;
+    g_chud_hd.font = font;
+    g_chud_hd.conduit_size = size;
+    g_chud_hd.pixels_per_unit = pixels / units;
+    g_chud_hd.active = true;
+    return true;
+}
+
+void chud_hd_text_end(s_widget_geometry *geometry, long glyph_texture_handle)
+{
+    if (!g_chud_hd.active)
+        return;
+    g_chud_hd.active = false;
+    const long hd = geometry->character_count;
+    for (long i = 0; i < g_chud_hd.deferred.character_count && geometry->character_count < 96; i++)
+        geometry->characters[geometry->character_count++] = g_chud_hd.deferred.characters[i];
+    geometry->port_hd_magic = 0;
+    if (g_chud_hd.hd_count == 0)
+        return; // none from the atlas: the glyph cache, as the console drew it
+    geometry->port_hd_magic = k_chud_hd_text_magic;
+    geometry->port_hd_split = hd;
+    geometry->port_hd_second_texture = glyph_texture_handle;
+}
+
+// Draws `character` from HD Text's atlas; false when it has none (the caller draws it from the glyph cache)
+static bool chud_hd_text_draw_character(c_chud_draw_string *draw, c_font_cache *font_cache, e_font_id font, utf32 character,
+    float x, float y, float tx, float ty)
+{
+    if (character.character < 0x20 || character.character >= 0xe000 || tx != 0.0f || ty != 0.0f)
+        return false;
+    long index;
+    if (!rasterizer_text_try_and_get_glyph(font_cache, font, character, true, 0, &index))
+        return false;
+    const s_font_character *metrics = g_rasterizer_text_glyph_cache.entries[index].font_character_pointer;
+    if (!metrics)
+        return false;
+    const float k = g_chud_hd.pixels_per_unit * draw->chud_hd_scale();
+    const unsigned int pixel_height = (unsigned int)((float)g_chud_hd.conduit_size * k + 0.5f);
+    s_port_ui_hd_glyph hd = {};
+    real_rectangle2d uv;
+    if (pixel_height < 4 || !port_ui_hd_text_glyph(pixel_height, character.character, &hd, &uv) || hd.width <= 0 ||
+        hd.height <= 0)
+        return false;
+    // on the font's baseline, centred in its advance (rasterizer_text's HD path), in HUD units
+    const float cursor_x = x - (float)metrics->bearing;
+    const float baseline = y + (float)metrics->top;
+    const float w = (float)hd.width / k, h = (float)hd.height / k;
+    const float center_shift = ((float)metrics->advance - hd.advance / k) * 0.5f;
+    real_rectangle2d position;
+    position.x0 = cursor_x + center_shift + (float)hd.bearing_x / k;
+    position.x1 = position.x0 + w;
+    position.y0 = baseline - (float)hd.bearing_y / k;
+    position.y1 = position.y0 + h;
+    const real_rectangle2d &clip = draw->chud_hd_clip();
+    if (position.x1 < clip.x0 || position.x0 > clip.x1 || position.y1 < clip.y0 || position.y0 > clip.y1)
+        return true; // clipped away whole, as the glyph cache's would be
+    real_rectangle2d texture;
+    const float u0 = uv.x0, u1 = uv.x1, v0 = uv.y0, v1 = uv.y1;
+    float fx0 = 0.0f, fx1 = 1.0f, fy0 = 0.0f, fy1 = 1.0f;
+    if (position.x0 < clip.x0) fx0 = (clip.x0 - position.x0) / w;
+    if (position.x1 > clip.x1) fx1 = (clip.x1 - position.x0) / w;
+    if (position.y0 < clip.y0) fy0 = (clip.y0 - position.y0) / h;
+    if (position.y1 > clip.y1) fy1 = (clip.y1 - position.y0) / h;
+    // chud_widget_geometry_add_character takes the texture in 512ths (the glyph cache's pixels)
+    texture.x0 = 512.0f * (u0 + (u1 - u0) * fx0);
+    texture.x1 = 512.0f * (u0 + (u1 - u0) * fx1);
+    texture.y0 = 512.0f * (v0 + (v1 - v0) * fy0);
+    texture.y1 = 512.0f * (v0 + (v1 - v0) * fy1);
+    const real_rectangle2d whole = position;
+    position.x0 = whole.x0 + w * fx0;
+    position.x1 = whole.x0 + w * fx1;
+    position.y0 = whole.y0 + h * fy0;
+    position.y1 = whole.y0 + h * fy1;
+    chud_widget_geometry_add_character(draw->chud_hd_geometry(), &texture, &position, draw->chud_hd_scale());
+    g_chud_hd.hd_count++;
+    return true;
+}
+#endif
+
 // @address 0x18b558 ?draw_character@c_chud_draw_string@@EAAXPAVc_font_cache@@W4e_font_id@@Uutf32@@KKMMMMMM@Z
 void c_chud_draw_string::draw_character(c_font_cache *font_cache, e_font_id font, utf32 character, unsigned long color, unsigned long shadow_color, float x,
     float y, float tx, float ty, float width, float height)
 {
     long index;
+#if !defined(_XBOX) || defined(__clang__)
+    if (g_chud_hd.active && chud_hd_text_draw_character(this, font_cache, font, character, x, y, tx, ty))
+        return;
+#endif
     if (rasterizer_text_try_and_get_glyph(font_cache, font, character, true, 0, &index))
     {
         const s_hardware_character *hardware = &g_rasterizer_text_glyph_cache.entries[index];
@@ -587,7 +712,11 @@ void c_chud_draw_string::draw_character(c_font_cache *font_cache, e_font_id font
             position.x0 + fraction.x1 * (position.x1 - position.x0),
             position.y0 + fraction.y0 * (position.y1 - position.y0),
             position.y0 + fraction.y1 * (position.y1 - position.y0));
+        #if !defined(_XBOX) || defined(__clang__)
+        chud_widget_geometry_add_character(g_chud_hd.active ? &g_chud_hd.deferred : m_geometry, &texture, &position, m_scale);
+#else
         chud_widget_geometry_add_character(m_geometry, &texture, &position, m_scale);
+#endif
     }
 }
 

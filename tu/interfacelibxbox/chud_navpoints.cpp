@@ -32,6 +32,12 @@
 #include "interface/chud/chud_draw.h"
 #include "game/game_engine_infection.h"
 #include "interface/chud/chud_navpoints.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/chud/chud_draw_string.h"
+#include "interface/chud/chud_draw_types.h"
+#include "rasterizer/rasterizer_textures_cache.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
+#endif
 #include "game/player_in_game_iterator.h"
 #include "interface/chud/utf32_types.h"
 #include "game/game_engine_area_types.h"
@@ -225,6 +231,9 @@ extern "C" bool chud_compute_text_geometry(chud_navpoints_widget_geometry *geome
     unsigned char centered, float scale, const real_rectangle2d *clip)
 {
     geometry->character_count = 0;
+#if !defined(_XBOX) || defined(__clang__)
+    geometry->port_hd_magic = 0;
+#endif
     bool result = false;
     c_chud_draw_string draw;
     c_font_cache cache;
@@ -247,6 +256,9 @@ extern "C" bool chud_compute_text_geometry(chud_navpoints_widget_geometry *geome
     if (draw.precache_wchar_string_for_font(&cache, string, (e_font_id)font_index)) {
         rectangle2d text_bounds;
         draw.compute_wchar_string_bounds(&cache, string, &bounds, &text_bounds);
+#if !defined(_XBOX) || defined(__clang__)
+        const bool hd = chud_hd_text_begin(font); // PC: HD Text's atlas, where it has the characters
+#endif
         draw.c_draw_string::draw(&cache, string);
         geometry->bounds.x0 = (float)(double)bounds.x0;
         geometry->bounds.x1 = (float)(double)bounds.x1;
@@ -264,6 +276,20 @@ extern "C" bool chud_compute_text_geometry(chud_navpoints_widget_geometry *geome
         long texture_handle = *active_font;
         geometry->render_type = 3;
         geometry->texture_handle = texture_handle;
+#if !defined(_XBOX) || defined(__clang__)
+        if (hd) {
+            chud_hd_text_end(geometry, texture_handle);
+            if (geometry->port_hd_magic == k_chud_hd_text_magic) { // the atlas's characters first, then the cache's
+                D3DTexture *atlas = port_ui_hd_text_atlas_texture();
+                if (atlas) {
+                    geometry->texture_handle = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(atlas)).get_datum_ref();
+                    geometry->port_hd_check = chud_hd_text_check(geometry);
+                } else {
+                    geometry->port_hd_magic = 0;
+                }
+            }
+        }
+#endif
         result = true;
     }
 

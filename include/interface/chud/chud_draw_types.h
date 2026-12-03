@@ -117,7 +117,24 @@ struct s_widget_geometry
     real_rectangle2d texture_bounds;
     long character_count;
     s_widget_geometry_character characters[96];
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: HD Text on the HUD (chud_compute_text_geometry): with port_hd_magic k_chud_hd_text_magic, characters
+    // [0, port_hd_split) sample texture_handle (HD Text's atlas) and the rest port_hd_second_texture (the font's own
+    // glyph cache: a button icon, a character HD Text has none of). Set only on text geometry.
+    unsigned long port_hd_magic;
+    long port_hd_split;
+    long port_hd_second_texture;
+    unsigned long port_hd_check; // chud_hd_text_check: a geometry the stack reuses for another widget fails it
+#endif
 };
+#if !defined(_XBOX) || defined(__clang__)
+#define k_chud_hd_text_magic 0x48445458ul // 'HDTX'
+static inline unsigned long chud_hd_text_check(const s_widget_geometry *geometry)
+{
+    return (unsigned long)geometry->texture_handle ^ ((unsigned long)geometry->character_count << 20) ^
+           ((unsigned long)geometry->port_hd_split << 8) ^ (unsigned long)geometry->port_hd_second_texture ^ 0x5a17c3e1ul;
+}
+#endif
 struct s_chud_widget_render_data
 {
     short shader_type;

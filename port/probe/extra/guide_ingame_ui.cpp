@@ -2400,6 +2400,11 @@ void port_ui_hd_text_reserve_atlases()
     create_hd_atlas_texture(g_sdf_atlas, "SDF");
 }
 
+D3DTexture *port_ui_hd_text_atlas_texture()
+{
+    return g_hd_atlas.texture;
+}
+
 D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv)
 {

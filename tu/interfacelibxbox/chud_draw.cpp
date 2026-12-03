@@ -1908,6 +1908,30 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
             g_rasterizer_device->SetVertexShaderConstantF(30, (const float *)&constants, 1);
             g_rasterizer_device->SetPixelShaderConstantF(53, (const float *)&constants, 1);
             D3DDevice_SetIndices(device, 0);
+#if !defined(_XBOX) || defined(__clang__)
+            if (has_texture && widget_geometry->port_hd_magic == k_chud_hd_text_magic &&
+                widget_geometry->port_hd_check == chud_hd_text_check(widget_geometry) &&
+                widget_geometry->port_hd_split >= 0 && widget_geometry->port_hd_split <= widget_geometry->character_count) {
+                // PC: HD Text on the HUD: its atlas's characters, smoothly filtered, then the glyph cache's
+                const long split = widget_geometry->port_hd_split, rest = widget_geometry->character_count - split;
+                c_rasterizer::set_sampler_texture(0, c_rasterizer_texture_ref(widget_geometry->texture_handle));
+                if (g_rasterizer_sampler_filter_modes[0] != 2) {
+                    g_rasterizer_sampler_filter_modes[0] = 2;
+                    rasterizer_device_set_sampler_filter_modes(g_rasterizer_device, 0, 2, 2);
+                }
+                if (split > 0)
+                    D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, split << 2, widget_geometry->characters, 16);
+                if (rest > 0) {
+                    c_rasterizer::set_sampler_texture(0, c_rasterizer_texture_ref(widget_geometry->port_hd_second_texture));
+                    if (g_rasterizer_sampler_filter_modes[0] != 1) {
+                        g_rasterizer_sampler_filter_modes[0] = 1;
+                        rasterizer_device_set_sampler_filter_modes(g_rasterizer_device, 0, 1, 1);
+                    }
+                    D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, rest << 2, widget_geometry->characters + split, 16);
+                }
+                continue;
+            }
+#endif
             if (widget_geometry->character_count > 0)
                 D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, widget_geometry->character_count << 2, widget_geometry->characters, 16);
         }
