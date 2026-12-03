@@ -52,11 +52,6 @@
 #include "math/color_math.h"
 #include "interface/c_gui_list_item_widget.h"
 #if !defined(_XBOX) || defined(__clang__)
-#include "interface/user_interface_text_render.h"
-#include "text/draw_string.h"
-#include "text/font_package_types.h"
-#include "text/font_cache_types.h"
-#include "text/draw_string_types.h"
 #include "../../port/probe/extra/hd_text_atlas.h"
 #endif
 // @address 0x81da20 g_rasterizer_last_rectangles
@@ -194,27 +189,11 @@ static bool hd_rank_number_sheet(long bitmap_definition_index)
     return (image->width == 250 && image->height == 122) || (image->width == 152 && image->height == 120);
 }
 
-// The HD menu font's digits in the font cache, as a text widget's text is (c_sized_user_interface_text::update): the
-// renderer draws only glyphs the main thread has cached.
-static volatile long g_hd_rank_digits_cached; // the last precache succeeded: else the sprites draw as before
-
-static void hd_rank_number_precache()
-{
-    c_user_interface_draw_string draw;
-    c_font_cache cache;
-    const bool cached = draw.precache_wchar_string_for_font(&cache, L"0123456789", (e_font_id)2);
-    __atomic_store_n(&g_hd_rank_digits_cached, cached ? 1 : 0, __ATOMIC_RELEASE);
-}
 #endif
 
 void c_gui_bitmap_widget::update_render_state(unsigned long current_milliseconds)
 {
     this->c_gui_widget::update_render_state(current_milliseconds);
-#if !defined(_XBOX) || defined(__clang__)
-    if (port_ui_hd_text_enabled() && m_definition.bitmap_definition_index != NONE &&
-        hd_rank_number_sheet(m_definition.bitmap_definition_index))
-        hd_rank_number_precache();
-#endif
     unsigned int flags = get_core_definition()->flags;
     bool bitmap_from_data = (flags >> 6) & 1;
     bool sequence_from_data = (flags >> 7) & 1;
@@ -523,16 +502,11 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
 
 #if !defined(_XBOX) || defined(__clang__)
 static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_data,
-    const gui_real_rectangle2d *quad, const rectangle2d *window_bounds)
+    const gui_real_rectangle2d *quad, const real_point2d *window_origin)
 {
     const long number = render_data->sprite.frame_index;
     if (number < 1 || number > 50 || render_data->sprite.sequence_index == NONE ||
-        !__atomic_load_n(&g_hd_rank_digits_cached, __ATOMIC_ACQUIRE) ||
-        !hd_rank_number_sheet(render_data->bitmap_definition_index))
-        return false;
-    const long k_font = 2; // conduit-32: drawn by HD Text's vector font
-    const s_font_header *header = font_get_header(k_font);
-    if (!header)
+        !hd_rank_number_sheet(render_data->bitmap_definition_index) || !port_ui_hd_text_prepare_atlas())
         return false;
     float x0 = quad->points[0].x, x1 = x0, y0 = quad->points[0].y, y1 = y0;
     for (long i = 1; i < 4; i++) {
@@ -541,36 +515,61 @@ static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_
         y0 = p.y < y0 ? p.y : y0; y1 = p.y > y1 ? p.y : y1;
     }
     const float w = x1 - x0, h = y1 - y0;
-    if (w <= 1.0f || h <= 1.0f)
+    calculate_aspect_ratio_scaling();
+    const real_vector2d display = g_interface_aspect_ratio_scaling; // the UI's units -> display pixels
+    if (w <= 1.0f || h <= 1.0f || display.i <= 0.0f || display.j <= 0.0f)
         return false;
-    // the sprite's digits: about 80% of its height (the font's figures are 0.7 of its 32 px em), narrowed to fit
-    const long digits = number >= 10 ? 2 : 1;
-    float scale = h * 0.8f / (0.7f * 32.0f);
-    const float width_scale = w * 0.95f / ((float)digits * 0.6f * 32.0f);
-    if (width_scale < scale)
-        scale = width_scale;
-    const float figure = 0.7f * 32.0f * scale;
-    const float baseline = (y0 + y1) * 0.5f + figure * 0.5f;
-    s_gui_text_widget_extra_large_render_data text;
-    memset(&text, 0, sizeof(text));
-    text.font = k_font;
-    text.style = 0;
-    text.justification = _text_justification_center;
-    text.color = render_data->tint;
-    text.scale = scale;
-    text.bounds.x0 = x0 - w;
-    text.bounds.x1 = x1 + w;
-    text.bounds.y0 = baseline - (float)header->ascending_height * scale;
-    text.bounds.y1 = text.bounds.y0 + (float)(header->ascending_height + header->descending_height) * scale + 2.0f;
-    text.clip_bounds = text.bounds;
-    text.text[0] = (wchar_t)(L'0' + number / 10);
-    text.text[1] = (wchar_t)(L'0' + number % 10);
-    if (digits == 1) {
-        text.text[0] = text.text[1];
-        text.text[1] = 0;
+    const unsigned int digits[2] = { (unsigned int)(L'0' + number / 10), (unsigned int)(L'0' + number % 10) };
+    const long first = number >= 10 ? 0 : 1;
+    // the figures about 80% of the sprite's height (a figure is about 0.7 of the font's em), narrowed to fit its width
+    unsigned int em = (unsigned int)(h * 0.8f / 0.7f * display.j + 0.5f);
+    s_port_ui_hd_glyph glyphs[2];
+    real_rectangle2d uvs[2];
+    D3DTexture *textures[2];
+    for (long attempt = 0; attempt < 2; attempt++) {
+        if (em < 4)
+            return false;
+        float advance = 0.0f;
+        for (long d = first; d < 2; d++) {
+            textures[d] = port_ui_hd_text_glyph(em, digits[d], &glyphs[d], &uvs[d]);
+            if (!textures[d])
+                return false;
+            advance += glyphs[d].advance;
+        }
+        const float room = w * 0.95f * display.i;
+        if (advance <= room || attempt == 1)
+            break;
+        em = (unsigned int)((float)em * room / advance);
     }
-    text.text[2] = 0;
-    user_interface_text_render(&text, window_bounds);
+    float advance = 0.0f, cap = 0.0f;
+    for (long d = first; d < 2; d++) {
+        advance += glyphs[d].advance;
+        cap = (float)glyphs[d].bearing_y > cap ? (float)glyphs[d].bearing_y : cap;
+    }
+    // in display pixels, centred in the sprite's box
+    float pen = ((x0 + x1) * 0.5f + window_origin->x) * display.i - advance * 0.5f;
+    const float baseline = ((y0 + y1) * 0.5f + window_origin->y) * display.j + cap * 0.5f;
+    for (long d = first; d < 2; d++) {
+        const s_port_ui_hd_glyph &g = glyphs[d];
+        const float gx0 = floorf(pen + (float)g.bearing_x + 0.5f), gy0 = floorf(baseline - (float)g.bearing_y + 0.5f);
+        const float gx1 = gx0 + (float)g.width, gy1 = gy0 + (float)g.height;
+        rasterizer_vertex_screen vertices[4];
+        vertices[0].color = vertices[1].color = vertices[2].color = vertices[3].color = render_data->tint;
+        vertices[0].x = gx0; vertices[0].y = gy0; vertices[0].u = uvs[d].x0; vertices[0].v = uvs[d].y0;
+        vertices[1].x = gx1; vertices[1].y = gy0; vertices[1].u = uvs[d].x1; vertices[1].v = uvs[d].y0;
+        vertices[2].x = gx1; vertices[2].y = gy1; vertices[2].u = uvs[d].x1; vertices[2].v = uvs[d].y1;
+        vertices[3].x = gx0; vertices[3].y = gy1; vertices[3].u = uvs[d].x0; vertices[3].v = uvs[d].y1;
+        rasterizer_dynamic_screen_geometry_parameters parameters;
+        memset(&parameters, 0, sizeof(parameters));
+        parameters.scale0.i = parameters.scale0.j = 1.0f;
+        parameters.scale1.i = parameters.scale1.j = 1.0f;
+        parameters.textures[0] = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(textures[d]));
+        parameters.alpha_blend_mode = (short)PIN(render_data->blend_method, 0, 12);
+        parameters.explicit_shader_index = NONE;
+        rasterizer_draw_dynamic_screen_quad(&parameters, vertices);
+        c_rasterizer::clear_sampler_textures(1);
+        pen += g.advance;
+    }
     return true;
 }
 #endif
@@ -747,7 +746,7 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
 
 #if !defined(_XBOX) || defined(__clang__)
         if (bitmap && !custom_image && port_ui_hd_text_enabled() && render_data->bitmap_definition_index != NONE &&
-            hd_rank_number_render(render_data, &effective_bounds, window_bounds))
+            hd_rank_number_render(render_data, &effective_bounds, &window_origin))
             return;
 #endif
         bool bitmaps_ready = true;
