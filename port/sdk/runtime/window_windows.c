@@ -456,6 +456,15 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
     case W_WM_MOUSEMOVE: {
         const int x = (short)(l & 0xffff), y = (short)((w_wparam)l >> 16);
         if (g_w.guide) { // the pointer is the guide's: no look, no re-centring
+            // a real move makes the mouse the last input (the pointer shows, the guide's hints show the keys)
+            if (g_w.pointer_known) {
+                const int dx = x - g_w.pointer_x, dy = y - g_w.pointer_y;
+                if ((dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= 8) // keyboard_mouse.c's PORT_INPUT_MOUSE_SOURCE_THRESHOLD
+                    port_input_note_kbm_activity();
+            }
+            g_w.pointer_x = x;
+            g_w.pointer_y = y;
+            g_w.pointer_known = 1;
             guide_ingame_pointer(GUIDE_POINTER_MOVE, 0, x, y, (int)g_w.width, (int)g_w.height);
             return 1;
         }

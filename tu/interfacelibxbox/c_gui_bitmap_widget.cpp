@@ -574,73 +574,6 @@ static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_
 }
 #endif
 
-#if !defined(_XBOX) || defined(__clang__)
-// High Res Assets: a game type sprite sheet's icon index for this frame, or -1 (not such a sheet, or its blank "none"):
-// the pregame lobby's gametypes_large_ui (12 sprites, 692x510: a frame per game engine, 0 none, and a twelfth) and the
-// file share's game_types_sm_ui / game_types_lg_ui (11 sprites, 236x208 / 540x754: a frame per engine, 0 blank).
-static long hd_gametype_icon_index(const s_gui_bitmap_widget_render_data *render_data)
-{
-    const long frame = render_data->sprite.frame_index;
-    if (render_data->sprite.sequence_index == NONE || frame < 0 || render_data->bitmap_definition_index == NONE)
-        return -1;
-    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', render_data->bitmap_definition_index);
-    if (!group || group->sequences.count != 1 || group->bitmaps.count < 1)
-        return -1;
-    const bitmap_sequence *sequence = (const bitmap_sequence *)group->sequences.address;
-    const bitmap_data *image = (const bitmap_data *)group->bitmaps.address;
-    if (sequence->sprites.count == 12 && image->width == 692 && image->height == 510)
-        return frame < 12 ? frame : -1;
-    if (sequence->sprites.count == 11 && ((image->width == 236 && image->height == 208) ||
-                                          (image->width == 540 && image->height == 754)))
-        return frame >= 1 && frame < 11 ? frame : -1;
-    return -1;
-}
-
-// Draws the HD icon square in the middle of the sprite's box (the icon its full height, or width if narrower).
-static bool hd_gametype_icon_render(const s_gui_bitmap_widget_render_data *render_data,
-    const gui_real_rectangle2d *quad, const real_point2d *window_origin)
-{
-    const long index = hd_gametype_icon_index(render_data);
-    if (index < 0)
-        return false;
-    real_rectangle2d uv;
-    D3DTexture *texture = port_ui_gametype_icon((unsigned int)index, &uv);
-    if (!texture)
-        return false;
-    float x0 = quad->points[0].x, x1 = x0, y0 = quad->points[0].y, y1 = y0;
-    for (long i = 1; i < 4; i++) {
-        const real_point2d &p = quad->points[i];
-        x0 = p.x < x0 ? p.x : x0; x1 = p.x > x1 ? p.x : x1;
-        y0 = p.y < y0 ? p.y : y0; y1 = p.y > y1 ? p.y : y1;
-    }
-    calculate_aspect_ratio_scaling();
-    const real_vector2d display = g_interface_aspect_ratio_scaling; // the UI's units -> display pixels
-    const float w = (x1 - x0) * display.i, h = (y1 - y0) * display.j;
-    if (w <= 1.0f || h <= 1.0f)
-        return false;
-    // the icon (90 of its 96-pixel cell) the box's shorter side
-    const float icon = (w < h ? w : h), side = icon * 96.0f / 90.0f;
-    const float cx = ((x0 + x1) * 0.5f + window_origin->x) * display.i, cy = ((y0 + y1) * 0.5f + window_origin->y) * display.j;
-    const float gx0 = cx - side * 0.5f, gy0 = cy - side * 0.5f, gx1 = gx0 + side, gy1 = gy0 + side;
-    rasterizer_vertex_screen vertices[4];
-    vertices[0].color = vertices[1].color = vertices[2].color = vertices[3].color = render_data->tint;
-    vertices[0].x = gx0; vertices[0].y = gy0; vertices[0].u = uv.x0; vertices[0].v = uv.y0;
-    vertices[1].x = gx1; vertices[1].y = gy0; vertices[1].u = uv.x1; vertices[1].v = uv.y0;
-    vertices[2].x = gx1; vertices[2].y = gy1; vertices[2].u = uv.x1; vertices[2].v = uv.y1;
-    vertices[3].x = gx0; vertices[3].y = gy1; vertices[3].u = uv.x0; vertices[3].v = uv.y1;
-    rasterizer_dynamic_screen_geometry_parameters parameters;
-    memset(&parameters, 0, sizeof(parameters));
-    parameters.scale0.i = parameters.scale0.j = 1.0f;
-    parameters.scale1.i = parameters.scale1.j = 1.0f;
-    parameters.textures[0] = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(texture));
-    parameters.alpha_blend_mode = (short)PIN(render_data->blend_method, 0, 12);
-    parameters.explicit_shader_index = NONE;
-    rasterizer_draw_dynamic_screen_quad(&parameters, vertices);
-    c_rasterizer::clear_sampler_textures(1);
-    return true;
-}
-#endif
-
 // @address 0x4e70c0 c_gui_bitmap_widget_render
 extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data *render_data, const rectangle2d *window_bounds)
 {
@@ -813,8 +746,7 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
 
 #if !defined(_XBOX) || defined(__clang__)
         if (bitmap && !custom_image && port_ui_hd_text_enabled() && render_data->bitmap_definition_index != NONE &&
-            (hd_rank_number_render(render_data, &effective_bounds, &window_origin) ||
-             hd_gametype_icon_render(render_data, &effective_bounds, &window_origin)))
+            hd_rank_number_render(render_data, &effective_bounds, &window_origin))
             return;
 #endif
         bool bitmaps_ready = true;

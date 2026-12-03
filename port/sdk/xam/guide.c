@@ -964,7 +964,7 @@ static const guide_setting_row k_setting_rows[] = {
       { "30", "60", "120", "144", "240", "0" }, { "30", "60", "120", "144", "240", "Uncapped" } },
     { PORT_SETTING_VSYNC, "VSync", "Waits for the display's refresh. Auto: on at 30 FPS, off above.",
       { "auto", "1", "0" }, { "Auto", "On", "Off" } },
-    { PORT_SETTING_HD_TEXT, "High Res Assets", "High-resolution fonts, button icons and game type icons in menus and the Guide.",
+    { PORT_SETTING_HD_TEXT, "HD Text", "Use high-resolution fonts in menus and the Guide when available.",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
       { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },

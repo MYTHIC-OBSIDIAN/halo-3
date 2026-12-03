@@ -110,14 +110,14 @@ int port_kbm_codes_overlap(int a, int b);
     X(DPAD_RIGHT, "dpad_right", "D-Pad Right", "right", "right")                                                    \
     X(SCOREBOARD, "scoreboard", "Scoreboard", "1", "tab")                                                         \
     X(PAUSE, "pause", "Pause Menu", "escape", "escape")                                                             \
-    X(FORGE_GRAB, "forge_grab", "Forge: Drop / Pick Up", "e", "e")                                                  \
-    X(FORGE_MANIPULATE, "forge_manipulate", "Forge: Manipulate Object", "mouse_left", "mouse_left")                 \
-    X(FORGE_ROTATE, "forge_rotate", "Forge: Rotate Item (hold)", "r", "r")                                          \
-    X(FORGE_DELETE, "forge_delete", "Forge: Delete", "delete, x", "delete, x")                                      \
-    X(FORGE_ITEM_MENU, "forge_item_menu", "Forge: Item Menu", "q", "q")                                             \
-    X(FORGE_FLY_UP, "forge_fly_up", "Forge: Fly Up", "space", "space")                                              \
-    X(FORGE_FLY_DOWN, "forge_fly_down", "Forge: Fly Down", "lctrl", "lctrl")                                        \
-    X(FORGE_THRUST, "forge_thrust", "Forge: Thrust", "lshift, mouse_right", "lshift, mouse_right")
+    X(FORGE_GRAB, "forge_grab", "Forge: Drop / Pick Up", "mouse_left", "mouse_left")                                                  \
+    X(FORGE_MANIPULATE, "forge_manipulate", "Forge: Manipulate Object", "mouse_middle", "mouse_middle")                 \
+    X(FORGE_ROTATE, "forge_rotate", "Forge: Rotate Item (hold)", "lalt", "lalt")                                          \
+    X(FORGE_DELETE, "forge_delete", "Forge: Delete", "x", "x")                                      \
+    X(FORGE_ITEM_MENU, "forge_item_menu", "Forge: Item Menu", "r", "r")                                             \
+    X(FORGE_FLY_UP, "forge_fly_up", "Forge: Fly Up", "e", "e")                                              \
+    X(FORGE_FLY_DOWN, "forge_fly_down", "Forge: Fly Down", "q", "q")                                        \
+    X(FORGE_THRUST, "forge_thrust", "Forge: Thrust", "space, lctrl", "space, lctrl")
 
 enum port_kbm_action {
 #define PORT_KBM_ENUM(id, key, label, modern, classic) PORT_KBM_##id,

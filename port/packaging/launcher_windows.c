@@ -29,6 +29,7 @@
 #include <mfplay.h>
 
 #include "../sdk/kernel/storage.h"
+#include "../probe/extra/controller_glyph_icons.h" // HD Text's Xbox 360 button icons
 
 #define IDI_HALO3 101
 
@@ -1762,13 +1763,23 @@ static void draw_focus_bar(HDC hdc, RECT rc) {
 
 // A controller button's glyph as the Guide's footer shows it (a coloured disc and its letter), or a keyboard key's
 // keycap; then its label. Returns the width drawn.
-static int draw_prompt(HDC hdc, int x, int cy, const wchar_t *pad, COLORREF pad_col, const wchar_t *key,
-                       const wchar_t *label) {
+static int glyph_icon_draw(HDC hdc, int cell, int x, int y, int size);
+
+// The Xbox 360 button icons (controller_glyph_icons.h's cells): A B X Y LB RB LT RT, the D-pad's up down left right,
+// Start Back, the sticks' clicks, the sticks
+enum { GLYPH_A = 0, GLYPH_B = 1, GLYPH_Y = 3, GLYPH_LB = 4, GLYPH_RB = 5, GLYPH_DPAD_LEFT = 10, GLYPH_DPAD_RIGHT = 11 };
+
+static int draw_prompt(HDC hdc, int x, int cy, int cell0, int cell1, const wchar_t *pad, COLORREF pad_col,
+                       const wchar_t *key, const wchar_t *label) {
     SIZE sz;
     HGDIOBJ of = SelectObject(hdc, g_ui.font_small);
     int w;
     SetBkMode(hdc, TRANSPARENT);
-    if (g_nav_pad) {
+    const int icon = s_px(24);
+    if (g_nav_pad && glyph_icon_draw(hdc, cell0, x, cy - icon / 2, icon)) { // the HD icons
+        w = icon;
+        if (cell1 >= 0 && glyph_icon_draw(hdc, cell1, x + icon, cy - icon / 2, icon)) w += icon;
+    } else if (g_nav_pad) {
         const int d = s_px(18);
         const int wide = lstrlenW(pad) > 1;
         GetTextExtentPoint32W(hdc, pad, lstrlenW(pad), &sz);
@@ -1873,8 +1884,8 @@ static void nav_invalidate(void) {
         if (g_nav_button) InvalidateRect(g_nav_button, NULL, FALSE);
     } else {
         RECT r = nav_row_rect(g_nav);
-        InvalidateRect(g_ui.hwnd, &r, FALSE);
-        if (g_nav == NAV_GAMERTAG && g_ui.edit_profile) InvalidateRect(g_ui.edit_profile, NULL, FALSE);
+        InvalidateRect(g_ui.hwnd, &r, FALSE); // (the gamertag's field is clipped out: WS_CLIPCHILDREN)
+        if (g_nav == NAV_GAMERTAG && g_ui.btn_prof_menu) InvalidateRect(g_ui.btn_prof_menu, NULL, FALSE);
     }
 }
 
@@ -2165,6 +2176,10 @@ typedef int(WINAPI *gp_mode_fn)(void *, int);
 typedef int(WINAPI *gp_image_rect_fn)(void *, void *, int, int, int, int);
 typedef int(WINAPI *gp_pen_fn)(DWORD, float, int, void **);
 typedef int(WINAPI *gp_lines_fn)(void *, void *, const POINT *, int);
+typedef int(WINAPI *gp_stream_fn)(void *, void **);
+typedef int(WINAPI *gp_image_rect_rect_fn)(void *, void *, int, int, int, int, int, int, int, int, int, void *, void *,
+    void *);
+typedef void *(WINAPI *sh_mem_stream_fn)(const BYTE *, UINT);
 
 static struct {
     int tried, ok;
@@ -2175,6 +2190,10 @@ static struct {
     gp_image_rect_fn draw_image;
     gp_pen_fn create_pen;
     gp_lines_fn draw_lines;
+    gp_stream_fn bitmap_from_stream;
+    gp_image_rect_rect_fn draw_image_rect_rect;
+    void *glyphs;        // controller_glyph_icons.h's atlas, or NULL
+    int glyphs_tried;
     int count;           // pictures 000.png .. count-1
     int index;           // the shown one
     void *bitmap;        // its GDI+ bitmap
@@ -2193,7 +2212,6 @@ static int gamerpic_init(void) {
     g_gp.tried = 1;
     wchar_t path[PATH_CAP];
     while (g_gp.count < 1000 && gamerpic_path(g_gp.count, path) && file_exists(path)) g_gp.count++;
-    if (g_gp.count == 0) return 0;
     HMODULE gdip = LoadLibraryW(L"gdiplus.dll");
     if (!gdip) return 0;
 #define GP_PROC(field, type, name) g_gp.field = (type)(void *)GetProcAddress(gdip, name); if (!g_gp.field) return 0
@@ -2213,6 +2231,8 @@ static int gamerpic_init(void) {
     GP_PROC(draw_image, gp_image_rect_fn, "GdipDrawImageRectI");
     GP_PROC(create_pen, gp_pen_fn, "GdipCreatePen1");
     GP_PROC(draw_lines, gp_lines_fn, "GdipDrawLinesI");
+    GP_PROC(bitmap_from_stream, gp_stream_fn, "GdipCreateBitmapFromStream");
+    GP_PROC(draw_image_rect_rect, gp_image_rect_rect_fn, "GdipDrawImageRectRectI");
 #undef GP_PROC
     ULONG_PTR token;
     gp_input input = { 1, NULL, FALSE, FALSE };
@@ -2248,7 +2268,7 @@ static int gamerpic_arrow_at(POINT pt) {
 }
 
 static void gamerpic_paint(HDC hdc) {
-    if (!gamerpic_init()) return;
+    if (!gamerpic_init() || g_gp.count == 0) return;
     if (g_gp.loaded != g_gp.index) {
         if (g_gp.bitmap) g_gp.dispose_image(g_gp.bitmap);
         g_gp.bitmap = NULL;
@@ -2307,6 +2327,31 @@ static void gamerpic_paint(HDC hdc) {
 }
 
 // A value row (as the Guide's settings): its label, then its value between a left and a right mark
+// One of controller_glyph_icons.h's 64x64 cells at (x, y), `size` square; 0 when it cannot be drawn
+static int glyph_icon_draw(HDC hdc, int cell, int x, int y, int size) {
+    if (cell < 0 || cell > 17 || !gamerpic_init()) return 0;
+    if (!g_gp.glyphs_tried) {
+        g_gp.glyphs_tried = 1;
+        HMODULE shlwapi = LoadLibraryW(L"shlwapi.dll");
+        sh_mem_stream_fn mem_stream = shlwapi ? (sh_mem_stream_fn)(void *)GetProcAddress(shlwapi, "SHCreateMemStream") : NULL;
+        if (!mem_stream && shlwapi) mem_stream = (sh_mem_stream_fn)(void *)GetProcAddress(shlwapi, (LPCSTR)12);
+        IStream *stream = mem_stream ? (IStream *)mem_stream(k_controller_glyph_icons_png,
+                                                             (UINT)sizeof(k_controller_glyph_icons_png)) : NULL;
+        if (stream) {
+            if (g_gp.bitmap_from_stream(stream, &g_gp.glyphs) != 0) g_gp.glyphs = NULL;
+            IStream_Release(stream);
+        }
+    }
+    void *graphics = NULL;
+    if (!g_gp.glyphs || g_gp.graphics_from_hdc(hdc, &graphics) != 0) return 0;
+    g_gp.interpolation(graphics, 7); // high-quality bicubic
+    g_gp.pixel_offset(graphics, 4);  // half
+    const int ok = g_gp.draw_image_rect_rect(graphics, g_gp.glyphs, x, y, size, size, (cell % 8) * 64, (cell / 8) * 64,
+                                             64, 64, 2 /* pixels */, NULL, NULL, NULL) == 0;
+    g_gp.delete_graphics(graphics);
+    return ok;
+}
+
 static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
     const RECT r = nav_row_rect(row);
     const int selected = g_nav == row, cx = s_px(48);
@@ -2318,6 +2363,9 @@ static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
     CharUpperW(caps);
     SetTextColor(hdc, !enabled ? COL_G_DIM : selected ? COL_G_WHITE : COL_G_ICE);
     SelectObject(hdc, g_ui.font_body);
+    SIZE ext;
+    if (GetTextExtentPoint32W(hdc, caps, lstrlenW(caps), &ext) && ext.cx > lbl.right - lbl.left - s_px(4))
+        SelectObject(hdc, g_ui.font_small); // PLAYLIST RANK, whole
     DrawTextW(hdc, caps, -1, &lbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT v = nav_value_rect(row);
     if (!selected) {
@@ -2498,14 +2546,16 @@ static void paint_window(HWND hwnd) {
         const int fy = (s_px(449) + cr.bottom) / 2;
         int fx = pad;
         const int value_row = g_nav >= NAV_RANK && g_nav <= NAV_MENU;
-        fx += draw_prompt(hdc, fx, fy, L"A", RGB(84, 160, 56), L"ENTER",
+        fx += draw_prompt(hdc, fx, fy, GLYPH_A, -1, L"A", RGB(84, 160, 56), L"ENTER",
                           g_nav == NAV_SKIP ? L"Toggle" : value_row ? L"Next" : L"Select") + s_px(22);
-        fx += draw_prompt(hdc, fx, fy, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") + s_px(22);
+        fx += draw_prompt(hdc, fx, fy, GLYPH_B, -1, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") +
+              s_px(22);
         if (!busy && (value_row || g_nav == NAV_GAMERTAG))
-            fx += draw_prompt(hdc, fx, fy, L"< >", RGB(72, 84, 104), L"< >",
+            fx += draw_prompt(hdc, fx, fy, GLYPH_DPAD_LEFT, GLYPH_DPAD_RIGHT, L"< >", RGB(72, 84, 104), L"< >",
                               g_nav == NAV_GAMERTAG ? L"Profile" : L"Change") + s_px(22);
         if (!busy && g_gp.ok && g_gp.count > 1)
-            fx += draw_prompt(hdc, fx, fy, L"LB RB", RGB(72, 84, 104), L"WHEEL", L"Picture") + s_px(22);
+            fx += draw_prompt(hdc, fx, fy, GLYPH_LB, GLYPH_RB, L"LB RB", RGB(72, 84, 104), L"WHEEL", L"Picture") +
+                  s_px(22);
     }
 
     SelectObject(hdc, old_font);
@@ -2762,9 +2812,27 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return (LRESULT)g_ui.brush_input;
     }
 
-    case WM_DRAWITEM:
-        draw_owner_button((const DRAWITEMSTRUCT *)lp);
+    case WM_DRAWITEM: { // drawn off screen, then shown whole (its gradients and the pulse, drawn on screen, flickered)
+        const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
+        const int w = dis->rcItem.right - dis->rcItem.left, h = dis->rcItem.bottom - dis->rcItem.top;
+        HDC mem = w > 0 && h > 0 ? CreateCompatibleDC(dis->hDC) : NULL;
+        HBITMAP bmp = mem ? CreateCompatibleBitmap(dis->hDC, w, h) : NULL;
+        if (!bmp) {
+            if (mem) DeleteDC(mem);
+            draw_owner_button(dis);
+            return TRUE;
+        }
+        HGDIOBJ old = SelectObject(mem, bmp);
+        DRAWITEMSTRUCT off = *dis;
+        off.hDC = mem;
+        OffsetRect(&off.rcItem, -dis->rcItem.left, -dis->rcItem.top);
+        draw_owner_button(&off);
+        BitBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
         return TRUE;
+    }
 
     case WM_TIMER:
         if (wp == 7) {
@@ -2847,7 +2915,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
         ScreenToClient(hwnd, &pt);
         RECT pr = gamerpic_rect();
-        if (!g_ui.busy && g_gp.ok && PtInRect(&pr, pt)) {
+        if (!g_ui.busy && g_gp.ok && g_gp.count > 0 && PtInRect(&pr, pt)) {
             gamerpic_cycle(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
             return 0;
         }
@@ -3046,6 +3114,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 static WNDPROC g_orig_btn_proc = NULL;
 
 static LRESULT CALLBACK btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_ERASEBKGND) return 1; // WM_DRAWITEM draws all of it
     if (msg == WM_MOUSEMOVE) {
         if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(g_ui.hwnd, NULL, FALSE); }
         if (hwnd != g_ui.btn_prof_menu && IsWindowEnabled(hwnd) && !(g_nav == NAV_BUTTONS && g_nav_button == hwnd))
@@ -3240,7 +3309,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_iso     = make_button(hwnd, hInst, IDC_BTN_ISO,     L"Halo 3 Disc",     c0, y1, bw, bh);
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
     g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Halo 3 Mythic Disc", c1, y1, bw, bh);
-    g_ui.btn_import  = make_button(hwnd, hInst, IDC_BTN_IMPORT,  L"Import 360 Profile", c1, y1, bw, bh);
+    g_ui.btn_import  = make_button(hwnd, hInst, IDC_BTN_IMPORT,  L"Import 360", c1, y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();

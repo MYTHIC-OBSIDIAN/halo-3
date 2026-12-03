@@ -24,7 +24,5 @@ D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepo
 
 // HD Text's icon for a UI button glyph (0xe100 A .. 0xe111 the right stick): a 64x64 cell of a texture, or NULL.
 D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv);
-// High Res Assets' icon for a game type sprite (0 none .. 10 Infection, 11 the lobby sheet's twelfth), or NULL.
-D3DTexture *port_ui_gametype_icon(unsigned int index, real_rectangle2d *uv);
 
 #endif

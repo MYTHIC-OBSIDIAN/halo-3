@@ -73,7 +73,6 @@
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
 #include "controller_glyph_icons.h"
-#include "gametype_icons.h"
 #include "guide_controller_icon.h"
 #include "input/port_input.h"
 #include "xam/guide_ingame.h"
@@ -2422,7 +2421,7 @@ D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepo
     return g_hd_atlas.texture;
 }
 
-// An icon atlas High Res Assets draws (an embedded PNG of square cells), uploaded once per D3D device like the Guide's
+// An icon atlas HD Text draws (an embedded PNG of square cells), uploaded once per D3D device like the Guide's
 // own images.
 struct s_icon_atlas
 {
@@ -2481,23 +2480,13 @@ static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real
     return reinterpret_cast<D3DTexture *>(atlas->texture);
 }
 
-// The controller button icons High Res Assets draws for the UI's button glyphs (0xe100 A .. 0xe111 the right stick).
+// The controller button icons HD Text draws for the UI's button glyphs (0xe100 A .. 0xe111 the right stick).
 D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv)
 {
     static s_icon_atlas atlas = { k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), 512, 256, 64, 8 };
     if (codepoint < 0xe100 || codepoint > 0xe111)
         return NULL;
     return icon_atlas_cell(&atlas, codepoint - 0xe100, uv);
-}
-
-// The game type icons High Res Assets draws for the UI's game type sprites (gametype_icons.h: 0 none .. 10 Infection,
-// 11 the lobby sheet's twelfth): a 96x96 cell, the 90x90 icon centred in it.
-D3DTexture *port_ui_gametype_icon(unsigned int index, real_rectangle2d *uv)
-{
-    static s_icon_atlas atlas = { k_gametype_icons_png, sizeof(k_gametype_icons_png), 512, 512, 96, 4 };
-    if (index > 11)
-        return NULL;
-    return icon_atlas_cell(&atlas, index, uv);
 }
 
 extern "C" unsigned long g_rasterizer_resolved_surface_mask[7];
