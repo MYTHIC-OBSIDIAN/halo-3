@@ -26,5 +26,7 @@ D3DTexture *port_ui_hd_text_atlas_texture();
 
 // HD Text's icon for a UI button glyph (0xe100 A .. 0xe111 the right stick): a 64x64 cell of a texture, or NULL.
 D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv);
+// ... white with their dark parts cut out, for the HUD (its text shader keeps a glyph's alpha alone)
+D3DTexture *port_ui_controller_glyph_icon_mask(unsigned int codepoint, real_rectangle2d *uv);
 
 #endif

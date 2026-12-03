@@ -2435,7 +2435,20 @@ struct s_icon_atlas
     IDirect3DDevice9 *device;
     IDirect3DTexture9 *texture;
     bool uploaded, failed;
+    bool mask; // for the HUD, whose text shader keeps a glyph's alpha alone: white, its dark parts (a bumper's
+               // letters, the outlines) cut out, as the game's own button glyphs are
 };
+
+// mask: a pixel as the HUD draws an icon: white, its alpha its coverage times its brightness
+static uint32_t icon_mask_pixel(uint32_t argb)
+{
+    const unsigned a = argb >> 24, r = (argb >> 16) & 0xff, g = (argb >> 8) & 0xff, b = argb & 0xff;
+    const unsigned luma = (r * 299 + g * 587 + b * 114) / 1000; // 0..255
+    int k = ((int)luma - 38) * 255 / 179;                         // 0.15 .. 0.85 to 0 .. 1
+    if (k < 0) k = 0;
+    if (k > 255) k = 255;
+    return ((a * (unsigned)k / 255) << 24) | 0x00ffffffu;
+}
 
 static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real_rectangle2d *uv)
 {
@@ -2464,8 +2477,9 @@ static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real
                         const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
                         for (unsigned int y = 0; y < atlas->height; y++)
                             for (unsigned int x = 0; x < atlas->width; x++)
-                                dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] =
-                                    ui_fill_color_dithered(source[y * atlas->width + x], x, y);
+                                dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] = atlas->mask
+                                    ? icon_mask_pixel(source[y * atlas->width + x])
+                                    : ui_fill_color_dithered(source[y * atlas->width + x], x, y);
                         atlas->uploaded = true;
                         atlas->failed = false;
                     }
@@ -2489,6 +2503,16 @@ static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real
 D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv)
 {
     static s_icon_atlas atlas = { k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), 512, 256, 64, 8 };
+    if (codepoint < 0xe100 || codepoint > 0xe111)
+        return NULL;
+    return icon_atlas_cell(&atlas, codepoint - 0xe100, uv);
+}
+
+// ... and as the HUD draws them (its text shader keeps a glyph's alpha alone): icon_mask_pixel
+D3DTexture *port_ui_controller_glyph_icon_mask(unsigned int codepoint, real_rectangle2d *uv)
+{
+    static s_icon_atlas atlas = { k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), 512, 256, 64, 8,
+                                  NULL, NULL, false, false, true };
     if (codepoint < 0xe100 || codepoint > 0xe111)
         return NULL;
     return icon_atlas_cell(&atlas, codepoint - 0xe100, uv);

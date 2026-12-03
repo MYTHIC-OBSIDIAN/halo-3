@@ -633,7 +633,7 @@ static bool chud_hd_text_draw_character(c_chud_draw_string *draw, c_font_cache *
         return false;
     if (icon) { // a controller button: HD Text's icon, square in the glyph's cell (as the menus draw it)
         real_rectangle2d icon_uv;
-        D3DTexture *atlas = port_ui_controller_glyph_icon(character.character, &icon_uv);
+        D3DTexture *atlas = port_ui_controller_glyph_icon_mask(character.character, &icon_uv);
         if (!atlas || metrics->width <= 0 || metrics->height <= 0)
             return false;
         const float cell_w = (float)metrics->width, cell_h = (float)metrics->height;
