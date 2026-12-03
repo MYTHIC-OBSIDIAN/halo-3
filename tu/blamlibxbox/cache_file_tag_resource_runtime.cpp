@@ -3905,9 +3905,15 @@ static __forceinline void cache_file_tag_resource_visit_ready_pages(
             visitor->add_element_relocation(handle, page->buffer);
     }
 }
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_resource_runtime_data_release(); // PC: below
+#endif
 // @address 0x1b1658 cache_file_tag_resource_runtime_manager_dispose_from_old_map
 extern "C" void cache_file_tag_resource_runtime_manager_dispose_from_old_map(c_cache_file_tag_resource_runtime_manager_storage *manager)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    port_resource_runtime_data_release();
+#endif
     s_cache_file_runtime_definition_iterator page_iterator;
     s_cache_file_tag_resource_runtime_cache_storage *resource_cache = &manager->m_resource_cache;
     c_cache_file_tag_resource_runtime_thread_access_storage *thread_access = resource_cache ? &resource_cache->m_render_access : NULL;
@@ -4085,6 +4091,39 @@ extern "C" void port_resource_runtime_data_scan(const char *when, long resource_
         bad, first, last, when, (unsigned long)resource_handle, (long)(resource_handle & 0xffff) / 2);
     port_write_error(text);
     port_log_runtime_entry(first);
+}
+
+// PC: the runtime data is written only while the map's resources are set up; after that its whole pages are made
+// read-only until the map is disposed, so a stray write into it (Waterfall's entry 4135 was being treated as a
+// texture header) stops at the writer and the crash log names it
+extern "C" void port_set_page_protection(void *address, unsigned long size, int access); // runtime/crash_*.c
+static char *g_port_protected_lo, *g_port_protected_hi;
+static void port_runtime_data_protect(bool read_only)
+{
+    if (read_only) {
+        const unsigned long long page = 4096;
+        unsigned long long lo = ((unsigned long long)(size_t)g_port_runtime_data + page - 1) & ~(page - 1);
+        unsigned long long hi = ((unsigned long long)(size_t)(g_port_runtime_data + g_port_runtime_count)) & ~(page - 1);
+        if (g_port_runtime_data == 0 || hi <= lo)
+            return;
+        g_port_protected_lo = (char *)(size_t)lo;
+        g_port_protected_hi = (char *)(size_t)hi;
+        port_set_page_protection(g_port_protected_lo, (unsigned long)(hi - lo), 1); // PORT_ACCESS_READ
+        char text[160];
+        csnzprintf(text, sizeof(text), "port: resources: runtime data %p..%p read-only until the map is disposed\n",
+            (void *)g_port_protected_lo, (void *)g_port_protected_hi);
+        port_write_error(text);
+    } else if (g_port_protected_lo != 0) {
+        port_set_page_protection(g_port_protected_lo, (unsigned long)(g_port_protected_hi - g_port_protected_lo), 2); // READ_WRITE
+        g_port_protected_lo = g_port_protected_hi = 0;
+    }
+}
+
+// PC: the map's resources are being disposed: its runtime data writable again, the checks off
+extern "C" void port_resource_runtime_data_release()
+{
+    port_runtime_data_protect(false);
+    g_port_interop_lo = g_port_interop_hi = 0;
 }
 
 extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const void *address, unsigned long size, bool optional)
@@ -4403,6 +4442,7 @@ void c_cache_file_tag_resource_runtime_manager::initialize_for_new_map(tag_heade
             (unsigned long)manager->m_interop_buffer.m_size);
         port_write_error(text);
         port_resource_runtime_data_scan("at the map's setup, before", -1);
+        port_runtime_data_protect(true);
     }
 #endif
 
