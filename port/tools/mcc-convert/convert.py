@@ -657,12 +657,17 @@ class Converter:
         centre. MCC leaves every instance's CubemapSample at 0 (its renderer picks instances' cube maps itself); the
         360's draws an instance with the one it names (render_structure: instance->cubemap_index), so every building
         block, rock and door reflected cube map 0, wherever that was taken (Diamondback's walls a green and pink sheen).
-        Halo Online's own BSPs name, for each instance, exactly that nearest sample (Diamondback: 520 of 520)."""
+        That nearest sample is what the maps that keep their instances' cube maps name (Edge 510 of 511, Icebox 1448 of
+        1451, Waterfall 1531 of 1532) and what Halo Online's Diamondback names (520 of 520). Only a BSP whose instances
+        all say 0 (Diamondback, Reactor, Skybridge) is filled in; the others keep MCC's."""
         samples = [(cc['Position'], cc['CubemapBitmapIndex']) for cl in t.get('Clusters', [])
                    for cc in cl.get('ClusterCubemaps', []) if cc.get('CubemapBitmapIndex', -1) >= 0]
-        if not samples: return
+        instances = t.get('InstancedGeometryInstances', [])
+        if len(set(s[1] for s in samples)) < 2: return
+        if any(isinstance(i.get('CubemapSample'), dict) and i['CubemapSample'].get('BitmapIndex0', 0) != 0 for i in instances):
+            return
         changed = 0
-        for inst in t.get('InstancedGeometryInstances', []):
+        for inst in instances:
             cs = inst.get('CubemapSample')
             if not isinstance(cs, dict) or 'BitmapIndex0' not in cs: continue
             p = inst['WorldBoundingSphereCenter']
