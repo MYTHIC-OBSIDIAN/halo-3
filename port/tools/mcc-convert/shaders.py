@@ -217,6 +217,8 @@ class ShaderMapper:
         (convert.py scaled_bump_detail), one per bitmap and coefficient"""
         hreal = [x['Name'] for x in htree['RealParameterNames']]
         htex = [x['Name'] for x in htree['TextureParameterNames']]
+        import os
+        if os.environ.get('MCC_NO_BUMP_DETAIL_SCALE'): return  # testing: the 360's full-strength bump detail
         if 'bump_detail_coefficient' in hreal or 'bump_detail_coefficient' not in mcc_reals: return
         if 'bump_detail_map' not in htex: return
         k = float(mcc_reals['bump_detail_coefficient'][0])
