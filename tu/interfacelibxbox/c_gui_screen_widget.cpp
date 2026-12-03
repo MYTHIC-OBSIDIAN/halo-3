@@ -7,6 +7,7 @@
 #include "hs/hs.h"
 // @flags /TP /O2 /Oc
 #include "interface/controller_types.h"
+#include "interface/player_profile_types.h"
  #include "interface/c_gui_screen_widget_externs.h"
 #include "interface/gui_screen_widget_datasources.h"
 #include "interface/c_gui_data_array_test.h"
@@ -640,6 +641,16 @@ void c_gui_screen_widget::transition_out_with_transition_type(long transition_ou
 // (port/probe/tu/interfacelibxbox/gui_screen_main_menu.cpp).
 bool c_gui_screen_widget::get_string_by_string_id(long string_id, c_static_wchar_string<1024> *string)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (string_id == k_port_string_id_button_layout_classic) { // PC: the CLASSIC button layout's name ...
+        string->print(L"Classic");
+        return true;
+    }
+    if (string_id == k_port_string_id_button_layout_classic_description) { // ... and description
+        string->print(L"For veterans of the trilogy.");
+        return true;
+    }
+#endif
     if (string_id == 0x106 && m_name == 0x10080) {
         string->print(L"QUIT");
         return true;

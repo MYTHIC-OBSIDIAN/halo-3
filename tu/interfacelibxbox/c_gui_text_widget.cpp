@@ -377,6 +377,33 @@ static __forceinline void c_gui_text_widget_global_string_get(long string_id, c_
 
 // 0x4e4e08 (c_gui_text_widget::update)
 // @address 0x4e4e08 ?update@c_gui_text_widget@@UAAXK@Z
+#if !defined(_XBOX) || defined(__clang__)
+#include "interface/player_profile_types.h"
+// PC: CLASSIC (button_preset_classic) shows the Default layout's group (button_layout_standard) with three labels of
+// its own, in Halo 3's wording: LB Use Equipment, RB Reload/Swap Left Weapon, X Action/Reload Right; and its own
+// description. `string_id`: the label widget `widget` would show; returns the one it shows.
+static long port_classic_button_label(c_gui_widget *widget, long string_id)
+{
+    c_gui_widget *group = gui_widget_get_parent_group_widget(widget);
+    if (group == 0 || group->m_name != 0x10123) // button_layout_standard
+        return string_id;
+    c_gui_screen_widget *screen = widget->get_parent_screen();
+    c_gui_widget *list = screen ? screen->get_child_widget(_gui_list_widget, 0x1010a) : 0; // start_menu_items
+    c_gui_data *data = list ? ((c_gui_list_widget *)list)->get_data() : 0;
+    long preset = -1;
+    if (data == 0 || !data->get_integer_value(((c_gui_list_widget *)list)->get_focused_element_handle(),
+                                              _string_id_value, &preset) || preset != button_preset_classic)
+        return string_id;
+    switch (widget->m_name) {
+    case 0x25cc: return 0x2521; // left_bumper: equipment ("Use Equipment")
+    case 0x25d5: return 0x25cd; // right_bumper: swap_grenades ("Reload/Swap Left Weapon")
+    case 0x2118: return 0x25e2; // x_button: bumper_jumper_reload ("Action/Reload Right")
+    case 0x25b9: return k_port_string_id_button_layout_classic_description; // button_layout_standard_description
+    }
+    return string_id;
+}
+#endif
+
 void c_gui_text_widget::update(unsigned long current_milliseconds)
 {
     
@@ -505,7 +532,12 @@ void c_gui_text_widget::update(unsigned long current_milliseconds)
         }
     }
     if (!found)
+#if !defined(_XBOX) || defined(__clang__)
+        found = this->set_string_from_string_id(&string, screen, port_classic_button_label(this, definition.string_list),
+                                                force);
+#else
         found = this->set_string_from_string_id(&string, screen, definition.string_list, force);
+#endif
     if (selected && found)
     {
         c_static_wchar_string<1024> prefix;
