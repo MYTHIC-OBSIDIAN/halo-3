@@ -64,6 +64,7 @@ bool render_method_submit_bind_shaders(const c_render_method *render_method,
     e_transfer_vector_vertex_types transfer_type, e_entry_point entry_point, bool force);
 void render_method_submit_apply_bindings(const s_render_method_postprocess_definition *postprocess,
     const rasterizer_implicit_geometry_template *shader_template, long entry_point, long *last_sampler_textures);
+extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_definition *postprocess);
 
 // @address 0x44e660 render_method_submit_set_shader_state
 extern "C" bool render_method_submit_set_shader_state(const c_render_method *render_method, int vertex_type, int transfer_type, int entry_point, bool force)
@@ -119,6 +120,7 @@ extern "C" bool render_method_submit_set_shader_state(const c_render_method *ren
         }
     }
     render_method_submit_apply_bindings(postprocess, shader_template, entry_point, c_rasterizer::x_last_sampler_textures);
+    render_method_submit_soft_z(postprocess);
     return true;
 }
 

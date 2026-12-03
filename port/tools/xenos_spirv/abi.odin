@@ -85,6 +85,16 @@ sys_row :: proc(member: Sys) -> u32 {
 	return offsets[u32(member)] / 16
 }
 
+// A soft-faded card (MCC's soft fade, which the 360's templates lack; io.odin soft_z): the engine's
+// render_method_submit_soft_z binds the resolved scene depth to fetch constant SOFT_Z_FETCH and sets pixel constant
+// SOFT_Z_REG = (range, the depth coefficients of render_method_submit_depth (scene w = 1 / (y + z * depth)), w =
+// SOFT_Z_ALPHA or SOFT_Z_RGB); the device's SetPixelShader zeroes it. Any other w leaves the colour outputs as they are,
+// so a retail shader's own value there never fades it.
+SOFT_Z_FETCH :: 15
+SOFT_Z_REG :: 247
+SOFT_Z_ALPHA :: 1048577.0 // alpha fades
+SOFT_Z_RGB :: 2097153.0 // rgb and alpha fade (additive cards)
+
 SYS_FLAG_POINT_PRIMITIVE :: 1 // a point list: param gen y negative, zw = the sprite coordinates (io.odin)
 SYS_FLAG_ALPHA_TO_COVERAGE :: 2
 

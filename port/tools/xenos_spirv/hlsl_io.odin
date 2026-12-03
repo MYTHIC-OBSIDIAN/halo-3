@@ -100,6 +100,7 @@ hl_stage_outputs :: proc(h: ^H) {
 		h.meta.vs_outputs = used
 		hl_line(h, "return xe_out;")
 	case .Fragment:
+		if h.meta.color_outputs & 1 != 0 {hl_soft_z(h)}
 		if h.meta.color_outputs & 1 != 0 {
 			// alpha test on oC0.a: Xenos CompareFunction bits (1 less, 2 equal, 4 greater), 7 = always
 			fn := hl_tmp(h, "uint", "xe_alpha_test.x")
@@ -220,6 +221,35 @@ hl_vfetch_decode_fn :: proc(h: ^H) {
 }
 
 // ---- texture fetch ----
+
+// io.odin soft_z: a soft-faded card's colour outputs fade by saturate((scene w - fragment w) * range), with pixel
+// constant SOFT_Z_REG as the engine set it (read directly: a literal def of the register does not replace it)
+@(private)
+hl_soft_z :: proc(h: ^H) {
+	variant := u32(Sampler_Variant.Point_Mip_Point)
+	found := false
+	for u in h.meta.textures {if u.fetch == SOFT_Z_FETCH && u.dim == TEX_2D && u.sampler == variant {found = true}}
+	if !found {append(&h.meta.textures, Texture_Use{fetch = SOFT_Z_FETCH, dim = TEX_2D, sampler = variant})}
+	iv := hl_texture_var(h, SOFT_Z_FETCH, TEX_2D)
+	sv := hl_sampler_var(h, SOFT_Z_FETCH, variant)
+	sizes := hl_fetch_sizes(h, SOFT_Z_FETCH, TEX_2D)
+	sz := hl_tmp(h, "float4", fmt.tprintf("xe_c[%d]", SOFT_Z_REG))
+	rgb_too := hl_tmp(h, "bool", fmt.tprintf("%s.w == %s", sz, hl_flit(SOFT_Z_RGB)))
+	hl_line(h, "if (((%s.w == %s) || %s) && (%s.x > 0.0)) {{", sz, hl_flit(SOFT_Z_ALPHA), rgb_too, sz)
+	pos := hl_tmp(h, "float4", "xe_in.position")
+	g := hl_tmp(h, "float2", fmt.tprintf("(floor(%s.xy) * xe_pixel_scale.xy) + xe_pixel_scale.zw + (xe_pixel_scale.xy * 0.5)", pos))
+	uv := hl_tmp(h, "float2", fmt.tprintf("float2(%s.x / %s, %s.y / %s)", g, sizes[0], g, sizes[1]))
+	depth := hl_tmp(h, "float", fmt.tprintf("%s.SampleLevel(%s, %s, 0.0).x", iv, sv, uv))
+	scene_w := hl_tmp(h, "float", fmt.tprintf("1.0 / (%s.y + (%s * %s.z))", sz, depth, sz))
+	frag_w := hl_tmp(h, "float", fmt.tprintf("1.0 / %s.w", pos))
+	s := hl_tmp(h, "float", fmt.tprintf("saturate((%s - %s) * %s.x)", scene_w, frag_w, sz))
+	srgb := hl_tmp(h, "float", fmt.tprintf("%s ? %s : 1.0", rgb_too, s))
+	for i in u32(0) ..< 4 {
+		if h.meta.color_outputs & (1 << i) == 0 {continue}
+		hl_line(h, "oC%d *= float4(%s, %s, %s, %s);", i, srgb, srgb, srgb, s)
+	}
+	hl_line(h, "}}")
+}
 
 @(private)
 hl_texture_var :: proc(h: ^H, fetch: u32, kind: u32) -> string {

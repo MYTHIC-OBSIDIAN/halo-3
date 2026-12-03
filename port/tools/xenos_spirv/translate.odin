@@ -70,6 +70,7 @@ T :: struct {
 	v_o:          u32, // VS interpolator exports o0..o15 (Function array)
 	v_opos, v_opts: u32,
 	v_oc:         u32, // PS oC0..3
+	v_frag_coord: u32, // PS gl_FragCoord (frag_coord_var: param gen and soft_z share it)
 	v_odepth:     u32,
 	v_ea:         u32,
 	v_em:         u32,

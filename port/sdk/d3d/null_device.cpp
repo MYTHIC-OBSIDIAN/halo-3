@@ -4575,9 +4575,21 @@ void WINAPI D3DDevice_SetVertexShader(D3DDevice *pDevice, D3DVertexShader *pShad
     }
 }
 
+// A converted soft-faded card's pixel constant (port/tools/xenos_spirv abi.odin SOFT_Z_*; the engine's
+// render_method_submit_soft_z sets it after the card's pixel shader): any pixel shader set after it starts without it,
+// so the fade never outlives the card. A retail value in the register (w neither tag) is left as it is.
+#define PORT_SOFT_Z_REG 247
+#define PORT_SOFT_Z_ALPHA 1048577.0f
+#define PORT_SOFT_Z_RGB 2097153.0f
+
 void WINAPI D3DDevice_SetPixelShader(D3DDevice *pDevice, D3DPixelShader *pShader)
 {
     s_port_device *pd = port_of(pDevice);
+    const float soft_z_tag = pDevice->m_Constants.PixelShaderF[PORT_SOFT_Z_REG].w;
+    if (soft_z_tag == PORT_SOFT_Z_ALPHA || soft_z_tag == PORT_SOFT_Z_RGB) {
+        const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        D3DDevice_SetPixelShaderConstantFN(pDevice, PORT_SOFT_Z_REG, zero, 1, D3DTag_ShaderConstantMask(PORT_SOFT_Z_REG, 1));
+    }
     apply_pixel_shader(pd, pShader);
     if (pd->recording) {
         pd->recording->force_pixel_shader = false;

@@ -1865,6 +1865,35 @@ extern "C" void render_method_submit_set_extern_sampler(D3DDevice *device, s_ras
         break;
     }
 }
+
+// Port: MCC's soft fade on a converted card (port/tools/mcc-convert tags it; port/tools/xenos_spirv abi.odin SOFT_Z_*).
+// The converter appends one entry to the card's real constants, (soft z range, soft fresnel power or -1, 0, tag) with
+// tag k_soft_z_alpha (the card fades its alpha) or k_soft_z_rgb (additive and premultiplied cards fade their colour
+// too); no retail entry ends with either tag. For such a card this binds the resolved scene depth (the depth the
+// transparent pass's own soft readers use, global_target_z) to sampler k_soft_z_sampler and sets pixel constant
+// k_soft_z_register = (range, the depth coefficients of render_method_submit_depth, tag); the device's SetPixelShader
+// clears that constant for whatever shader comes next.
+extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_definition *postprocess)
+{
+    const float k_soft_z_alpha = 1048577.0f;
+    const float k_soft_z_rgb = 2097153.0f;
+    const long k_soft_z_sampler = 15;
+    const long k_soft_z_register = 247;
+    const long count = postprocess->real_constants.count();
+    if (count <= 0)
+        return;
+    const real_vector4d *entry = &postprocess->real_constants.begin()[count - 1];
+    if ((entry->n[3] != k_soft_z_alpha && entry->n[3] != k_soft_z_rgb) || !(entry->n[0] > 0.0f))
+        return;
+    c_rasterizer::set_sampler_address_mode(k_soft_z_sampler, c_rasterizer::_sampler_address_clamp,
+        c_rasterizer::_sampler_address_clamp, c_rasterizer::_sampler_address_clamp);
+    render_method_submit_filter(k_soft_z_sampler, 1);
+    c_rasterizer::set_aliased_surface_as_texture(k_soft_z_sampler, (c_rasterizer::e_surface)3);
+    float depth[4];
+    render_method_submit_depth(render_method_submit_current_camera(), depth);
+    const float soft_z[4] = {entry->n[0], depth[0], depth[1], entry->n[3]};
+    c_rasterizer::get_device()->SetPixelShaderConstantF(k_soft_z_register, soft_z, 1);
+}
 // @address 0x73a278 g_trilinear_threshold
 static __forceinline void render_method_submit_set_address_mode(D3DDevice *device, long sampler, c_rasterizer::e_sampler_address_mode u,
     c_rasterizer::e_sampler_address_mode v, c_rasterizer::e_sampler_address_mode w)

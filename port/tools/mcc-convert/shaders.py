@@ -191,6 +191,7 @@ class ShaderMapper:
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
+            self.soft_fade(ref, mt, ht, mtree, pp, mcc_reals, note)
             # booleans: a bit per name
             mb, hb = names(mtree, 'BooleanParameterNames'), names(htree, 'BooleanParameterNames')
             bits = 0
@@ -316,6 +317,42 @@ class ShaderMapper:
                 pp['RealConstants'][i]['Values'] = [0.0, 0.0, 0.0, 0.0]
                 zeroed.append(n)
         note('distortion shader drawn as nothing (colour terms zeroed)', (ref[1], tuple(zeroed)))
+
+    # the engine's render_method_submit_soft_z and the translator's soft_z (port/tools/xenos_spirv abi.odin SOFT_Z_*)
+    SOFT_Z_ALPHA = 1048577.0
+    SOFT_Z_RGB = 2097153.0
+
+    def soft_fade(self, ref, mt, ht, mtree, pp, mcc_reals, note):
+        """MCC's (Halo Online's) soft fade: with use_soft_z, a card fades out where the scene behind it comes within
+        1 / soft_z_range world units (saturate((scene depth - card depth) * soft_z_range)), so a flat smoke or fog sheet
+        shows no hard line where it crosses the terrain (Lockup's smoke and lava sheets, Sky Bridge's fog slab). No 360
+        template has it: the card's real constants get one more entry, after every routed one, which the port's engine
+        and shaders read: (soft_z_range, soft_fresnel_power or -1, 0, SOFT_Z_RGB for additive cards (their colour is
+        what fades) or SOFT_Z_ALPHA for alpha-blended ones). Other blend modes are left as they are."""
+        mb = [x['Name'] for x in mtree['BooleanParameterNames']]
+        on = None
+        if 'use_soft_z' in mb:
+            on = bool((pp['BooleanConstants'] >> mb.index('use_soft_z')) & 1)
+        elif 'use_soft_z' in mcc_reals:
+            on = float(mcc_reals['use_soft_z'][0]) != 0.0
+        if not on or 'soft_z_range' not in mcc_reals:
+            return
+        rng = float(mcc_reals['soft_z_range'][0])
+        if not rng > 0.0:
+            note('soft z without a range (left hard)', ref[1]); return
+        hopts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        blend_at = 2 if ref[0] == 'rmhg' and 'halogram' in ht[1] else 7
+        blend = hopts[blend_at] if len(hopts) > blend_at else 0
+        if blend == 1: tag = self.SOFT_Z_RGB
+        elif blend == 3: tag = self.SOFT_Z_ALPHA
+        else:
+            note('soft z on a card neither additive nor alpha blended (left hard)', (ref[1], blend)); return
+        fresnel = -1.0
+        if 'use_soft_fresnel' in mb and (pp['BooleanConstants'] >> mb.index('use_soft_fresnel')) & 1 and \
+           'soft_fresnel_power' in mcc_reals:
+            fresnel = float(mcc_reals['soft_fresnel_power'][0])
+        pp['RealConstants'].append({'Values': [rng, fresnel, 0.0, tag]})
+        note('soft z fade', (ref[1], rng, 'rgb' if tag == self.SOFT_Z_RGB else 'alpha'))
 
     def empty(self, block):
         if block == 'TextureConstants':

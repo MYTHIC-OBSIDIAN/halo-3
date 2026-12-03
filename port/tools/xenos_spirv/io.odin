@@ -75,10 +75,10 @@ stage_inputs :: proc(t: ^T) {
 		pg := u32(len(t.c.interpolators))
 		if pg < t.n_regs {
 			t.meta.param_gen = int(pg)
-			fc := input_var(t, t.t_v4, i32(BuiltIn.FragCoord))
+			fc := frag_coord_var(t)
 			ff := input_var(t, t.t_b, i32(BuiltIn.FrontFacing))
 			pcv := input_var(t, b.t_vec[2], i32(BuiltIn.PointCoord))
-			name(b, fc, "gl_FragCoord"); name(b, ff, "gl_FrontFacing"); name(b, pcv, "gl_PointCoord")
+			name(b, ff, "gl_FrontFacing"); name(b, pcv, "gl_PointCoord")
 			pos := load(b, t.t_v4, fc)
 			sc := sys_vec4(t, .Pixel_Scale)
 			fl := ext(b, b.t_vec[2], .Floor, op1(b, .VectorShuffle, b.t_vec[2], pos, pos, 0, 1))
@@ -159,6 +159,7 @@ stage_outputs :: proc(t: ^T) {
 		}
 		t.meta.vs_outputs = used
 	case .Fragment:
+		if t.meta.color_outputs & 1 != 0 {soft_z(t)}
 		if t.meta.color_outputs & 1 != 0 {
 			// alpha test on oC0.a: gated by SpecId 0 (alpha_test_enable, default false) so opaque draws
 			// dead-code-eliminate OpDemoteToHelperInvocation and keep hardware Early-Z / Hi-Z
@@ -396,6 +397,73 @@ TEX_STACKED :: 3 // 2D array: a Xenos "3D" fetch constant whose data dimension i
 image_type :: proc(t: ^T, kind: u32) -> u32 {
 	dims := [4]u32{1, 2, 3, 1} // SPIR-V Dim 2D, 3D, Cube, 2D (arrayed)
 	return type_get(&t.b, .TypeImage, t.t_f, dims[kind], 0, kind == TEX_STACKED ? 1 : 0, 0, 1, 0)
+}
+
+// gl_FragCoord, declared once per module (an entry point's interface holds one variable per built-in)
+@(private)
+frag_coord_var :: proc(t: ^T) -> u32 {
+	if t.v_frag_coord == 0 {
+		t.v_frag_coord = input_var(t, t.t_v4, i32(BuiltIn.FragCoord))
+		name(&t.b, t.v_frag_coord, "gl_FragCoord")
+	}
+	return t.v_frag_coord
+}
+
+// A soft-faded card (MCC's soft fade, which the 360's templates lack; abi.odin SOFT_Z_*): with pixel constant SOFT_Z_REG
+// set (w = SOFT_Z_ALPHA or SOFT_Z_RGB, x = range above 0), every colour output's alpha (and rgb for SOFT_Z_RGB: additive
+// cards) is multiplied by saturate((scene w - fragment w) * range), the card fading out as the geometry behind it comes
+// closer. The fragment's w is 1 / gl_FragCoord.w; the scene's comes from the depth at the same guest pixel (fetch
+// constant SOFT_Z_FETCH) through the depth coefficients the engine gives Halo 3's own depth readers.
+@(private)
+soft_z :: proc(t: ^T) {
+	b := &t.b
+	// the constant as the engine set it (a literal def of this register in the shader does not replace it)
+	sz: u32
+	if t.abi6 {
+		t.meta.module_meta.direct_float_mask[SOFT_Z_REG >> 5] |= 1 << (SOFT_Z_REG & 31)
+		sz = load_float_row(t, const_u32(b, SOFT_Z_REG))
+	} else {
+		sz = load(b, t.t_v4, access(b, type_ptr(b, .Uniform, t.t_v4), t.u_float, const_u32(b, 0), const_u32(b, SOFT_Z_REG)))
+	}
+	rng := extract(b, t.t_f, sz, 0)
+	tag := extract(b, t.t_f, sz, 3)
+	rgb_too := op1(b, .FOrdEqual, t.t_b, tag, const_f32(b, SOFT_Z_RGB))
+	tagged := op1(b, .LogicalOr, t.t_b, op1(b, .FOrdEqual, t.t_b, tag, const_f32(b, SOFT_Z_ALPHA)), rgb_too)
+	on := if_begin(b, op1(b, .LogicalAnd, t.t_b, tagged, op1(b, .FOrdGreaterThan, t.t_b, rng, const_f32(b, 0))))
+	pos := load(b, t.t_v4, frag_coord_var(t))
+	// the guest pixel's centre (VPOS as param gen computes it, plus half a guest pixel), normalized by the depth's size
+	sc := sys_vec4(t, .Pixel_Scale)
+	fl := ext(b, b.t_vec[2], .Floor, op1(b, .VectorShuffle, b.t_vec[2], pos, pos, 0, 1))
+	g := arith(b, .FAdd, b.t_vec[2], arith(b, .FMul, b.t_vec[2], fl, op1(b, .VectorShuffle, b.t_vec[2], sc, sc, 0, 1)), op1(b, .VectorShuffle, b.t_vec[2], sc, sc, 2, 3))
+	g = arith(b, .FAdd, b.t_vec[2], g, arith(b, .VectorTimesScalar, b.t_vec[2], op1(b, .VectorShuffle, b.t_vec[2], sc, sc, 0, 1), const_f32(b, 0.5)))
+	sizes := fetch_sizes(t, SOFT_Z_FETCH, TEX_2D)
+	uv := op1(b, .CompositeConstruct, b.t_vec[2], arith(b, .FDiv, t.t_f, extract(b, t.t_f, g, 0), sizes[0]), arith(b, .FDiv, t.t_f, extract(b, t.t_f, g, 1), sizes[1]))
+	variant := u32(Sampler_Variant.Point_Mip_Point)
+	found := false
+	for u in t.meta.textures {if u.fetch == SOFT_Z_FETCH && u.dim == TEX_2D && u.sampler == variant {found = true}}
+	if !found {append(&t.meta.textures, Texture_Use{fetch = SOFT_Z_FETCH, dim = TEX_2D, sampler = variant})}
+	iv, sv: u32
+	if t.t_img[TEX_2D] == 0 && !t.abi6 {t.t_img[TEX_2D] = image_type(t, TEX_2D)}
+	if t.abi6 {
+		iv = bindless_descriptor(t, t.t_img[TEX_2D], t.bindless_images[TEX_2D], .VS_Tex_Table, &t.image_offsets[(TEX_2D << 5) | SOFT_Z_FETCH])
+		sv = bindless_descriptor(t, t.t_smp, t.bindless_samplers, .VS_Samp_Table, &t.sampler_offsets[(variant << 5) | SOFT_Z_FETCH])
+	} else {
+		iv = texture_var(t, SOFT_Z_FETCH, TEX_2D)
+		sv = sampler_var(t, SOFT_Z_FETCH, variant)
+	}
+	si := op1(b, .SampledImage, type_get(b, .TypeSampledImage, t.t_img[TEX_2D]), load(b, t.t_img[TEX_2D], iv), load(b, t.t_smp, sv))
+	depth := extract(b, t.t_f, op1(b, .ImageSampleExplicitLod, t.t_v4, si, uv, 0x2, const_f32(b, 0)), 0)
+	scene_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), arith(b, .FAdd, t.t_f, extract(b, t.t_f, sz, 1), arith(b, .FMul, t.t_f, depth, extract(b, t.t_f, sz, 2))))
+	frag_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), extract(b, t.t_f, pos, 3))
+	s := ext(b, t.t_f, .NClamp, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, scene_w, frag_w), rng), const_f32(b, 0), const_f32(b, 1))
+	srgb := select(b, t.t_f, rgb_too, s, const_f32(b, 1))
+	scale := op1(b, .CompositeConstruct, t.t_v4, srgb, srgb, srgb, s)
+	for i in u32(0) ..< 4 {
+		if t.meta.color_outputs & (1 << i) == 0 {continue}
+		p := access(b, t.t_pf_v4, t.v_oc, const_u32(b, i))
+		store(b, p, arith(b, .FMul, t.t_v4, load(b, t.t_v4, p), scale))
+	}
+	if_end(b, on)
 }
 
 @(private)
