@@ -14,7 +14,7 @@ from resources import ResourceBuilder, Source
 from plan import Sources, load_subs, ref_iter, DONOR_ONLY
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
-import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv
+import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv, terrainglow
 
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
@@ -63,6 +63,7 @@ class Converter:
         self.alias = {}            # converted ref -> the MCC tag it is made from (halograms drawn as shaders)
         self.bump_detail_scale = {}  # bump detail bitmap variant -> the MCC shader's bump_detail_coefficient
         self.sounds = sounds.SoundMerger(self)
+        self.glow = terrainglow.TerrainGlow(self, note, map_refs)  # Halo Online's self-illuminated terrain
         print('loaded in %.1fs' % (time.time() - t0))
 
     def source(self, path):
@@ -285,6 +286,8 @@ class Converter:
         g, n = ref
         if origin == 'derived':
             return self.derived_tag(ref)
+        if origin == 'glow':
+            return self.glow.shader(ref)
         if origin.startswith('360:'):
             path = origin[4:]
             c = self.S.cache(path)
@@ -437,6 +440,8 @@ class Converter:
                 if not sky and cap > build360.MAX_TEXTURE_SIZE: note('bitmap cap raised (texbudget)', (ref[1], cap))
                 if scale is not None:
                     segs = self.scaled_bump_detail(ref, img, mdd, segs, scale)
+                if ref in self.glow.masks:
+                    segs = self.glow.mask_pixels(ref, img, mdd)
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap)
             else:
                 note('bitmap without data (placeholder)', ref[1])
@@ -695,6 +700,7 @@ class Converter:
             t['EdgeToSeamEdge'] = pf['EdgeToSeams'][2]
             if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
         t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
+        self.glow.add_bsp(ref, t)
         self.instance_cubemaps(ref, t)
         self.geometry(ref, t['DecoratorGeometry'])
         self.geometry(ref, t['Geometry'])
