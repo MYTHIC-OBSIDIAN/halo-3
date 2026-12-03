@@ -382,17 +382,40 @@ static __forceinline void c_gui_text_widget_global_string_get(long string_id, c_
 // PC: CLASSIC (button_preset_classic) shows the Default layout's group (button_layout_standard) with three labels of
 // its own, in Halo 3's wording: LB Use Equipment, RB Reload/Swap Left Weapon, X Action/Reload Right; and its own
 // description. `string_id`: the label widget `widget` would show; returns the one it shows.
+// the preset a list on the screen has focused: start_menu_items (the Controls pane), else the first list whose focused
+// element answers a value (the Button Layout pane's own list); -1 for none
+static long port_focused_button_preset(c_gui_widget *widget)
+{
+    for (c_gui_widget *child = widget->get_children(); child != 0; child = child->get_next()) {
+        if (child->m_type == _gui_list_widget) {
+            c_gui_data *data = ((c_gui_list_widget *)child)->get_data();
+            long preset = -1;
+            if (data != 0 && data->get_integer_value(((c_gui_list_widget *)child)->get_focused_element_handle(),
+                                                     _string_id_value, &preset))
+                return preset;
+        }
+        long preset = port_focused_button_preset(child);
+        if (preset != -1)
+            return preset;
+    }
+    return -1;
+}
+
 static long port_classic_button_label(c_gui_widget *widget, long string_id)
 {
     c_gui_widget *group = gui_widget_get_parent_group_widget(widget);
     if (group == 0 || group->m_name != 0x10123) // button_layout_standard
         return string_id;
     c_gui_screen_widget *screen = widget->get_parent_screen();
-    c_gui_widget *list = screen ? screen->get_child_widget(_gui_list_widget, 0x1010a) : 0; // start_menu_items
+    if (screen == 0)
+        return string_id;
+    c_gui_widget *list = screen->get_child_widget(_gui_list_widget, 0x1010a); // start_menu_items
     c_gui_data *data = list ? ((c_gui_list_widget *)list)->get_data() : 0;
     long preset = -1;
     if (data == 0 || !data->get_integer_value(((c_gui_list_widget *)list)->get_focused_element_handle(),
-                                              _string_id_value, &preset) || preset != button_preset_classic)
+                                              _string_id_value, &preset))
+        preset = port_focused_button_preset(screen);
+    if (preset != button_preset_classic)
         return string_id;
     switch (widget->m_name) {
     case 0x25cc: return 0x2521; // left_bumper: equipment ("Use Equipment")

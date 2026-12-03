@@ -20,6 +20,9 @@ int port_config_host_current_directory(char *path, unsigned long size);
 // Whether the launch is in a desktop session a window can open in (Linux: DISPLAY is set, as Xlib needs; Windows:
 // always).
 int port_config_host_display(void);
+// The size the primary display is showing now, in pixels (its desktop mode: Windows' EnumDisplaySettings). Returns 1,
+// or 0 when the host does not say (Linux).
+int port_config_host_display_size(unsigned long *width, unsigned long *height);
 // Whether `path` is a file (not a folder).
 int port_config_host_file_exists(const char *path);
 // Whether `path` is absolute ("/..." on Linux; "C:\...", "\\server\..." or "\..." on Windows).

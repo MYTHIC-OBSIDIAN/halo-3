@@ -716,6 +716,11 @@ extern "C" long chud_draw_is_coop_vehicle_visible(long user_index)
 
 
 // 0x49cec8
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the colour outputs last set (HD Text draws the HUD's button icons in their own colours: chud_draw_widget_geometry)
+static real_vector4d g_chud_applied_color_outputs[6];
+#endif
+
 bool chud_apply_render_data(s_chud_render_data *render_data, bool fancy)
 {
     bool result = false;
@@ -735,6 +740,10 @@ bool chud_apply_render_data(s_chud_render_data *render_data, bool fancy)
         g_rasterizer_device->SetPixelShaderConstantF(29, (const float *)&render_data->chud_color_outputs[5], 1);
         g_rasterizer_device->SetPixelShaderConstantF(30, (const float *)&render_data->chud_scalar_output_abcd, 1);
         g_rasterizer_device->SetPixelShaderConstantF(31, (const float *)&render_data->chud_scalar_output_ef, 1);
+#if !defined(_XBOX) || defined(__clang__)
+        for (int i = 0; i < 6; i++)
+            g_chud_applied_color_outputs[i] = render_data->chud_color_outputs[i];
+#endif
         result = render_data->chud_scalar_output_ef.l > 0.0f;
     }
     return result;
@@ -1926,8 +1935,17 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
                     D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, split << 2, widget_geometry->characters, 16);
                 }
                 if (icon_end > split) {
+                    // the button icons keep their own colours (A green, B red, the bumpers' letters, ...), as the
+                    // menus draw them: the widget's colours white, their alpha (its fades) kept
+                    real_vector4d white[6];
+                    for (int c = 0; c < 6; c++) {
+                        white[c] = g_chud_applied_color_outputs[c];
+                        white[c].i = white[c].j = white[c].k = 1.0f;
+                    }
+                    g_rasterizer_device->SetPixelShaderConstantF(24, (const float *)white, 6);
                     c_rasterizer::set_sampler_texture(0, c_rasterizer_texture_ref(widget_geometry->port_hd_icon_texture));
                     D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, (icon_end - split) << 2, widget_geometry->characters + split, 16);
+                    g_rasterizer_device->SetPixelShaderConstantF(24, (const float *)g_chud_applied_color_outputs, 6);
                 }
                 if (rest > 0) {
                     c_rasterizer::set_sampler_texture(0, c_rasterizer_texture_ref(widget_geometry->port_hd_second_texture));

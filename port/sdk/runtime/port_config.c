@@ -39,7 +39,8 @@ enum { k_kind_choice, k_kind_number, k_kind_rate, k_kind_flag, k_kind_text, k_ki
 #define CONFIG_MULTIPLIER_MIN 10ul    // 0.1 .. 3.0 (zoom, vehicle)
 #define CONFIG_MULTIPLIER_MAX 300ul
 
-// [display] resolution: "native" (the game's own 1152x640 frame, shown 16:9) or a size WxH the game renders itself at,
+// [display] resolution: "display" (the size the display shows: its desktop mode, brought within the bounds below),
+// "native" (the game's own 1152x640 frame, shown 16:9) or a size WxH the game renders itself at,
 // in square pixels. Both sides even (the scene depth's 4x view and the split-screen views halve them), within these
 // bounds; the pixel count at most that of 5120x2160 (the render targets of 4K and 5K ultrawide fit the 32-bit game's
 // address space, measured in tmp/custom_resolutions).
@@ -73,9 +74,10 @@ typedef struct {
 static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "window_mode", "HALO3_WINDOW_MODE", k_kind_choice, 1, 0, 0, k_window_modes, "fullscreen",
       "windowed, borderless (no frame, filling the screen's work area) or fullscreen" },
-    { k_section_display, "resolution", "HALO3_RESOLUTION", k_kind_resolution, 1, 0, 0, 0, "native",
-      "native (the game's own 1152x640, shown 16:9; res_scale applies) or the size the game renders at:\n"
-      "1280x720, 1920x1080, 2560x1440, 3840x2160, ultrawide 2560x1080 or 3440x1440, ... (res_scale is then 1)" },
+    { k_section_display, "resolution", "HALO3_RESOLUTION", k_kind_resolution, 1, 0, 0, 0, "display",
+      "display (the size your display shows), native (the game's own 1152x640, shown 16:9; res_scale applies)\n"
+      "or the size the game renders at: 1280x720, 1920x1080, 2560x1440, 3840x2160, ultrawide 2560x1080 or\n"
+      "3440x1440, ... (res_scale is then 1)" },
     { k_section_display, "res_scale", "HALO3_RES_SCALE", k_kind_number, 0, 1, 3, 0, "1",
       "with resolution = native: 1 (the game's own 1152x640), 2 (about 1440p) or 3 (about 4K)" },
     { k_section_display, "fps_cap", "HALO3_FPS", k_kind_rate, 1, 30, 1000, 0, "30",
@@ -372,6 +374,10 @@ static int normalize(int setting, const char *text, config_size length, char out
         unsigned long width, height;
         if (length == 0 || equals_word(text, length, "native")) {
             copy_string(out, PORT_CONFIG_VALUE, "native");
+            return 1;
+        }
+        if (equals_word(text, length, "display")) {
+            copy_string(out, PORT_CONFIG_VALUE, "display");
             return 1;
         }
         if (!resolution_of(text, length, &width, &height))
@@ -1250,13 +1256,41 @@ unsigned long port_config_save(void)
 
 unsigned long port_config_revision(void) { return __atomic_load_n(&g_config.revision, __ATOMIC_ACQUIRE); }
 
+// The display's size as a resolution the game can render at: its desktop mode, made smaller (keeping its shape)
+// until it is within the bounds at the top, both sides even. Asked once: 0 when the host does not say.
+static int display_resolution(unsigned long *width, unsigned long *height)
+{
+    static int known; // 0 not asked, 1 found, -1 none
+    static unsigned long w, h;
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE) == 0) {
+        unsigned long dw = 0, dh = 0;
+        int found = port_config_host_display_size(&dw, &dh) && dw != 0 && dh != 0;
+        while (found && (dw * dh > CONFIG_RESOLUTION_MAX_PIXELS || dw > CONFIG_RESOLUTION_MAX_WIDTH ||
+                         dh > CONFIG_RESOLUTION_MAX_HEIGHT)) {
+            dw = dw * 15 / 16;
+            dh = dh * 15 / 16;
+        }
+        dw &= ~1ul;
+        dh &= ~1ul;
+        found = found && dw >= CONFIG_RESOLUTION_MIN_WIDTH && dh >= CONFIG_RESOLUTION_MIN_HEIGHT;
+        w = dw;
+        h = dh;
+        __atomic_store_n(&known, found ? 1 : -1, __ATOMIC_RELEASE);
+    }
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE) != 1)
+        return 0;
+    *width = w;
+    *height = h;
+    return 1;
+}
+
 PORT_MS_ABI int port_config_resolution(unsigned int *width, unsigned int *height)
 {
     // the live resolution (applies immediately when changed): before port_config_init finishes, read the env variable
     char value[PORT_CONFIG_VALUE];
     if (!__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE)) {
         const char *v = port_config_host_getenv(k_settings[PORT_SETTING_RESOLUTION].variable);
-        copy_string(value, PORT_CONFIG_VALUE, v != 0 ? v : "native");
+        copy_string(value, PORT_CONFIG_VALUE, v != 0 ? v : k_settings[PORT_SETTING_RESOLUTION].fallback);
     } else {
         config_lock();
         current(PORT_SETTING_RESOLUTION, value);
@@ -1266,13 +1300,14 @@ PORT_MS_ABI int port_config_resolution(unsigned int *width, unsigned int *height
     config_size length = length_of(value);
     const char *text = value;
     trimmed(&text, &length);
-    const int custom = resolution_of(text, length, &w, &h);
-    if (!custom && length != 0 && !equals_word(text, length, "native")) {
+    const int display = equals_word(text, length, "display");
+    const int custom = display ? display_resolution(&w, &h) : resolution_of(text, length, &w, &h);
+    if (!custom && length != 0 && !equals_word(text, length, "native") && !display) {
         static volatile char reported;
         if (!__atomic_test_and_set(&reported, __ATOMIC_RELAXED)) {
             port_write_error("port: config: HALO3_RESOLUTION ");
             port_write_error(value);
-            port_write_error(" is not native or an even WxH from 640x360 to 7680x4320 (at most 5120x2160's pixels): native\n");
+            port_write_error(" is not display, native or an even WxH from 640x360 to 7680x4320 (at most 5120x2160's pixels): native\n");
         }
     }
     if (width != 0)

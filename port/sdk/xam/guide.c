@@ -939,7 +939,7 @@ static void friend_items(int blade, guide_item *items, int *count)
 // Each row a setting with the values left / right and A step through, in order (wrapping round, as the guide's lists
 // do), and the names the page shows them by (the in-game guide shows both in capitals).
 
-#define GUIDE_SETTING_VALUES 7
+#define GUIDE_SETTING_VALUES 8
 
 typedef struct {
     int setting;   // port_setting
@@ -953,8 +953,8 @@ static const guide_setting_row k_setting_rows[] = {
     { PORT_SETTING_WINDOW_MODE, "Window Mode", "Windowed, borderless (no frame, over the work area) or fullscreen.",
       { "windowed", "borderless", "fullscreen" }, { "Windowed", "Borderless", "Fullscreen" } },
     { PORT_SETTING_RESOLUTION, "Resolution", "The size the game renders at. 21:9 widens the view; menus and HUD stay 16:9.",
-      { "native", "1280x720", "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440" },
-      { "Native (1152x640)", "720p (1280x720)", "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)",
+      { "display", "native", "1280x720", "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440" },
+      { "Display", "Native (1152x640)", "720p (1280x720)", "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)",
         "21:9 (2560x1080)", "21:9 (3440x1440)" } },
 #ifndef HALO3_RELEASE_BUILD
     { PORT_SETTING_RES_SCALE, "Resolution Scale", "Draws the game at 1, 2 or 3 times its own resolution.",
