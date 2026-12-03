@@ -4027,6 +4027,9 @@ static __forceinline bool cache_file_tag_resource_flag_test(unsigned short flags
 {
     return (flags >> bit) & 1;
 }
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text); // the port's log (halo3.log)
+#endif
 // @address 0x3bc4c ??_7s_cache_file_tag_resource_page_reader@@6B@
 
 static __forceinline void cache_file_tag_resource_read_page_table(c_tag_resource_cache_new *cache, s_cache_file_tag_resource_page_reader *reader)
@@ -4291,6 +4294,18 @@ void c_cache_file_tag_resource_runtime_manager::initialize_for_new_map(tag_heade
     manager->m_window = c_cache_file_tag_resource_runtime_buffer(manager->m_buffer, window_start);
     if (manager->m_buffer.m_size >= gestalt->optional_resource_size)
         manager->m_resource_cache.m_cache.enable_optional_resources(true);
+#if !defined(_XBOX) || defined(__clang__)
+    { // PC: how much of the resource region the map needs (a map converted too large overruns it)
+        char text[256];
+        csnzprintf(text, sizeof(text),
+            "port: resources: region %lu KB, bookkeeping %lu KB, pages %lu KB; map needs %lu KB required, %lu KB optional%s\n",
+            (unsigned long)(manager->m_region.m_size >> 10), (unsigned long)((manager->m_region.m_size - manager->m_buffer.m_size) >> 10),
+            (unsigned long)(manager->m_buffer.m_size >> 10), (unsigned long)(gestalt->minimum_required_pageable_data_size >> 10),
+            (unsigned long)(gestalt->optional_resource_size >> 10),
+            manager->m_buffer.m_size >= gestalt->optional_resource_size ? "" : " (optional resources off)");
+        port_write_error(text);
+    }
+#endif
 
     if (manager->m_locked)
     {

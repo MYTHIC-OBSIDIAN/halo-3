@@ -186,6 +186,7 @@ class ShaderMapper:
                     else:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
+            self.bools_as_reals(ref, mtree, htree, pp, note)
             self.bump_detail_strength(ref, htree, pp, mcc_reals, note)
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
@@ -210,6 +211,23 @@ class ShaderMapper:
             opts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
             t['Options'] = [{'OptionIndex': o} for o in opts]
         return t
+
+    @staticmethod
+    def bools_as_reals(ref, mtree, htree, pp, note):
+        """A switch MCC keeps as a boolean parameter and the 360 template as a real one (cook_torrance's
+        use_material_texture): the real takes the boolean's value (1 or 0), not a 360 shader's. Unset, the 360 value
+        came from whichever 360 shader of the template the converter sampled: MCC's metal and armour shaders lost
+        their material texture (its specular and reflection masks) and reflected their cube maps at full strength."""
+        mb = [x['Name'] for x in mtree['BooleanParameterNames']]
+        mr = [x['Name'] for x in mtree['RealParameterNames']]
+        hr = [x['Name'] for x in htree['RealParameterNames']]
+        bits = pp['BooleanConstants']
+        for i, n in enumerate(hr):
+            if n in mr or n not in mb or i >= len(pp['RealConstants']): continue
+            v = 1.0 if (bits >> mb.index(n)) & 1 else 0.0
+            rc = pp['RealConstants'][i]
+            rc['Values'] = [v, v, v, v] if isinstance(rc['Values'], list) else type(rc['Values'])((v, v, v, v))
+            note('shader boolean taken as the 360 real', (ref[1], n, v))
 
     def bump_detail_strength(self, ref, htree, pp, mcc_reals, note):
         """MCC's bump_detail_coefficient (Halo Online's: bump.xy += detail.xy * coefficient) where the 360 template
