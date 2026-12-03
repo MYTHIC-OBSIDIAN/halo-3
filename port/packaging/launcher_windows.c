@@ -1437,12 +1437,12 @@ static int profile_dy(void) {
 static void layout_profile_controls(void) {
     if (!g_ui.hwnd) return;
     const int dy = profile_dy(), cx = s_px(28) + s_px(20);
-    if (g_ui.edit_profile) MoveWindow(g_ui.edit_profile, cx + s_px(88), s_px(180) + dy, s_px(228), s_px(22), TRUE);
-    if (g_ui.btn_prof_menu) MoveWindow(g_ui.btn_prof_menu, cx + s_px(328), s_px(172) + dy, s_px(34), s_px(34), TRUE);
-    if (g_ui.combo_rank) MoveWindow(g_ui.combo_rank, cx + s_px(80), s_px(216) + dy, s_px(244), s_px(320), TRUE);
-    if (g_ui.combo_skill) MoveWindow(g_ui.combo_skill, cx + s_px(80), s_px(252) + dy, s_px(244), s_px(320), TRUE);
-    if (g_ui.combo_plate) MoveWindow(g_ui.combo_plate, cx + s_px(80), s_px(288) + dy, s_px(244), s_px(160), TRUE);
-    if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(80), s_px(324) + dy, s_px(244), s_px(120), TRUE);
+    if (g_ui.edit_profile) MoveWindow(g_ui.edit_profile, cx + s_px(112), s_px(180) + dy, s_px(228), s_px(22), TRUE);
+    if (g_ui.btn_prof_menu) MoveWindow(g_ui.btn_prof_menu, cx + s_px(352), s_px(172) + dy, s_px(34), s_px(34), TRUE);
+    if (g_ui.combo_rank) MoveWindow(g_ui.combo_rank, cx + s_px(104), s_px(216) + dy, s_px(244), s_px(320), TRUE);
+    if (g_ui.combo_skill) MoveWindow(g_ui.combo_skill, cx + s_px(104), s_px(252) + dy, s_px(244), s_px(320), TRUE);
+    if (g_ui.combo_plate) MoveWindow(g_ui.combo_plate, cx + s_px(104), s_px(288) + dy, s_px(244), s_px(160), TRUE);
+    if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(104), s_px(324) + dy, s_px(244), s_px(120), TRUE);
 }
 
 static void update_button_states(void) {
@@ -1815,9 +1815,9 @@ static int draw_prompt(HDC hdc, int x, int cy, int cell0, int cell1, const wchar
 // A row's selection bar (client coordinates), at profile_dy
 static RECT nav_row_rect(int row) {
     const int dy = profile_dy(), cx = s_px(48), card = s_px(90);
-    int top = 0, bottom = 0, right = cx + s_px(334);
+    int top = 0, bottom = 0, right = cx + s_px(358);
     switch (row) {
-    case NAV_GAMERTAG: top = 78; bottom = 120; right = cx + s_px(368); break;
+    case NAV_GAMERTAG: top = 78; bottom = 120; right = cx + s_px(392); break;
     case NAV_RANK: top = 122; bottom = 152; break;
     case NAV_SKILL: top = 158; bottom = 188; break;
     case NAV_PLATE: top = 194; bottom = 224; break;
@@ -1832,7 +1832,7 @@ static RECT nav_row_rect(int row) {
 static RECT nav_value_rect(int row) {
     RECT r = nav_row_rect(row);
     const int cx = s_px(48);
-    RECT v = { cx + s_px(80), r.top + s_px(3), cx + s_px(324), r.bottom - s_px(3) };
+    RECT v = { cx + s_px(104), r.top + s_px(3), cx + s_px(348), r.bottom - s_px(3) };
     return v;
 }
 
@@ -2357,7 +2357,7 @@ static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
     const int selected = g_nav == row, cx = s_px(48);
     HWND combo = nav_combo(row);
     const int enabled = combo && IsWindowEnabled(combo);
-    RECT lbl = { cx, r.top, cx + s_px(80), r.bottom };
+    RECT lbl = { cx, r.top, cx + s_px(104), r.bottom };
     wchar_t caps[64];
     lstrcpynW(caps, label, 64);
     CharUpperW(caps);
@@ -2488,22 +2488,22 @@ static void paint_window(HWND hwnd) {
             draw_focus_bar(hdc, nav_row_rect(g_nav));
 
         // Gamertag label + input border + validation error
-        RECT plbl = { cx, card.top + s_px(82) + dy, cx + s_px(76), card.top + s_px(100) + dy };
+        RECT plbl = { cx, card.top + s_px(82) + dy, cx + s_px(100), card.top + s_px(100) + dy };
         SetTextColor(hdc, g_nav == NAV_GAMERTAG ? COL_G_WHITE : COL_G_ICE);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"GAMERTAG", -1, &plbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT psub = { cx, card.top + s_px(100) + dy, cx + s_px(76), card.top + s_px(116) + dy };
+        RECT psub = { cx, card.top + s_px(100) + dy, cx + s_px(100), card.top + s_px(116) + dy };
         SetTextColor(hdc, g_nav == NAV_GAMERTAG ? COL_G_HILITE : COL_G_DIM);
         SelectObject(hdc, g_ui.font_small);
         DrawTextW(hdc, L"1-15 chars", -1, &psub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT ibox = { cx + s_px(80), card.top + s_px(82) + dy, cx + s_px(324), card.top + s_px(116) + dy };
+        RECT ibox = { cx + s_px(104), card.top + s_px(82) + dy, cx + s_px(348), card.top + s_px(116) + dy };
         fill_col(hdc, ibox, COL_BAR_BG);
         frame_col(hdc, ibox, g_ui.profile_err[0] ? COL_ERR : COL_G_BORDER);
 
         if (g_ui.profile_err[0]) {
-            RECT perr = { cx + s_px(372), card.top + s_px(82) + dy, cw, card.top + s_px(116) + dy };
+            RECT perr = { cx + s_px(396), card.top + s_px(82) + dy, cw, card.top + s_px(116) + dy };
             if (g_gp.ok && g_gp.count > 0) perr.right = gamerpic_arrow_rect(0).left - s_px(6);
             SetTextColor(hdc, COL_ERR);
             SelectObject(hdc, g_ui.font_small);
@@ -3234,20 +3234,20 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wchar_t wprof[64] = {0};
     MultiByteToWideChar(CP_UTF8, 0, g_cfg.profile_name[0] ? g_cfg.profile_name : "Player 1", -1, wprof, 63);
     g_ui.edit_profile = CreateWindowExW(0, L"EDIT", wprof, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                        cx + s_px(88), s_px(180), s_px(228), s_px(22),
+                                        cx + s_px(112), s_px(180), s_px(228), s_px(22),
                                         hwnd, (HMENU)IDC_EDIT_PROFILE, hInst, NULL);
     if (g_ui.edit_profile) {
         SendMessageW(g_ui.edit_profile, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
         SendMessageW(g_ui.edit_profile, EM_SETLIMITTEXT, GAMERTAG_MAX, 0);
     }
     g_ui.btn_prof_menu = make_button(hwnd, hInst, IDC_BTN_PROF_MENU, L"v",
-                                     cx + s_px(328), s_px(172), s_px(34), s_px(34));
+                                     cx + s_px(352), s_px(172), s_px(34), s_px(34));
     if (g_ui.btn_prof_menu) {
         EnableWindow(g_ui.btn_prof_menu, g_cfg.profile_count > 1);
     }
     // Rank: the profile's service record rank
     g_ui.combo_rank = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                      cx + s_px(80), s_px(216), s_px(244), s_px(320),
+                                      cx + s_px(104), s_px(216), s_px(244), s_px(320),
                                       hwnd, (HMENU)IDC_COMBO_RANK, hInst, NULL);
     if (g_ui.combo_rank) {
         SendMessageW(g_ui.combo_rank, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -3257,7 +3257,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     // Playlist Rank: the profile's 1-50 skill, beside its rank in lobbies and on its service record
     g_ui.combo_skill = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                       cx + s_px(80), s_px(252), s_px(244), s_px(320),
+                                       cx + s_px(104), s_px(252), s_px(244), s_px(320),
                                        hwnd, (HMENU)IDC_COMBO_SKILL, hInst, NULL);
     if (g_ui.combo_skill) {
         SendMessageW(g_ui.combo_skill, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -3270,7 +3270,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     // Nameplate: the profile's Bungie.net nameplate
     g_ui.combo_plate = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                       cx + s_px(80), s_px(288), s_px(244), s_px(160),
+                                       cx + s_px(104), s_px(288), s_px(244), s_px(160),
                                        hwnd, (HMENU)IDC_COMBO_PLATE, hInst, NULL);
     if (g_ui.combo_plate) {
         SendMessageW(g_ui.combo_plate, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
@@ -3280,7 +3280,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     // Main Menu: which mainmenu.map the game loads
     g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                      cx + s_px(80), s_px(324), s_px(244), s_px(120),
+                                      cx + s_px(104), s_px(324), s_px(244), s_px(120),
                                       hwnd, (HMENU)IDC_COMBO_MENU, hInst, NULL);
     if (g_ui.combo_menu) {
         SendMessageW(g_ui.combo_menu, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
