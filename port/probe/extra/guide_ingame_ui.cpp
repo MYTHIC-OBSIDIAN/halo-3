@@ -1211,7 +1211,7 @@ static bool draw_spa_icon(const s_frame *frame, unsigned int image_id, float x, 
 static void draw_list(s_frame *frame, const guide_view_pane *pane, long index, float x0, float x1, float y,
     float bottom, float row_height, long *first, s_list_focus *focus)
 {
-    long rows = (long)((bottom - y) / row_height);
+    long rows = (long)((bottom - y) / row_height + 0.01f);
     if (rows < 1)
         rows = 1;
     if (pane->selected >= 0) {
@@ -1416,19 +1416,26 @@ static float draw_osk_grid(s_frame *frame, long pane_index, float x0, float x1, 
     return (float)rows * (cell_h + gap) - gap;
 }
 
-// The guide's top level, which shows every row without scrolling: the menu and the Settings it leads to (the pages under
-// them, Keyboard & Mouse's bindings and the like, scroll).
+// The guide's top level, its menu, shows every row without scrolling (the pages it leads to scroll).
 static bool shows_every_row(const guide_view_pane *pane)
 {
-    return strcmp(pane->title, "Guide") == 0 || strcmp(pane->title, "Settings") == 0;
+    return strcmp(pane->title, "Guide") == 0;
 }
 
-// The row height that fits all of `pane`'s rows from `y` to `bottom` (less the longest hint), at most k_row_height.
-static float every_row_height(const guide_view_pane *pane, float y, float bottom)
+// The hint lines such a page keeps room for whatever is selected: the menu's (a disabled item's why, Account's) is one.
+static long every_row_hint_lines(const guide_view_pane *)
+{
+    return 1;
+}
+
+// The row height that fits all of `pane`'s rows from `y` to `bottom` (less the hint, `hint_height`, or the room kept
+// for it), at most k_row_height.
+static float every_row_height(const guide_view_pane *pane, float y, float bottom, float hint_height)
 {
     if (pane->item_count <= 0)
         return k_row_height;
-    const float room = bottom - (k_hint_lines * k_line_small + 10.0f) - 8.0f - (y + 4.0f);
+    const float kept = every_row_hint_lines(pane) * k_line_small + 10.0f;
+    const float room = bottom - (hint_height > kept ? hint_height : kept) - 8.0f - (y + 4.0f);
     float height = (float)(long)(room / (float)pane->item_count);
     return height > k_row_height ? k_row_height : height < k_fit_min_row_height ? k_fit_min_row_height : height;
 }
@@ -1449,7 +1456,6 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
     const float osk_h = draw_osk_grid(frame, index, x0, x1, y, pane->focused != 0);
     if (osk_h > 0.0f)
         y += osk_h + 10.0f;
-    const float row_height = shows_every_row(pane) ? every_row_height(pane, y, bottom) : k_row_height;
     // the hint, from the bottom up
     float hint_height = 0.0f;
     if (pane->hint[0] != 0) {
@@ -1464,6 +1470,7 @@ static void draw_pane_body(s_frame *frame, const guide_view_pane *pane, long ind
         text(frame, wide, k_font_small, x0, bottom - hint_height + 6.0f, x1, bottom + 2.0f, k_dim,
              _text_justification_left, true);
     }
+    const float row_height = shows_every_row(pane) ? every_row_height(pane, y, bottom, hint_height) : k_row_height;
     if (pane->item_count > 0)
         draw_list(frame, pane, index, x0 - 6.0f, x1 + 6.0f, y + 4.0f, bottom - hint_height - 8.0f, row_height, first,
                   focus);
@@ -1849,7 +1856,7 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
 // The rows a one-pane card needs: its text, field, OSK, list and hint, for its height.
 static float single_content_height(const s_frame *frame, const guide_view_pane *pane, float inner_width, bool tabs)
 {
-    float height = 10.0f;
+    float height = 22.0f; // the body's margins: 12 over it, 10 under (draw_guide)
     if (pane->body[0] != 0) {
         static wchar_t wide[GUIDE_TEXT];
         to_wide(pane->body, wide, GUIDE_TEXT, false);
@@ -1865,11 +1872,11 @@ static float single_content_height(const s_frame *frame, const guide_view_pane *
         height += osk_h + 10.0f;
     const bool every_row = shows_every_row(pane);
     const long rows = every_row || pane->item_count < k_single_rows ? pane->item_count : k_single_rows;
-    height += rows * k_row_height + 12.0f;
-    const bool reserve_hint = tabs || (pane->item_count > 0 && pane->items[0].setting != GUIDE_SETTING_NONE) ||
-                              pane->hint[0] != 0;
+    height += rows * k_row_height + 12.0f; // the list's margins: 4 over it, 8 under (draw_pane_body)
+    const bool reserve_hint = tabs || every_row ||
+                              (pane->item_count > 0 && pane->items[0].setting != GUIDE_SETTING_NONE) || pane->hint[0] != 0;
     if (reserve_hint)
-        height += (tabs || every_row ? k_hint_lines : 2) * k_line_small + 14.0f;
+        height += (every_row ? every_row_hint_lines(pane) : tabs ? k_hint_lines : 2) * k_line_small + 10.0f;
     return height;
 }
 
