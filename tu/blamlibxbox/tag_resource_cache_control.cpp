@@ -911,6 +911,7 @@ static __forceinline void tag_resource_cache_control_rebuild_set_state(c_tag_res
 #if !defined(_XBOX) || defined(__clang__)
 // PC: cache_file_tag_resource_runtime.cpp
 extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const void *address, unsigned long size, bool optional);
+extern "C" void port_resource_runtime_data_scan(const char *when, long resource_handle);
 #endif
 // @address 0x86140 ?resource_rebuild_references@c_tag_resource_cache_controller@@AAA_NJ@Z
 bool c_tag_resource_cache_controller::resource_rebuild_references(long resource_handle)
@@ -946,6 +947,9 @@ bool c_tag_resource_cache_controller::resource_rebuild_references(long resource_
                                                        interop_setup.interop_data.m_size, resource.enabled))
 #endif
                 tag_resource_fixup_interops(&interop_setup);
+#if !defined(_XBOX) || defined(__clang__)
+                port_resource_runtime_data_scan("after fixing up", resource_handle);
+#endif
             }
             tag_resource_cache_control_rebuild_set_state(&resource, datum_data);
         }

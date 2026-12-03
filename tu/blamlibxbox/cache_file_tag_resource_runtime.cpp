@@ -4039,6 +4039,54 @@ static long g_port_runtime_count;
 
 // PC: whether `buffer`, the interop buffer of resource `resource_handle`, lies in the map's interop buffer. The first
 // time one doesn't, logs it and how many entries of the runtime data are bad (a memory overwrite shows as a run).
+static bool port_runtime_entry_bad(long i)
+{
+    const c_basic_buffer<void> *buffers[2] = { &g_port_runtime_data[i].m_interop_buffer, &g_port_runtime_data[i].m_optional_buffer };
+    for (long k = 0; k < 2; k++) {
+        const char *e = (const char *)buffers[k]->m_address;
+        if (buffers[k]->m_size != 0 && (e < g_port_interop_lo || e + buffers[k]->m_size > g_port_interop_hi))
+            return true;
+    }
+    return false;
+}
+
+static void port_log_runtime_entry(long index)
+{
+    if (index < 0 || index >= g_port_runtime_count)
+        return;
+    const unsigned long long *q = (const unsigned long long *)&g_port_runtime_data[index];
+    char text[512];
+    csnzprintf(text, sizeof(text),
+        "port: resources: entry %ld at %p: [-16] %016llx %016llx | %016llx %016llx %016llx %016llx %016llx %016llx | %016llx %016llx\n",
+        index, (const void *)q, q[-2], q[-1], q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+    port_write_error(text);
+}
+
+// PC: scan the map's runtime data for entries whose interop or optional buffer left the interop buffer; the first time
+// (per map) any did, log which and `when` (the resource just fixed up, or the map's setup)
+static long g_port_runtime_bad_reported;
+extern "C" void port_resource_runtime_data_scan(const char *when, long resource_handle)
+{
+    if (g_port_interop_lo == 0 || g_port_runtime_bad_reported)
+        return;
+    long bad = 0, first = -1, last = -1;
+    for (long i = 0; i < g_port_runtime_count; i++) {
+        if (port_runtime_entry_bad(i)) {
+            bad++;
+            if (first == -1) first = i;
+            last = i;
+        }
+    }
+    if (bad == 0)
+        return;
+    g_port_runtime_bad_reported = 1;
+    char text[256];
+    csnzprintf(text, sizeof(text), "port: resources: %ld runtime data entries bad (first %ld, last %ld) %s %08lx (resource %ld)\n",
+        bad, first, last, when, (unsigned long)resource_handle, (long)(resource_handle & 0xffff) / 2);
+    port_write_error(text);
+    port_log_runtime_entry(first);
+}
+
 extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const void *address, unsigned long size, bool optional)
 {
     if (size == 0 || g_port_interop_lo == 0)
@@ -4050,15 +4098,13 @@ extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const v
     if (s_reported++ < 4) {
         long bad = 0, first = -1, last = -1;
         for (long i = 0; i < g_port_runtime_count; i++) {
-            const c_basic_buffer<void> &b = g_port_runtime_data[i].m_interop_buffer;
-            const char *e = (const char *)b.m_address;
-            if (b.m_size != 0 && (e < g_port_interop_lo || e + b.m_size > g_port_interop_hi)) {
+            if (port_runtime_entry_bad(i)) {
                 bad++;
                 if (first == -1) first = i;
                 last = i;
             }
         }
-        const long index = resource_handle & 0xffff;
+        const long index = (resource_handle & 0xffff) / 2; // internal handles: 2 per resource
         char text[512];
         csnzprintf(text, sizeof(text),
             "port: resources: resource %08lx (index %ld of %ld) %s interop buffer %p size %lu outside %p..%p; runtime data at %p, "
@@ -4067,12 +4113,7 @@ extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const v
             (unsigned long)size, (const void *)g_port_interop_lo, (const void *)g_port_interop_hi,
             (const void *)g_port_runtime_data, bad, first, last);
         port_write_error(text);
-        if (index >= 0 && index < g_port_runtime_count) {
-            const unsigned long long *q = (const unsigned long long *)&g_port_runtime_data[index];
-            csnzprintf(text, sizeof(text), "port: resources: entry %ld at %p: %016llx %016llx %016llx %016llx %016llx %016llx\n",
-                index, (const void *)q, q[0], q[1], q[2], q[3], q[4], q[5]);
-            port_write_error(text);
-        }
+        port_log_runtime_entry(index);
     }
     return false;
 }
@@ -4355,11 +4396,13 @@ void c_cache_file_tag_resource_runtime_manager::initialize_for_new_map(tag_heade
         g_port_interop_hi = g_port_interop_lo + manager->m_interop_buffer.m_size;
         g_port_runtime_data = &manager->m_resource_runtime_data[0];
         g_port_runtime_count = gestalt->resources.count;
+        g_port_runtime_bad_reported = 0;
         csnzprintf(text, sizeof(text), "port: resources: region %p, runtime data %p (%ld x %lu bytes), interop data %p (%lu bytes)\n",
             manager->m_region.m_address, (const void *)g_port_runtime_data, g_port_runtime_count,
             (unsigned long)sizeof(s_cache_file_resource_runtime_data_new), manager->m_interop_buffer.m_address,
             (unsigned long)manager->m_interop_buffer.m_size);
         port_write_error(text);
+        port_resource_runtime_data_scan("at the map's setup, before", -1);
     }
 #endif
 
