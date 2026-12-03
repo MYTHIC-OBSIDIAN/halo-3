@@ -2842,7 +2842,7 @@ static void print_help(void) {
         "  --guests 0..3           Sign in 0-3 local guest players\n"
         "  --coop-4p               Allow up to 4 local players in Campaign co-op\n"
 #endif
-        "  --gamertag NAME         Set local profile / SlopBox Live gamertag\n"
+        "  --gamertag NAME         Set local profile / Xbox Live gamertag\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --guide MODE            Guide UI mode (interactive or auto)\n"
         "  --guide-render MODE     Guide renderer (ingame or window)\n"
@@ -2858,7 +2858,7 @@ static void print_help(void) {
         "  --lan-slots N           Local console slots for multi-instance LAN\n"
         "  --lan-peer IP[:PORT]    Additional broadcast peer(s) for System Link\n"
 #endif
-        "  --live URL              Connect to a SlopBox Live server URL\n"
+        "  --live URL              Connect to an Xbox Live server URL\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --map NAME              Quick-boot directly into a map (e.g. 010_jungle)\n"
         "  --frame-stats N         Print frame timing stats every N frames\n"

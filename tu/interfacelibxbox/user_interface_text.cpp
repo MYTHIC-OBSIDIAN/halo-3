@@ -1079,89 +1079,12 @@ static __forceinline void user_interface_text_apply_origin(c_rasterizer_draw_str
     }
 }
 
-static bool match_xbox_live_at(const wchar_t *p)
-{
-    if (!p)
-        return false;
-    static const char k_lower[9] = { 'x', 'b', 'o', 'x', ' ', 'l', 'i', 'v', 'e' };
-    static const char k_upper[9] = { 'X', 'B', 'O', 'X', ' ', 'L', 'I', 'V', 'E' };
-    for (long i = 0; i < 9; ++i)
-    {
-        wchar_t ch = p[i];
-        if (ch == 0)
-            return false;
-        if (i == 4)
-        {
-            if (ch != L' ' && ch != (wchar_t)0x00A0)
-                return false;
-        }
-        else if (ch != (wchar_t)k_lower[i] && ch != (wchar_t)k_upper[i])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool is_ascii_alpha_wchar(wchar_t ch)
-{
-    return (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z');
-}
-
-static const wchar_t *rebrand_xbox_live_text(const wchar_t *src, wchar_t *dst, long dst_cap)
-{
-    if (!src || !dst || dst_cap <= 1)
-        return src;
-    bool found = false;
-    for (const wchar_t *p = src; *p != 0; ++p)
-    {
-        if ((*p == L'X' || *p == L'x') && match_xbox_live_at(p))
-        {
-            found = true;
-            break;
-        }
-    }
-    if (!found)
-        return src;
-    long out = 0;
-    const wchar_t *p = src;
-    while (*p != 0 && out + 1 < dst_cap)
-    {
-        if ((*p == L'X' || *p == L'x') && match_xbox_live_at(p))
-        {
-            // "an Xbox Live" -> "a SlopBox Live" ("An" -> "A", "AN" -> "A")
-            if (out >= 3 &&
-                (dst[out - 1] == L' ' || dst[out - 1] == (wchar_t)0x00A0) &&
-                (dst[out - 2] == L'n' || dst[out - 2] == L'N') &&
-                (dst[out - 3] == L'a' || dst[out - 3] == L'A') &&
-                (out == 3 || !is_ascii_alpha_wchar(dst[out - 4])))
-            {
-                wchar_t space = dst[out - 1];
-                dst[out - 2] = space;
-                out -= 1;
-            }
-            const wchar_t *repl = (p[1] == L'B') ? L"SLOPBOX LIVE" : L"SlopBox Live";
-            while (*repl != 0 && out + 1 < dst_cap)
-                dst[out++] = *repl++;
-            p += 9;
-        }
-        else
-        {
-            dst[out++] = *p++;
-        }
-    }
-    dst[out] = 0;
-    return dst;
-}
-
 // match: 0x492c20: inline_depth(0) keeps c_draw_string::set_shadow_color a call; default depth inlines it
 #pragma inline_depth(0)
 // @address 0x492c20 user_interface_text_render
 extern "C" void user_interface_text_render(const s_user_interface_text_render_data *data, const rectangle2d *viewport)
 {
-    const wchar_t *raw_text = static_cast<const s_gui_text_widget_extra_large_render_data *>(data)->text;
-    wchar_t rebranded_text[1024];
-    const wchar_t *text = rebrand_xbox_live_text(raw_text, rebranded_text, 1024);
+    const wchar_t *text = static_cast<const s_gui_text_widget_extra_large_render_data *>(data)->text;
     c_rasterizer_draw_string rasterizer_draw;
     c_draw_string &draw = rasterizer_draw;
     c_font_cache cache;
@@ -1240,6 +1163,100 @@ extern "C" void user_interface_text_render(const s_user_interface_text_render_da
     draw.c_draw_string::draw(&cache, text);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static bool legend_label_at(const wchar_t *text, const wchar_t *label)
+{
+    for (; *label; ++text, ++label) {
+        wchar_t a = *text, b = *label;
+        if (a >= L'a' && a <= L'z') a -= L'a' - L'A';
+        if (b >= L'a' && b <= L'z') b -= L'a' - L'A';
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+// PC: the button prompt of a menu legend's text ("[Enter] Select  [Esc] Back") at (x, y), in the pixels of the window
+// the text renders in (its render data's bounds): the controller button's glyph index (0 A, 1 B, ... 15 the right
+// stick's button), or -1. A prompt reaches from its key (the menu layout's, or the controller's glyph) to the next
+// prompt's, its words included. The text is measured as user_interface_text_render draws it (one line).
+long user_interface_text_legend_button_at(const s_gui_text_widget_extra_large_render_data *data, float x, float y)
+{
+    const wchar_t *text = data->text;
+    wchar_t labels[16][32];
+    const int saved_mode = g_kbm_glyphs_mode;
+    g_kbm_glyphs_mode = 1;
+    for (long i = 0; i < 16; i++)
+        if (!format_kbm_static_glyph(_ui_character_a_button + i, labels[i], 32))
+            labels[i][0] = 0;
+    g_kbm_glyphs_mode = saved_mode;
+
+    long starts[16], buttons[16], count = 0;
+    for (long pos = 0; text[pos] != 0 && text[pos] != (wchar_t)0xE406 && count < 16;) {
+        long button = -1, length = 0;
+        if (text[pos] >= _ui_character_a_button && text[pos] <= _ui_character_right_thumb) {
+            button = text[pos] - _ui_character_a_button;
+            length = 1;
+        } else if (text[pos] == L'[') {
+            for (long i = 0; i < 16 && button < 0; i++)
+                if (labels[i][0] && legend_label_at(text + pos, labels[i])) {
+                    button = i;
+                    length = (long)wcslen(labels[i]);
+                }
+        }
+        if (button >= 0) {
+            starts[count] = pos;
+            buttons[count++] = button;
+            pos += length;
+        } else {
+            pos++;
+        }
+    }
+    if (count == 0)
+        return -1;
+
+    c_rasterizer_draw_string rasterizer_draw;
+    c_draw_string &draw = rasterizer_draw;
+    c_font_cache cache;
+    real_rectangle2d bounds = data->bounds;
+    real_rectangle2d clip = data->clip_bounds;
+    user_interface_text_set_font(&draw, data->font);
+    draw.m_style = (e_text_style)data->style;
+    draw.m_initial_line = data->shadow_style;
+    draw.m_flags.set(c_draw_string::_text_flag_wrap_horizontally, false);
+    draw.m_flags.set(c_draw_string::_text_flag_align_bottom, data->align_vertically);
+    user_interface_text_set_tabs(&draw, data->tabs, data->tab_count);
+    draw.m_scale = data->scale;
+    user_interface_text_set_real_bounds(&draw, &bounds, &clip);
+
+    draw.m_justification = (e_text_justification)data->justification;
+    rectangle2d line, left_line, prefix_bounds;
+    if (!draw.compute_wchar_string_bounds(&cache, text, &line, 0) || x < line.x0 || x >= line.x1 ||
+        y < line.y0 || y >= line.y1)
+        return -1;
+    draw.m_justification = _text_justification_left;
+    if (!draw.compute_wchar_string_bounds(&cache, text, &left_line, 0))
+        return -1;
+    const float shift = (float)(line.x0 - left_line.x0);
+    wchar_t prefix[1024];
+    long result = -1;
+    for (long k = 0; k < count; k++) {
+        float edge = (float)left_line.x0;
+        if (starts[k] > 0) {
+            for (long i = 0; i < starts[k]; i++)
+                prefix[i] = text[i];
+            prefix[starts[k]] = 0;
+            if (draw.compute_wchar_string_bounds(&cache, prefix, &prefix_bounds, 0))
+                edge = (float)prefix_bounds.x1;
+        }
+        if (x < edge + shift)
+            break;
+        result = buttons[k];
+    }
+    return result;
+}
+#endif
+
 static __forceinline void user_interface_text_copy(wchar_t *destination, const wchar_t *source, long capacity)
 {
     for (long i = 0; i <= capacity - 1; ++i, ++source)
@@ -1277,8 +1294,7 @@ bool c_user_interface_text::compute_bounds_internal(c_font_cache *cache, long us
     else text[0] = 0;
     text[caret] = 0;
     user_interface_parse_string(0, text, 1024);
-    wchar_t rebranded_text[1024];
-    const wchar_t *measured_text = rebrand_xbox_live_text(text, rebranded_text, 1024);
+    const wchar_t *measured_text = text;
     rectangle2d scaled_bounds;
     real_rectangle2d real_bounds;
     user_interface_text_real_bounds(bounds, &real_bounds);

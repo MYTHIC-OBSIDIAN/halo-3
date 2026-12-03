@@ -693,7 +693,7 @@ static int account_server_matches(const char *json)
 {
     char server[LIVE_ORIGIN_MAX] = { 0 };
     if (!json_find_key(json, "server")) {
-        // Before origin metadata, the shipped service was SlopBox Live.
+        // Before origin metadata, the shipped service was slopboxlive.com.
         return legacy_service();
     }
     char host[128], origin[LIVE_ORIGIN_MAX];
@@ -1619,12 +1619,12 @@ static void account_error(int status, const char *response, port_live_auth_resul
     const char *fallback = "The Live server could not sign you in.";
     if (status == 409 || (status == 400 && (contains_ci(detail, "taken") || contains_ci(error, "taken")))) {
         code = PORT_LIVE_AUTH_GAMERTAG_TAKEN;
-        fallback = "That gamertag is already taken on SlopBox Live. Choose another name.";
+        fallback = "That gamertag is already taken on Xbox Live. Choose another name.";
     } else if (status == 400 &&
                (contains_ci(detail, "1-15") || contains_ci(error, "1-15") || contains_ci(detail, "invalid") ||
                 contains_ci(error, "invalid") || contains_ci(detail, "required") || contains_ci(error, "required"))) {
         code = PORT_LIVE_AUTH_INVALID_GAMERTAG;
-        fallback = "Enter a valid SlopBox Live gamertag.";
+        fallback = "Enter a valid Xbox Live gamertag.";
     } else if (status == 401) {
         code = PORT_LIVE_AUTH_TOKEN_REJECTED;
         fallback = "The Live server rejected the account credentials.";
@@ -1636,7 +1636,7 @@ static void account_error(int status, const char *response, port_live_auth_resul
         fallback = "Rate limited. Wait a moment and try again.";
     } else if (status < 0) {
         code = PORT_LIVE_AUTH_UNREACHABLE;
-        fallback = "Could not reach the SlopBox Live server.";
+        fallback = "Could not reach the Xbox Live server.";
     }
     auth_detail(result, code, detail[0] ? detail : error[0] ? error : fallback);
 }
@@ -1742,7 +1742,7 @@ static void sign_in_account(const char *path, const char *profile, const char *r
     result->status = renamed ? PORT_LIVE_AUTH_RENAMED_SUFFIX : PORT_LIVE_AUTH_OK;
     sbuf detail;
     sb_init(&detail, result->detail, sizeof(result->detail));
-    sb_str(&detail, renamed ? "Connected as " : "Connected to SlopBox Live as ");
+    sb_str(&detail, renamed ? "Connected as " : "Connected to Xbox Live as ");
     sb_str(&detail, reply.gamertag);
     if (renamed) {
         sb_str(&detail, " (");

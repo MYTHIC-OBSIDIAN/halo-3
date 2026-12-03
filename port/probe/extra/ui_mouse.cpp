@@ -1,4 +1,5 @@
 // Title mouse input runs on the main thread, after user_interface_update has settled focus.
+#include "interface/c_gui_group_widget.h"
 #include "interface/c_gui_list_item_widget.h"
 #include "interface/c_gui_list_widget.h"
 #include "interface/c_gui_screen_widget.h"
@@ -8,6 +9,7 @@
 #include "interface/gui_widget_hierarchy.h"
 #include "interface/interface_constants.h"
 #include "interface/user_interface_messages.h"
+#include "interface/user_interface_text_render.h"
 #include "interface/user_interface_clock.h"
 #include "interface/user_interface_window_manager.h"
 #include "memory/tls_globals.h"
@@ -20,6 +22,8 @@
 #include "input/port_input.h"
 #include "xam/guide.h"
 #include "xam/xam_ui.h"
+
+long user_interface_text_legend_button_at(const s_gui_text_widget_extra_large_render_data *data, float x, float y);
 
 namespace {
 
@@ -129,21 +133,63 @@ bool handle_tab_title(c_gui_screen_widget *screen, const pointer_hit &hit, port_
     return true;
 }
 
+// The button prompt of the screen's legend ("[Enter] Select  [Esc] Back") under the pointer: the controller button's
+// glyph index (0 A, 1 B, ... 15 the right stick's button), or -1.
+long legend_button(c_gui_widget *widget, const pointer_hit &hit)
+{
+    if (!widget->should_render(nullptr) || widget->get_animated_state()->color.alpha <= 0.0f)
+        return -1;
+    if (widget->get_type() == _gui_text_widget) {
+        static s_gui_text_widget_extra_large_render_data data; // the renderer's buffer for any text widget's text
+        widget->assemble_render_data(&data, &hit.viewport, _controller0, true, true, true);
+        const long button = user_interface_text_legend_button_at(&data, hit.point.x, hit.point.y);
+        if (button >= 0)
+            return button;
+    }
+    for (auto *child = widget->get_children(); child; child = child->get_next()) {
+        if (child->get_type() == _gui_screen_widget)
+            continue;
+        const long button = legend_button(child, hit);
+        if (button >= 0)
+            return button;
+    }
+    return -1;
+}
+
+// A click on a legend's prompt presses its button, as the controller (or the menu layout's key) would.
+bool handle_legend(c_gui_screen_widget *screen, const pointer_hit &hit)
+{
+    c_gui_widget *legend = screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
+    const long button = legend ? legend_button(legend, hit) : -1;
+    if (button < 0)
+        return false;
+    switch (button) {
+    case _controller_component_dpad_up:    controller_event(_event_type_tab_up, _controller_component_dpad_up); break;
+    case _controller_component_dpad_down:  controller_event(_event_type_tab_down, _controller_component_dpad_down); break;
+    case _controller_component_dpad_left:  controller_event(_event_type_tab_left, _controller_component_dpad_left); break;
+    case _controller_component_dpad_right: controller_event(_event_type_tab_right, _controller_component_dpad_right); break;
+    default: controller_event(_event_type_button_press, (e_controller_component)button); break;
+    }
+    return true;
+}
+
 bool handle_pointer(c_gui_screen_widget *screen, e_window_index window, const port_ui_mouse_event &event)
 {
     if (event.action == port_ui_mouse_back) {
         controller_event(_event_type_button_press, _controller_component_button_b);
         return true;
     }
-    if (screen->m_suppress_focus)
-        return false;
     c_font_cache_scope_lock render_lock; // the window manager publishes viewport and widget render state under this lock
     pointer_hit hit;
+    const bool inside = locate_pointer(event, window, hit);
+    if (inside && event.action == port_ui_mouse_choose && handle_legend(screen, hit))
+        return true;
+    if (screen->m_suppress_focus)
+        return false;
     const bool wheel = event.action == port_ui_mouse_up || event.action == port_ui_mouse_down;
     auto *focused = screen->get_focused_widget();
     auto *list = focused ? gui_widget_get_parent_list_widget(focused) : nullptr;
     auto *root = list && list->is_submenu() ? static_cast<c_gui_widget *>(list) : screen;
-    const bool inside = locate_pointer(event, window, hit);
     auto *item = inside ? find_row(root, hit) : nullptr;
     if (!item && inside && root == screen && event.action != port_ui_mouse_move && handle_tab_title(screen, hit, event.action))
         return true;

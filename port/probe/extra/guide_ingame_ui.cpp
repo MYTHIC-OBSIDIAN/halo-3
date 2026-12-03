@@ -73,7 +73,6 @@
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
 #include "guide_controller_icon.h"
-#include "slopbox_live_logo.h"
 #include "input/port_input.h"
 #include "xam/guide_ingame.h"
 
@@ -1696,49 +1695,6 @@ static IDirect3DTexture9 *disconnected_controller_texture(IDirect3DDevice9 *devi
     return cached_uploaded ? cached_texture : NULL;
 }
 
-extern "C" void *port_get_slopbox_live_logo_texture(void)
-{
-    IDirect3DDevice9 *device = c_rasterizer::get_device();
-    if (!device)
-        return NULL;
-    static IDirect3DDevice9 *cached_device = NULL;
-    static IDirect3DTexture9 *cached_texture = NULL;
-    static bool cached_uploaded = false;
-    if (device != cached_device) {
-        cached_uploaded = false;
-        cached_device = device;
-    }
-    if (cached_uploaded)
-        return cached_texture;
-
-    s_port_image_info info = {};
-    uint32_t *source = NULL;
-    if (!port_image_decode(k_slopbox_live_logo_png, sizeof(k_slopbox_live_logo_png), &info, &source))
-        return NULL;
-    if (info.width > 0 && info.height > 0) {
-        if (!cached_texture)
-            cached_texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
-                info.width, info.height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
-        if (cached_texture) {
-            D3DLOCKED_RECT lock = {};
-            cached_texture->LockRect(0, &lock, NULL, 0);
-            if (lock.pBits != NULL && lock.Pitch >= (int)(info.width * sizeof(uint32_t))) {
-                uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
-                const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
-                for (unsigned int y = 0; y < info.height; y++) {
-                    const uint32_t *row = source + y * info.width;
-                    for (unsigned int x = 0; x < info.width; x++)
-                        dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] = ui_fill_color_dithered(row[x], x, y);
-                }
-                cached_uploaded = true;
-            }
-            cached_texture->UnlockRect(0);
-        }
-    }
-    free(source);
-    return cached_uploaded ? cached_texture : NULL;
-}
-
 static bool draw_disconnected_controller_icon(const s_frame *frame, float cx, float cy, float authored_w,
     float authored_h, unsigned long color)
 {
@@ -1827,7 +1783,7 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
         text_line(frame, vp->status, k_font_heading, tx0, ty0, tx1, 30.0f, name_color,
                   _text_justification_left, false);
 
-        // Subtitle: "Player N  -  SlopBox Live / Local Profile / Ready to Sign In / Controller Disconnected"
+        // Subtitle: "Player N  -  Xbox Live / Local Profile / Ready to Sign In / Controller Disconnected"
         char sub[GUIDE_LABEL * 2];
         sub[0] = 0;
         long sn = 0;
