@@ -137,8 +137,12 @@ bool handle_tab_title(c_gui_screen_widget *screen, const pointer_hit &hit, port_
 // The button prompt of the screen's legend ("[Enter] Select  [Esc] Back") under the pointer: the controller button's
 // glyph index (0 A, 1 B, ... 15 the right stick's button), or -1.
 // (the text widget's render data, its text included, in `data`)
-long legend_button(c_gui_widget *widget, const pointer_hit &hit, s_gui_text_widget_extra_large_render_data &data)
+// (`skip`: a widget not to look in, the legend already looked at; lists' rows are the list's to click)
+long legend_button(c_gui_widget *widget, const pointer_hit &hit, s_gui_text_widget_extra_large_render_data &data,
+                   const c_gui_widget *skip = nullptr)
 {
+    if (widget == skip || widget->get_type() == _gui_list_widget)
+        return -1;
     if (!widget->should_render(nullptr) || widget->get_animated_state()->color.alpha <= 0.0f)
         return -1;
     if (widget->get_type() == _gui_text_widget) {
@@ -150,7 +154,7 @@ long legend_button(c_gui_widget *widget, const pointer_hit &hit, s_gui_text_widg
     for (auto *child = widget->get_children(); child; child = child->get_next()) {
         if (child->get_type() == _gui_screen_widget)
             continue;
-        const long button = legend_button(child, hit, data);
+        const long button = legend_button(child, hit, data, skip);
         if (button >= 0)
             return button;
     }
@@ -162,7 +166,18 @@ s_gui_text_widget_extra_large_render_data g_legend_data; // the renderer's buffe
 long screen_legend_button(c_gui_screen_widget *screen, const pointer_hit &hit)
 {
     c_gui_widget *legend = screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
-    return legend ? legend_button(legend, hit, g_legend_data) : -1;
+    const long button = legend ? legend_button(legend, hit, g_legend_data) : -1;
+    if (button >= 0)
+        return button;
+    // the screen's other prompts, outside its legend: a lobby's "[X] Edit Game Options", "[Back] Prior Game Stats"
+    for (auto *child = screen->get_children(); child; child = child->get_next()) {
+        if (child->get_type() == _gui_screen_widget)
+            continue;
+        const long other = legend_button(child, hit, g_legend_data, legend);
+        if (other >= 0)
+            return other;
+    }
+    return -1;
 }
 
 // A click on a legend's prompt presses its button, as the controller (or the menu layout's key) would.
