@@ -3905,15 +3905,9 @@ static __forceinline void cache_file_tag_resource_visit_ready_pages(
             visitor->add_element_relocation(handle, page->buffer);
     }
 }
-#if !defined(_XBOX) || defined(__clang__)
-extern "C" void port_resource_runtime_data_release(); // PC: below
-#endif
 // @address 0x1b1658 cache_file_tag_resource_runtime_manager_dispose_from_old_map
 extern "C" void cache_file_tag_resource_runtime_manager_dispose_from_old_map(c_cache_file_tag_resource_runtime_manager_storage *manager)
 {
-#if !defined(_XBOX) || defined(__clang__)
-    port_resource_runtime_data_release();
-#endif
     s_cache_file_runtime_definition_iterator page_iterator;
     s_cache_file_tag_resource_runtime_cache_storage *resource_cache = &manager->m_resource_cache;
     c_cache_file_tag_resource_runtime_thread_access_storage *thread_access = resource_cache ? &resource_cache->m_render_access : NULL;
@@ -4035,127 +4029,6 @@ static __forceinline bool cache_file_tag_resource_flag_test(unsigned short flags
 }
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" void port_write_error(const char *text); // the port's log (halo3.log)
-#endif
-#if !defined(_XBOX) || defined(__clang__)
-// PC: where this map's interop buffer and per-resource runtime data live (set when the map's resources are set up),
-// for port_resource_interop_buffer_valid
-static const char *g_port_interop_lo, *g_port_interop_hi;
-static const s_cache_file_resource_runtime_data_new *g_port_runtime_data;
-static long g_port_runtime_count;
-
-// PC: whether `buffer`, the interop buffer of resource `resource_handle`, lies in the map's interop buffer. The first
-// time one doesn't, logs it and how many entries of the runtime data are bad (a memory overwrite shows as a run).
-static bool port_runtime_entry_bad(long i)
-{
-    const c_basic_buffer<void> *buffers[2] = { &g_port_runtime_data[i].m_interop_buffer, &g_port_runtime_data[i].m_optional_buffer };
-    for (long k = 0; k < 2; k++) {
-        const char *e = (const char *)buffers[k]->m_address;
-        if (buffers[k]->m_size != 0 && (e < g_port_interop_lo || e + buffers[k]->m_size > g_port_interop_hi))
-            return true;
-    }
-    return false;
-}
-
-static void port_log_runtime_entry(long index)
-{
-    if (index < 0 || index >= g_port_runtime_count)
-        return;
-    const unsigned long long *q = (const unsigned long long *)&g_port_runtime_data[index];
-    char text[512];
-    csnzprintf(text, sizeof(text),
-        "port: resources: entry %ld at %p: [-16] %016llx %016llx | %016llx %016llx %016llx %016llx %016llx %016llx | %016llx %016llx\n",
-        index, (const void *)q, q[-2], q[-1], q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
-    port_write_error(text);
-}
-
-// PC: scan the map's runtime data for entries whose interop or optional buffer left the interop buffer; the first time
-// (per map) any did, log which and `when` (the resource just fixed up, or the map's setup)
-static long g_port_runtime_bad_reported;
-extern "C" void port_resource_runtime_data_scan(const char *when, long resource_handle)
-{
-    if (g_port_interop_lo == 0 || g_port_runtime_bad_reported)
-        return;
-    long bad = 0, first = -1, last = -1;
-    for (long i = 0; i < g_port_runtime_count; i++) {
-        if (port_runtime_entry_bad(i)) {
-            bad++;
-            if (first == -1) first = i;
-            last = i;
-        }
-    }
-    if (bad == 0)
-        return;
-    g_port_runtime_bad_reported = 1;
-    char text[256];
-    csnzprintf(text, sizeof(text), "port: resources: %ld runtime data entries bad (first %ld, last %ld) %s %08lx (resource %ld)\n",
-        bad, first, last, when, (unsigned long)resource_handle, (long)(resource_handle & 0xffff) / 2);
-    port_write_error(text);
-    port_log_runtime_entry(first);
-}
-
-// PC: the runtime data is written only while the map's resources are set up; after that its whole pages are made
-// read-only until the map is disposed, so a stray write into it (Waterfall's entry 4135 was being treated as a
-// texture header) stops at the writer and the crash log names it
-extern "C" void port_set_page_protection(void *address, unsigned long size, int access); // runtime/crash_*.c
-static char *g_port_protected_lo, *g_port_protected_hi;
-static void port_runtime_data_protect(bool read_only)
-{
-    if (read_only) {
-        const unsigned long long page = 4096;
-        unsigned long long lo = ((unsigned long long)(size_t)g_port_runtime_data + page - 1) & ~(page - 1);
-        unsigned long long hi = ((unsigned long long)(size_t)(g_port_runtime_data + g_port_runtime_count)) & ~(page - 1);
-        if (g_port_runtime_data == 0 || hi <= lo)
-            return;
-        g_port_protected_lo = (char *)(size_t)lo;
-        g_port_protected_hi = (char *)(size_t)hi;
-        port_set_page_protection(g_port_protected_lo, (unsigned long)(hi - lo), 1); // PORT_ACCESS_READ
-        char text[160];
-        csnzprintf(text, sizeof(text), "port: resources: runtime data %p..%p read-only until the map is disposed\n",
-            (void *)g_port_protected_lo, (void *)g_port_protected_hi);
-        port_write_error(text);
-    } else if (g_port_protected_lo != 0) {
-        port_set_page_protection(g_port_protected_lo, (unsigned long)(g_port_protected_hi - g_port_protected_lo), 2); // READ_WRITE
-        g_port_protected_lo = g_port_protected_hi = 0;
-    }
-}
-
-// PC: the map's resources are being disposed: its runtime data writable again, the checks off
-extern "C" void port_resource_runtime_data_release()
-{
-    port_runtime_data_protect(false);
-    g_port_interop_lo = g_port_interop_hi = 0;
-}
-
-extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const void *address, unsigned long size, bool optional)
-{
-    if (size == 0 || g_port_interop_lo == 0)
-        return true;
-    const char *a = (const char *)address;
-    if (a >= g_port_interop_lo && a + size <= g_port_interop_hi && a + size >= a)
-        return true;
-    static long s_reported = 0;
-    if (s_reported++ < 4) {
-        long bad = 0, first = -1, last = -1;
-        for (long i = 0; i < g_port_runtime_count; i++) {
-            if (port_runtime_entry_bad(i)) {
-                bad++;
-                if (first == -1) first = i;
-                last = i;
-            }
-        }
-        const long index = (resource_handle & 0xffff) / 2; // internal handles: 2 per resource
-        char text[512];
-        csnzprintf(text, sizeof(text),
-            "port: resources: resource %08lx (index %ld of %ld) %s interop buffer %p size %lu outside %p..%p; runtime data at %p, "
-            "%ld entries bad (first %ld, last %ld); its interops skipped\n",
-            (unsigned long)resource_handle, index, g_port_runtime_count, optional ? "optional" : "required", address,
-            (unsigned long)size, (const void *)g_port_interop_lo, (const void *)g_port_interop_hi,
-            (const void *)g_port_runtime_data, bad, first, last);
-        port_write_error(text);
-        port_log_runtime_entry(index);
-    }
-    return false;
-}
 #endif
 // @address 0x3bc4c ??_7s_cache_file_tag_resource_page_reader@@6B@
 
@@ -4431,18 +4304,6 @@ void c_cache_file_tag_resource_runtime_manager::initialize_for_new_map(tag_heade
             (unsigned long)(gestalt->optional_resource_size >> 10),
             manager->m_buffer.m_size >= gestalt->optional_resource_size ? "" : " (optional resources off)");
         port_write_error(text);
-        g_port_interop_lo = (const char *)manager->m_interop_buffer.m_address;
-        g_port_interop_hi = g_port_interop_lo + manager->m_interop_buffer.m_size;
-        g_port_runtime_data = &manager->m_resource_runtime_data[0];
-        g_port_runtime_count = gestalt->resources.count;
-        g_port_runtime_bad_reported = 0;
-        csnzprintf(text, sizeof(text), "port: resources: region %p, runtime data %p (%ld x %lu bytes), interop data %p (%lu bytes)\n",
-            manager->m_region.m_address, (const void *)g_port_runtime_data, g_port_runtime_count,
-            (unsigned long)sizeof(s_cache_file_resource_runtime_data_new), manager->m_interop_buffer.m_address,
-            (unsigned long)manager->m_interop_buffer.m_size);
-        port_write_error(text);
-        port_resource_runtime_data_scan("at the map's setup, before", -1);
-        port_runtime_data_protect(true);
     }
 #endif
 
