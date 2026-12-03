@@ -244,6 +244,17 @@ hl_soft_z :: proc(h: ^H) {
 	frag_w := hl_tmp(h, "float", fmt.tprintf("%s.w", pos))
 	inv_scene := hl_tmp(h, "float", fmt.tprintf("(1.0 / %s) + ((%s - %s.z) * %s.y)", frag_w, depth, pos, sz))
 	s := hl_tmp(h, "float", fmt.tprintf("(%s <= 0.0) ? 1.0 : saturate(((1.0 / %s) - %s) * %s.x)", inv_scene, inv_scene, frag_w, sz))
+	// io.odin soft_z: the soft fresnel from 1 / w's gradient across the card
+	kv := hl_tmp(h, "float4", fmt.tprintf("xe_c[%d]", SOFT_Z_VIEW_REG))
+	inv := hl_tmp(h, "float", fmt.tprintf("1.0 / %s", frag_w))
+	vx := hl_tmp(h, "float", fmt.tprintf("(%s.x * %s.x) + %s.y", g, kv, kv))
+	vy := hl_tmp(h, "float", fmt.tprintf("(%s.y * %s.z) + %s.w", g, kv, kv))
+	ga := hl_tmp(h, "float", fmt.tprintf("(ddx(%s) / xe_pixel_scale.x) / %s.x", inv, kv))
+	gb := hl_tmp(h, "float", fmt.tprintf("(ddy(%s) / xe_pixel_scale.y) / %s.z", inv, kv))
+	gc := hl_tmp(h, "float", fmt.tprintf("%s - ((%s * %s) + (%s * %s))", inv, ga, vx, gb, vy))
+	nv := hl_tmp(h, "float", fmt.tprintf("saturate(abs(%s) / max(length(float3(%s, %s, %s)) * length(float3(%s, %s, 1.0)), 1e-30))", inv, ga, gb, gc, vx, vy))
+	sm := hl_tmp(h, "float", fmt.tprintf("%s * %s * (3.0 - (2.0 * %s))", nv, nv, nv))
+	s = hl_tmp(h, "float", fmt.tprintf("(%s.z >= 0.0) ? (%s * exp2(%s.z * log2(max(%s, 1e-8)))) : %s", sz, s, sz, sm, s))
 	srgb := hl_tmp(h, "float", fmt.tprintf("%s ? %s : 1.0", rgb_too, s))
 	for i in u32(0) ..< 4 {
 		if h.meta.color_outputs & (1 << i) == 0 {continue}

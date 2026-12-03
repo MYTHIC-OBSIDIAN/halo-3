@@ -1,5 +1,6 @@
 // graphicslibxbox/render_method_submit.obj: from the records 0x16ff90 0x170020 0x1711d0 0x1712d0 0x1713f0 0x171508 0x1717a0 0x1718e0 0x171968 0x171f30 0x1722f0 0x172b88 0x172fa8 0x173228 0x1732d8 0x173350 0x173558 0x174830 0x174950 0x174a28 0x174ac0 0x174bf0 0x17a320 0x17a4d8 0x185ff0 0x44e008 0x457368 0x4574c0 0x4579c8 0x457ba0 0x458438 0x45a5f0 0x48d2e0 0x48d3c0
 #include "rasterizer/rasterizer_main_globals.h"
+#include "rasterizer/rasterizer_viewport_state.h"
 #include "rasterizer/rasterizer_device_states.h"
 #include "render/views/player_view_types.h"
 #include "rasterizer/rasterizer_implicit_geometry.h"
@@ -1871,14 +1872,15 @@ extern "C" void render_method_submit_set_extern_sampler(D3DDevice *device, s_ras
 // tag k_soft_z_alpha (the card fades its alpha) or k_soft_z_rgb (additive and premultiplied cards fade their colour
 // too); no retail entry ends with either tag. For such a card this binds the resolved scene depth (the depth the
 // transparent pass's own soft readers use, global_target_z) to sampler k_soft_z_sampler and sets pixel constant
-// k_soft_z_register = (range, 1 / the projection's constant depth term, 0, tag); the device's SetPixelShader clears that
-// constant for whatever shader comes next.
+// k_soft_z_register = (range, 1 / the projection's constant depth term, soft fresnel power or -1, tag) and, for the
+// fresnel, k_soft_z_view_register; the device's SetPixelShader clears k_soft_z_register for whatever shader comes next.
 extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_definition *postprocess)
 {
     const float k_soft_z_alpha = 1048577.0f;
     const float k_soft_z_rgb = 2097153.0f;
     const long k_soft_z_sampler = 15;
     const long k_soft_z_register = 247;
+    const long k_soft_z_view_register = 246;
     const long count = postprocess->real_constants.count();
     if (count <= 0)
         return;
@@ -1897,10 +1899,30 @@ extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_de
         view = g_view_stack[c_view::get_current_stack_level()];
     if (!view)
         view = c_player_view::get_current();
-    const float e = view->get_rasterizer_projection()->projection_matrix[3][2];
+    const float (*projection)[4] = view->get_rasterizer_projection()->projection_matrix;
+    const float e = projection[3][2];
     if (e == 0.0f)
         return;
-    const float soft_z[4] = {entry->n[0], 1.0f / e, 0.0f, entry->n[3]};
+    // the soft fresnel (power in z, below 0 none): the shader finds the card's normal from how 1 / w changes across the
+    // screen, against the view direction of each pixel, which k_soft_z_view_register gives from the guest pixel: a
+    // pixel's view direction is (x', y', 1), x' = (x_ndc - centre_x) / scale_x = gx * k.x + k.y, y' = gy * k.z + k.w
+    // (the viewport's pixels to normalized device coordinates, y up, through the projection's scale and centre)
+    const rectangle2d &viewport = g_rasterizer_last_rectangles.viewport;
+    const float width = (float)(viewport.x1 - viewport.x0);
+    const float height = (float)(viewport.y1 - viewport.y0);
+    const float scale_x = projection[0][0], scale_y = projection[1][1];
+    float fresnel = entry->n[1];
+    if (width <= 0.0f || height <= 0.0f || scale_x == 0.0f || scale_y == 0.0f)
+        fresnel = -1.0f;
+    else
+    {
+        const float centre_x = -projection[2][0], centre_y = -projection[2][1];
+        const float view[4] = {
+            2.0f / (width * scale_x), (-1.0f - 2.0f * (float)viewport.x0 / width - centre_x) / scale_x,
+            -2.0f / (height * scale_y), (1.0f + 2.0f * (float)viewport.y0 / height - centre_y) / scale_y};
+        c_rasterizer::get_device()->SetPixelShaderConstantF(k_soft_z_view_register, view, 1);
+    }
+    const float soft_z[4] = {entry->n[0], 1.0f / e, fresnel, entry->n[3]};
     c_rasterizer::get_device()->SetPixelShaderConstantF(k_soft_z_register, soft_z, 1);
 }
 // @address 0x73a278 g_trilinear_threshold

@@ -463,6 +463,31 @@ soft_z :: proc(t: ^T) {
 	frag_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), inv_frag)
 	s := ext(b, t.t_f, .NClamp, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, scene_w, frag_w), rng), const_f32(b, 0), const_f32(b, 1))
 	s = select(b, t.t_f, far, const_f32(b, 1), s)
+	// the soft fresnel (power sz.z, below 0 none): pow(smoothstep(|N.V|), power), Halo Online's, with the card's normal
+	// from 1 / w, a linear function of the view direction (x', y', 1) across a flat card (SOFT_Z_VIEW_REG maps the guest
+	// pixel to x', y'): its gradient there (a, b, c) is the normal, and N.V = (1 / w) / (|(a, b, c)| |(x', y', 1)|)
+	kv: u32
+	if t.abi6 {
+		t.meta.module_meta.direct_float_mask[SOFT_Z_VIEW_REG >> 5] |= 1 << (SOFT_Z_VIEW_REG & 31)
+		kv = load_float_row(t, const_u32(b, SOFT_Z_VIEW_REG))
+	} else {
+		kv = load(b, t.t_v4, access(b, type_ptr(b, .Uniform, t.t_v4), t.u_float, const_u32(b, 0), const_u32(b, SOFT_Z_VIEW_REG)))
+	}
+	kx := extract(b, t.t_f, kv, 0)
+	kz := extract(b, t.t_f, kv, 2)
+	vx := arith(b, .FAdd, t.t_f, arith(b, .FMul, t.t_f, extract(b, t.t_f, g, 0), kx), extract(b, t.t_f, kv, 1))
+	vy := arith(b, .FAdd, t.t_f, arith(b, .FMul, t.t_f, extract(b, t.t_f, g, 1), kz), extract(b, t.t_f, kv, 3))
+	ga := arith(b, .FDiv, t.t_f, arith(b, .FDiv, t.t_f, op1(b, .DPdx, t.t_f, inv_frag), extract(b, t.t_f, sc, 0)), kx)
+	gb := arith(b, .FDiv, t.t_f, arith(b, .FDiv, t.t_f, op1(b, .DPdy, t.t_f, inv_frag), extract(b, t.t_f, sc, 1)), kz)
+	gc := arith(b, .FSub, t.t_f, inv_frag, arith(b, .FAdd, t.t_f, arith(b, .FMul, t.t_f, ga, vx), arith(b, .FMul, t.t_f, gb, vy)))
+	nl := ext(b, t.t_f, .Length, op1(b, .CompositeConstruct, b.t_vec[3], ga, gb, gc))
+	vl := ext(b, t.t_f, .Length, op1(b, .CompositeConstruct, b.t_vec[3], vx, vy, const_f32(b, 1)))
+	nv := arith(b, .FDiv, t.t_f, ext(b, t.t_f, .FAbs, inv_frag), ext(b, t.t_f, .FMax, arith(b, .FMul, t.t_f, nl, vl), const_f32(b, 1e-30)))
+	nv = ext(b, t.t_f, .NClamp, nv, const_f32(b, 0), const_f32(b, 1))
+	sm := arith(b, .FMul, t.t_f, arith(b, .FMul, t.t_f, nv, nv), arith(b, .FSub, t.t_f, const_f32(b, 3), arith(b, .FMul, t.t_f, const_f32(b, 2), nv)))
+	power := extract(b, t.t_f, sz, 2)
+	fr := ext(b, t.t_f, .Exp2, arith(b, .FMul, t.t_f, power, ext(b, t.t_f, .Log2, ext(b, t.t_f, .FMax, sm, const_f32(b, 1e-8)))))
+	s = select(b, t.t_f, op1(b, .FOrdGreaterThanEqual, t.t_b, power, const_f32(b, 0)), arith(b, .FMul, t.t_f, s, fr), s)
 	srgb := select(b, t.t_f, rgb_too, s, const_f32(b, 1))
 	scale := op1(b, .CompositeConstruct, t.t_v4, srgb, srgb, srgb, s)
 	for i in u32(0) ..< 4 {
