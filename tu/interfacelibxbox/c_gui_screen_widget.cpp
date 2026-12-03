@@ -646,8 +646,12 @@ bool c_gui_screen_widget::get_string_by_string_id(long string_id, c_static_wchar
         string->print(L"Classic");
         return true;
     }
-    if (string_id == k_port_string_id_button_layout_classic_description) { // ... and description
-        string->print(L"For veterans of the trilogy.");
+    if (string_id == k_port_string_id_button_layout_classic_description) { // ... and description: the Controls
+        // pane's "Current Setting: ..." (its strings hold button_layout_description), else the Button Layout pane's
+        const bool controls_pane = m_core_definition.string_list_index != -1 &&
+                                   multilingual_unicode_string_list_test_string(m_core_definition.string_list_index, 0x25b3);
+        string->print(controls_pane ? L"Classic. This is the default button configuration from Halo 1 and 2."
+                                    : L"For veterans of the trilogy.");
         return true;
     }
 #endif
