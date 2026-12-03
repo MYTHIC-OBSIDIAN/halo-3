@@ -1079,6 +1079,102 @@ static __forceinline void user_interface_text_apply_origin(c_rasterizer_draw_str
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static bool legend_label_at(const wchar_t *text, const wchar_t *label)
+{
+    for (; *label; ++text, ++label) {
+        wchar_t a = *text, b = *label;
+        if (a >= L'a' && a <= L'z') a -= L'a' - L'A';
+        if (b >= L'a' && b <= L'z') b -= L'a' - L'A';
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+// The button prompts of a menu legend's text ("[Enter] Select  [Esc] Back"): where each starts (its key: the menu
+// layout's, or the controller's glyph) and its button's glyph index (0 A, 1 B, ... 15 the right stick's button).
+static long legend_prompts(const wchar_t *text, long starts[16], long buttons[16])
+{
+    wchar_t labels[16][32];
+    const int saved_mode = g_kbm_glyphs_mode;
+    g_kbm_glyphs_mode = 1;
+    for (long i = 0; i < 16; i++)
+        if (!format_kbm_static_glyph(_ui_character_a_button + i, labels[i], 32))
+            labels[i][0] = 0;
+    g_kbm_glyphs_mode = saved_mode;
+    long count = 0;
+    for (long pos = 0; text[pos] != 0 && text[pos] != (wchar_t)0xE406 && count < 16;) {
+        long button = -1, length = 0;
+        if (text[pos] >= _ui_character_a_button && text[pos] <= _ui_character_right_thumb) {
+            button = text[pos] - _ui_character_a_button;
+            length = 1;
+        } else if (text[pos] == L'[') {
+            for (long i = 0; i < 16 && button < 0; i++)
+                if (labels[i][0] && legend_label_at(text + pos, labels[i])) {
+                    button = i;
+                    length = (long)wcslen(labels[i]);
+                }
+        }
+        if (button >= 0) {
+            starts[count] = pos;
+            buttons[count++] = button;
+            pos += length;
+        } else {
+            pos++;
+        }
+    }
+    return count;
+}
+
+// The legend prompt under the menu pointer (ui_mouse.cpp sets it each frame, the renderer reads it): drawn tinted.
+// Its text and bounds name the text widget; a torn read only fails to match.
+static struct
+{
+    volatile long valid;
+    float x0, y0, x1, y1; // the text's render bounds
+    long button;
+    wchar_t text[256];
+} g_legend_hover;
+
+void user_interface_text_legend_hover_set(const s_gui_text_widget_extra_large_render_data *data, long button)
+{
+    if (!data || button < 0) {
+        __atomic_store_n(&g_legend_hover.valid, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    if (__atomic_load_n(&g_legend_hover.valid, __ATOMIC_ACQUIRE) && g_legend_hover.button == button &&
+        g_legend_hover.x0 == data->bounds.x0 && g_legend_hover.y0 == data->bounds.y0 &&
+        g_legend_hover.x1 == data->bounds.x1 && g_legend_hover.y1 == data->bounds.y1 &&
+        wcsncmp(g_legend_hover.text, data->text, 256) == 0)
+        return;
+    __atomic_store_n(&g_legend_hover.valid, 0, __ATOMIC_RELEASE);
+    g_legend_hover.x0 = data->bounds.x0;
+    g_legend_hover.y0 = data->bounds.y0;
+    g_legend_hover.x1 = data->bounds.x1;
+    g_legend_hover.y1 = data->bounds.y1;
+    g_legend_hover.button = button;
+    long i = 0;
+    for (; i < 255 && data->text[i]; i++)
+        g_legend_hover.text[i] = data->text[i];
+    g_legend_hover.text[i] = 0;
+    __atomic_store_n(&g_legend_hover.valid, 1, __ATOMIC_RELEASE);
+}
+
+// The hovered prompt's button if this text is the hovered legend, else -1.
+static long legend_hovered_button(const s_gui_text_widget_extra_large_render_data *data)
+{
+    if (!__atomic_load_n(&g_legend_hover.valid, __ATOMIC_ACQUIRE))
+        return -1;
+    const long button = g_legend_hover.button;
+    if (g_legend_hover.x0 != data->bounds.x0 || g_legend_hover.y0 != data->bounds.y0 ||
+        g_legend_hover.x1 != data->bounds.x1 || g_legend_hover.y1 != data->bounds.y1 ||
+        wcsncmp(g_legend_hover.text, data->text, 256) != 0)
+        return -1;
+    return __atomic_load_n(&g_legend_hover.valid, __ATOMIC_ACQUIRE) ? button : -1;
+}
+#endif
+
 // match: 0x492c20: inline_depth(0) keeps c_draw_string::set_shadow_color a call; default depth inlines it
 #pragma inline_depth(0)
 // @address 0x492c20 user_interface_text_render
@@ -1160,22 +1256,71 @@ extern "C" void user_interface_text_render(const s_user_interface_text_render_da
         return;
     }
 
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the legend prompt under the menu pointer, very slightly blue (its key and its words): the line drawn in three
+    // pieces, each where it lies in the whole line
+    const long hovered = legend_hovered_button(static_cast<const s_gui_text_widget_extra_large_render_data *>(data));
+    if (hovered >= 0 && data->rotation == 0.0f)
+    {
+        long starts[16], buttons[16];
+        const long count = legend_prompts(text, starts, buttons);
+        long k = 0;
+        while (k < count && buttons[k] != hovered)
+            ++k;
+        const long length = (long)wcslen(text);
+        rectangle2d line, left_line, piece;
+        if (k < count && length < 1024 && draw.compute_wchar_string_bounds(&cache, text, &line, 0))
+        {
+            long first = starts[k], last = k + 1 < count ? starts[k + 1] : length;
+            while (last > first && (text[last - 1] == L' ' || text[last - 1] == (wchar_t)0xa0))
+                --last;
+            const e_text_justification justification = draw.m_justification;
+            draw.m_justification = _text_justification_left;
+            if (draw.compute_wchar_string_bounds(&cache, text, &left_line, 0))
+            {
+                const float shift = (float)(line.x0 - left_line.x0);
+                wchar_t part[1024];
+                const long cuts[4] = { 0, first, last, length };
+                for (long p = 0; p < 3; p++)
+                {
+                    if (cuts[p + 1] <= cuts[p])
+                        continue;
+                    float x = 0.0f;
+                    if (cuts[p] > 0)
+                    {
+                        for (long i = 0; i < cuts[p]; i++)
+                            part[i] = text[i];
+                        part[cuts[p]] = 0;
+                        if (draw.compute_wchar_string_bounds(&cache, part, &piece, 0))
+                            x = (float)(piece.x1 - left_line.x0);
+                    }
+                    for (long i = cuts[p]; i < cuts[p + 1]; i++)
+                        part[i - cuts[p]] = text[i];
+                    part[cuts[p + 1] - cuts[p]] = 0;
+                    real_rectangle2d piece_bounds = bounds;
+                    piece_bounds.x0 += shift + x;
+                    real_argb_color tint;
+                    pixel32_to_real_argb_color(data->color, &tint);
+                    if (p == 1)
+                    {
+                        tint.rgb.red *= 0.82f;
+                        tint.rgb.green *= 0.9f;
+                        tint.rgb.blue = tint.rgb.blue * 0.85f + 0.15f;
+                    }
+                    draw.set_color_deprecated(&tint, true);
+                    user_interface_text_set_real_bounds(&draw, &piece_bounds, &clip);
+                    draw.c_draw_string::draw(&cache, part);
+                }
+                return;
+            }
+            draw.m_justification = justification;
+        }
+    }
+#endif
     draw.c_draw_string::draw(&cache, text);
 }
 
 #if !defined(_XBOX) || defined(__clang__)
-static bool legend_label_at(const wchar_t *text, const wchar_t *label)
-{
-    for (; *label; ++text, ++label) {
-        wchar_t a = *text, b = *label;
-        if (a >= L'a' && a <= L'z') a -= L'a' - L'A';
-        if (b >= L'a' && b <= L'z') b -= L'a' - L'A';
-        if (a != b)
-            return false;
-    }
-    return true;
-}
-
 // PC: the button prompt of a menu legend's text ("[Enter] Select  [Esc] Back") at (x, y), in the pixels of the window
 // the text renders in (its render data's bounds): the controller button's glyph index (0 A, 1 B, ... 15 the right
 // stick's button), or -1. A prompt reaches from its key (the menu layout's, or the controller's glyph) to the next
@@ -1183,35 +1328,8 @@ static bool legend_label_at(const wchar_t *text, const wchar_t *label)
 long user_interface_text_legend_button_at(const s_gui_text_widget_extra_large_render_data *data, float x, float y)
 {
     const wchar_t *text = data->text;
-    wchar_t labels[16][32];
-    const int saved_mode = g_kbm_glyphs_mode;
-    g_kbm_glyphs_mode = 1;
-    for (long i = 0; i < 16; i++)
-        if (!format_kbm_static_glyph(_ui_character_a_button + i, labels[i], 32))
-            labels[i][0] = 0;
-    g_kbm_glyphs_mode = saved_mode;
-
-    long starts[16], buttons[16], count = 0;
-    for (long pos = 0; text[pos] != 0 && text[pos] != (wchar_t)0xE406 && count < 16;) {
-        long button = -1, length = 0;
-        if (text[pos] >= _ui_character_a_button && text[pos] <= _ui_character_right_thumb) {
-            button = text[pos] - _ui_character_a_button;
-            length = 1;
-        } else if (text[pos] == L'[') {
-            for (long i = 0; i < 16 && button < 0; i++)
-                if (labels[i][0] && legend_label_at(text + pos, labels[i])) {
-                    button = i;
-                    length = (long)wcslen(labels[i]);
-                }
-        }
-        if (button >= 0) {
-            starts[count] = pos;
-            buttons[count++] = button;
-            pos += length;
-        } else {
-            pos++;
-        }
-    }
+    long starts[16], buttons[16];
+    const long count = legend_prompts(text, starts, buttons);
     if (count == 0)
         return -1;
 
@@ -1256,6 +1374,7 @@ long user_interface_text_legend_button_at(const s_gui_text_widget_extra_large_re
     return result;
 }
 #endif
+
 
 static __forceinline void user_interface_text_copy(wchar_t *destination, const wchar_t *source, long capacity)
 {

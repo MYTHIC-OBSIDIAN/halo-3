@@ -953,10 +953,12 @@ static void mouse_capture_follow(void)
                      !__atomic_load_n(&g_w.frame_held, __ATOMIC_ACQUIRE);
     if (__atomic_exchange_n(&g_w.clip_stale, 0, __ATOMIC_ACQ_REL))
         g_w.captured = -1; // focus lost, the window moved or resized: confined again (or not) below
+    // the pointer is hidden too while a controller was the last input (it shows again when the mouse moves)
+    const int hide = want || (__atomic_load_n(&g_w.focused, __ATOMIC_ACQUIRE) && !port_input_last_source_is_kbm());
+    if (__atomic_exchange_n(&g_w.cursor_hidden, hide, __ATOMIC_ACQ_REL) != hide)
+        g_w.PostMessageA(g_w.window, W_WM_APP_CURSOR, 0, 0);
     if (want != g_w.captured) {
         g_w.captured = want;
-        if (__atomic_exchange_n(&g_w.cursor_hidden, want, __ATOMIC_ACQ_REL) != want)
-            g_w.PostMessageA(g_w.window, W_WM_APP_CURSOR, 0, 0);
         w_rect client;
         if (g_w.ClipCursor != 0 && want && g_w.GetClientRect != 0 && g_w.GetClientRect(g_w.window, &client)) {
             w_point corners[2] = { { client.left, client.top }, { client.right, client.bottom } };

@@ -3,7 +3,7 @@
   "scenario": "s3d_turf",
   "name": "Icebox",
   "map_id": 31,
-  "description": "Downtown Tyumen’s frigid and cloistered Precinct 13 offers and ideal context for urban combat training. 4-10 players.",
+  "description": "Downtown Tyumen’s frigid and cloistered Precinct 13 offers and ideal context for urban combat training. 4-10 players",
   "picture": "/mnt/user-data/uploads/66072c9c-image.webp",
   "min_players": 4,
   "max_players": 10
@@ -12,7 +12,7 @@
   "scenario": "s3d_avalanche",
   "name": "Diamondback",
   "map_id": 705,
-  "description": "Hot winds blow over what should be a dead moon. A reminder of the power the Forerunners once wielded. 6-16 players.",
+  "description": "Hot winds blow over what should be a dead moon. A reminder of the power the Forerunners once wielded. 6-16 players",
   "picture": "/mnt/user-data/uploads/46b2ac82-image.png",
   "min_players": 6,
   "max_players": 16
@@ -21,7 +21,7 @@
   "scenario": "s3d_edge",
   "name": "Edge",
   "map_id": 703,
-  "description": "The remote frontier world of Partition has provided this ancient databank with the safety of seclusion. 6-16 players.",
+  "description": "The remote frontier world of Partition has provided this ancient databank with the safety of seclusion. 6-16 players",
   "picture": "/mnt/user-data/uploads/a401aac4-image.webp",
   "min_players": 6,
   "max_players": 16
@@ -30,7 +30,7 @@
   "scenario": "s3d_lockout",
   "name": "Lockup",
   "map_id": 711,
-  "description": "As a prerequisite of the Conservation Measure, research platforms were restricted to the remote fringes. 4-12 players.",
+  "description": "As a prerequisite of the Conservation Measure, research platforms were restricted to the remote fringes. 4-12 players",
   "picture": "/mnt/user-data/uploads/b0eb9b3f-image.png",
   "min_players": 4,
   "max_players": 12
@@ -39,7 +39,7 @@
   "scenario": "s3d_reactor",
   "name": "Reactor",
   "map_id": 700,
-  "description": "Being constructed just prior to the Invasion, its builders had to evacuate before it was completed. 6-16 players.",
+  "description": "Being constructed just prior to the Invasion, its builders had to evacuate before it was completed. 6-16 players",
   "picture": "/mnt/user-data/uploads/b0e0f698-image.png",
   "min_players": 6,
   "max_players": 16
@@ -48,7 +48,7 @@
   "scenario": "s3d_sky_bridgenew",
   "name": "Skybridge",
   "map_id": 709,
-  "description": "Seongnam’s state-of-the-art clinics and labs contain knowledge worth dying for. 8-16 players.",
+  "description": "Seongnam’s state-of-the-art clinics and labs contain knowledge worth dying for. 8-16 players",
   "picture": "/mnt/user-data/uploads/fe7f1971-image.png",
   "min_players": 8,
   "max_players": 16
@@ -57,7 +57,7 @@
   "scenario": "s3d_waterfall",
   "name": "Waterfall",
   "map_id": 706,
-  "description": "The UNSC constructed many secret holdfasts during the final years of the Covenant War. 6-12 players.",
+  "description": "The UNSC constructed many secret holdfasts during the final years of the Covenant War. 6-12 players",
   "picture": "/mnt/user-data/uploads/29723ef2-image.webp",
   "min_players": 6,
   "max_players": 12

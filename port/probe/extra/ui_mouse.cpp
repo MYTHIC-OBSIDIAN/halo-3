@@ -24,6 +24,7 @@
 #include "xam/xam_ui.h"
 
 long user_interface_text_legend_button_at(const s_gui_text_widget_extra_large_render_data *data, float x, float y);
+void user_interface_text_legend_hover_set(const s_gui_text_widget_extra_large_render_data *data, long button);
 
 namespace {
 
@@ -135,12 +136,12 @@ bool handle_tab_title(c_gui_screen_widget *screen, const pointer_hit &hit, port_
 
 // The button prompt of the screen's legend ("[Enter] Select  [Esc] Back") under the pointer: the controller button's
 // glyph index (0 A, 1 B, ... 15 the right stick's button), or -1.
-long legend_button(c_gui_widget *widget, const pointer_hit &hit)
+// (the text widget's render data, its text included, in `data`)
+long legend_button(c_gui_widget *widget, const pointer_hit &hit, s_gui_text_widget_extra_large_render_data &data)
 {
     if (!widget->should_render(nullptr) || widget->get_animated_state()->color.alpha <= 0.0f)
         return -1;
     if (widget->get_type() == _gui_text_widget) {
-        static s_gui_text_widget_extra_large_render_data data; // the renderer's buffer for any text widget's text
         widget->assemble_render_data(&data, &hit.viewport, _controller0, true, true, true);
         const long button = user_interface_text_legend_button_at(&data, hit.point.x, hit.point.y);
         if (button >= 0)
@@ -149,18 +150,25 @@ long legend_button(c_gui_widget *widget, const pointer_hit &hit)
     for (auto *child = widget->get_children(); child; child = child->get_next()) {
         if (child->get_type() == _gui_screen_widget)
             continue;
-        const long button = legend_button(child, hit);
+        const long button = legend_button(child, hit, data);
         if (button >= 0)
             return button;
     }
     return -1;
 }
 
+s_gui_text_widget_extra_large_render_data g_legend_data; // the renderer's buffer for any text widget's text
+
+long screen_legend_button(c_gui_screen_widget *screen, const pointer_hit &hit)
+{
+    c_gui_widget *legend = screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
+    return legend ? legend_button(legend, hit, g_legend_data) : -1;
+}
+
 // A click on a legend's prompt presses its button, as the controller (or the menu layout's key) would.
 bool handle_legend(c_gui_screen_widget *screen, const pointer_hit &hit)
 {
-    c_gui_widget *legend = screen->m_current_display_group_widgets[c_gui_screen_widget::_display_group_type_button_key];
-    const long button = legend ? legend_button(legend, hit) : -1;
+    const long button = screen_legend_button(screen, hit);
     if (button < 0)
         return false;
     switch (button) {
@@ -244,7 +252,23 @@ void port_ui_mouse_tick()
         !screen->transitioning_out() && !screen->m_reload_next_frame;
     previous_screen = index;
     port_ui_mouse_event event;
-    while (screen && port_input_next_ui_mouse_event(&event))
+    static port_ui_mouse_event pointer = {};
+    static bool pointer_known = false;
+    while (screen && port_input_next_ui_mouse_event(&event)) {
+        pointer = event;
+        pointer_known = true;
         if (ready && handle_pointer(screen, window, event))
             break;
+    }
+    // the legend prompt under the pointer is drawn very slightly blue (while the mouse is the last input)
+    long hovered = -1;
+    if (ready && pointer_known && port_input_last_source_is_kbm()) {
+        c_font_cache_scope_lock render_lock;
+        pointer_hit hit;
+        if (locate_pointer(pointer, window, hit))
+            hovered = screen_legend_button(screen, hit);
+        user_interface_text_legend_hover_set(hovered >= 0 ? &g_legend_data : nullptr, hovered);
+    } else {
+        user_interface_text_legend_hover_set(nullptr, -1);
+    }
 }
