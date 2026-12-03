@@ -204,6 +204,8 @@ typedef struct {
     int kbm_slot;                              // the Keyboard & Mouse page: the selected binding's input shown and
                                                // captured, 0 the primary, 1 the alternate (left / right)
     int signin_user;                           // player slot (0..3) being edited by PAGE_SIGNIN/CREATE/LIVE_CONNECT, -1 own
+    int achievement_filter;                    // the Achievements page shows (Y): k_achievement_filters
+    int achievement_sort;                      // ... in the order (D-pad left / right): k_achievement_sorts
 } guide_pane;
 
 static const char *const k_review_choices[] = {
@@ -962,7 +964,7 @@ static const guide_setting_row k_setting_rows[] = {
       { "30", "60", "120", "144", "240", "0" }, { "30", "60", "120", "144", "240", "Uncapped" } },
     { PORT_SETTING_VSYNC, "VSync", "Waits for the display's refresh. Auto: on at 30 FPS, off above.",
       { "auto", "1", "0" }, { "Auto", "On", "Off" } },
-    { PORT_SETTING_HD_TEXT, "HD Text", "Use high-resolution fonts in menus and the Guide when available.",
+    { PORT_SETTING_HD_TEXT, "High Res Assets", "High-resolution fonts, button icons and game type icons in menus and the Guide.",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
       { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },
@@ -1351,6 +1353,51 @@ void port_guide_set_main_menu(int main_menu)
     g_guide_main_menu = main_menu != 0;
 }
 
+// The Achievements page: Y shows all, the unlocked or the locked; the D-pad's left and right sort them by the date
+// unlocked (the newest first, then the locked in the game's order, as the console's Guide listed them) or by gamerscore
+// (the highest first).
+static const char *const k_achievement_filters[3] = { "All", "Unlocked", "Locked" };
+static const char *const k_achievement_sorts[2] = { "Date Unlocked", "Gamerscore" };
+
+// Whether achievement `a` goes before `b` in `sort`'s order.
+static int achievement_before(int sort, const guide_achievement *a, int ai, const guide_achievement *b, int bi)
+{
+    if (sort == 1) {
+        if (a->gamerscore != b->gamerscore)
+            return a->gamerscore > b->gamerscore;
+    } else {
+        if ((a->earned != 0) != (b->earned != 0))
+            return a->earned != 0;
+        if (a->earned) {
+            const unsigned long long at = ((unsigned long long)a->earned_high << 32) | a->earned_low;
+            const unsigned long long bt = ((unsigned long long)b->earned_high << 32) | b->earned_low;
+            if (at != bt)
+                return at > bt;
+        }
+    }
+    return ai < bi;
+}
+
+// The indices of the achievements pane `pane` shows, in its order; returns how many.
+static int achievement_order(const guide_pane *pane, int order[GUIDE_ITEMS])
+{
+    const int filter = pane->achievement_filter % 3, sort = pane->achievement_sort % 2;
+    int count = 0;
+    for (unsigned long i = 0; i < g_guide.achievement_count && count < GUIDE_ITEMS; i++) {
+        const int earned = g_guide.achievements[i].earned != 0;
+        if ((filter == 1 && !earned) || (filter == 2 && earned))
+            continue;
+        int at = count++;
+        while (at > 0 && achievement_before(sort, &g_guide.achievements[i], (int)i,
+                                            &g_guide.achievements[order[at - 1]], order[at - 1])) {
+            order[at] = order[at - 1];
+            at--;
+        }
+        order[at] = (int)i;
+    }
+    return count;
+}
+
 static int build_level_items(int pane_index, const guide_level *level, guide_item *items)
 {
     __builtin_memset(items, 0, sizeof(guide_item) * GUIDE_ITEMS);
@@ -1466,9 +1513,13 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         break;
     case PAGE_BLADE:
         if (level->blade == GUIDE_BLADE_ACHIEVEMENTS && achievements_current(pane_index)) {
-            for (unsigned long i = 0; i < g_guide.achievement_count && count < GUIDE_ITEMS; i++) {
+            int order[GUIDE_ITEMS];
+            const int shown = achievement_order(pane, order);
+            for (int k = 0; k < shown && count < GUIDE_ITEMS; k++) {
+                const unsigned long i = (unsigned long)order[k];
                 guide_item *item = &items[count++];
                 item->id = ITEM_INFO;
+                item->arg = i;
                 item->image_id = g_guide.achievements[i].image_id;
                 copy(item->text, GUIDE_LABEL, g_guide.achievements[i].label);
                 append_number(item->detail, GUIDE_LABEL, g_guide.achievements[i].gamerscore);
@@ -1676,6 +1727,14 @@ static void blade_text(int pane_index, int blade, guide_view_pane *view)
             append(view->body, GUIDE_TEXT, " of ");
             append_number(view->body, GUIDE_TEXT, total);
             append(view->body, GUIDE_TEXT, " G");
+            const guide_pane *pane = &g_guide.panes[pane_index];
+            append(view->body, GUIDE_TEXT, "\nShowing ");
+            append(view->body, GUIDE_TEXT, k_achievement_filters[pane->achievement_filter % 3]);
+            append(view->body, GUIDE_TEXT, ", by ");
+            append(view->body, GUIDE_TEXT, k_achievement_sorts[pane->achievement_sort % 2]);
+            int order[GUIDE_ITEMS];
+            if (achievement_order(pane, order) == 0)
+                append(view->body, GUIDE_TEXT, pane->achievement_filter == 1 ? "\nNone unlocked yet." : "\nAll unlocked.");
         }
         break;
     case GUIDE_BLADE_FRIENDS:
@@ -1879,8 +1938,8 @@ static void pane_view(int pane_index, guide_view_pane *view)
         else if (!item->enabled && item->why != 0)
             copy(view->hint, sizeof(view->hint), item->why);
         else if (level->page == PAGE_BLADE && level->blade == GUIDE_BLADE_ACHIEVEMENTS &&
-                 (unsigned long)view->selected < g_guide.achievement_count) {
-            const guide_achievement *achievement = &g_guide.achievements[view->selected];
+                 items[view->selected].arg < g_guide.achievement_count) {
+            const guide_achievement *achievement = &g_guide.achievements[items[view->selected].arg];
             copy(view->hint, sizeof(view->hint), achievement->earned ? "Unlocked. " : "Locked. ");
             append(view->hint, sizeof(view->hint), achievement->description);
         }
@@ -2785,6 +2844,24 @@ static int osk_pad_key(int pane_index, int key, unsigned long *character, int *s
     }
 }
 
+// The Achievements page's Y (`step` 0: the next filter) and D-pad left / right (`step` -1 / 1: the sort before or
+// after): 1 when pane `pane_index` shows that page (the list back at its top), else 0.
+static int achievements_key(int pane_index, int step, guide_effects *fx)
+{
+    guide_pane *pane = &g_guide.panes[pane_index];
+    guide_level *level = pane_level(pane);
+    if (level->page != PAGE_BLADE || level->blade != GUIDE_BLADE_ACHIEVEMENTS || !achievements_current(pane_index))
+        return 0;
+    if (step == 0)
+        pane->achievement_filter = (pane->achievement_filter + 1) % 3;
+    else
+        pane->achievement_sort = (pane->achievement_sort + 1) % 2; // two orders: either way swaps them
+    level->selected = 0;
+    pane->notice[0] = 0;
+    changed(fx);
+    return 1;
+}
+
 // A key (guide_key, or a controller's button as one: `keyboard` 0) for pane `pane_index`, with the sound Halo 3's
 // window manager plays for its input when it did something (window_manager_play_input_sound; guide.h).
 static void act(int pane_index, int key, unsigned long character, int keyboard, guide_effects *fx)
@@ -2906,7 +2983,9 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
     case GUIDE_KEY_RIGHT:
     {
         const int setting_sound = setting_key(pane_index, key == GUIDE_KEY_LEFT ? -1 : 1, fx);
-        if (setting_sound != -2) { // the Settings page: the selected setting's value
+        if (setting_sound == -2 && achievements_key(pane_index, key == GUIDE_KEY_LEFT ? -1 : 1, fx)) {
+            sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION; // the Achievements page: its order
+        } else if (setting_sound != -2) { // the Settings page: the selected setting's value
             sound = setting_sound;
         } else if (keyboard) { // the panes side by side
             if (next_pane(key == GUIDE_KEY_LEFT ? -1 : 1, fx))
@@ -2921,8 +3000,14 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
     case GUIDE_KEY_VALUE_NEXT: {
         const int setting_sound = setting_key(pane_index, key == GUIDE_KEY_VALUE_PREVIOUS ? -1 : 1, fx);
         sound = setting_sound != -2 ? setting_sound : -1;
+        if (setting_sound == -2 && achievements_key(pane_index, key == GUIDE_KEY_VALUE_PREVIOUS ? -1 : 1, fx))
+            sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION; // a click on the Achievements page's Sort hint
         break;
     }
+    case OSK_SHIFT: // Y (outside the keyboards and the sign-in grid)
+        if (achievements_key(pane_index, 0, fx))
+            sound = GUIDE_SOUND_Y_BUTTON; // the Achievements page: its filter
+        break;
     case GUIDE_KEY_PREVIOUS_TAB:
     case GUIDE_KEY_NEXT_TAB:
         if (switch_tab(pane_index, key == GUIDE_KEY_PREVIOUS_TAB ? -1 : 1, keyboard, fx))

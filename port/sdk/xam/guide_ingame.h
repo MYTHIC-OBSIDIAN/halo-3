@@ -44,6 +44,8 @@ enum guide_ingame_target {
     GUIDE_TARGET_NEXT_TAB,     // the RB hint: the blade after (Tab)
     GUIDE_TARGET_VALUE_PREVIOUS, // a selected setting's left mark: its value before (an item's: hovering selects it)
     GUIDE_TARGET_VALUE_NEXT,     // ... right mark: its value after
+    GUIDE_TARGET_FILTER,         // the Achievements page's "Filter" hint: Y
+    GUIDE_TARGET_SORT,           // ... its "Sort" hint: the D-pad's right
 };
 
 #define GUIDE_INGAME_HITS 160

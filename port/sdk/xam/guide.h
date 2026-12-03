@@ -295,6 +295,7 @@ enum guide_sound {
     GUIDE_SOUND_HORIZONTAL_NAVIGATION = 2,
     GUIDE_SOUND_A_BUTTON = 3,
     GUIDE_SOUND_B_BUTTON = 4,
+    GUIDE_SOUND_Y_BUTTON = 6,
     GUIDE_SOUND_START_BUTTON = 7,
     GUIDE_SOUND_LEFT_BUMPER = 9,
     GUIDE_SOUND_RIGHT_BUMPER = 10,
@@ -327,10 +328,11 @@ typedef struct guide_achievement {
     unsigned int id, gamerscore;
     unsigned int image_id;          // SPA image ID, 0 for none
     int earned;
+    unsigned int earned_low, earned_high; // when it was earned (a FILETIME's halves: 100 ns since 1601, UTC), 0 not
     char label[GUIDE_LABEL];        // UTF-8
     char description[GUIDE_LABEL * 3];
 } guide_achievement;
-typedef char guide_achievement_layout[sizeof(guide_achievement) == 272 ? 1 : -1]; // no 64-bit member: alike in both ABIs
+typedef char guide_achievement_layout[sizeof(guide_achievement) == 280 ? 1 : -1]; // no 64-bit member: alike in both ABIs
 PORT_MS_ABI unsigned int port_guide_achievements(unsigned int user_index, guide_achievement *out, unsigned int capacity);
 
 #ifdef __cplusplus

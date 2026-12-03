@@ -73,6 +73,7 @@
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
 #include "controller_glyph_icons.h"
+#include "gametype_icons.h"
 #include "guide_controller_icon.h"
 #include "input/port_input.h"
 #include "xam/guide_ingame.h"
@@ -98,6 +99,8 @@ const long k_font_small = 1;   // conduit-16
 const wchar_t k_glyph_a = 0xe100; // _ui_character_a_button
 const wchar_t k_glyph_b = 0xe101; // _ui_character_b_button
 const wchar_t k_glyph_y = 0xe103; // _ui_character_y_button
+const wchar_t k_glyph_dpad_left = 0xe10a;  // _ui_character_dpad_left
+const wchar_t k_glyph_dpad_right = 0xe10b; // _ui_character_dpad_right
 const wchar_t k_glyph_lb = 0xe104; // _ui_character_left_bumper
 const wchar_t k_glyph_rb = 0xe105; // _ui_character_right_bumper
 
@@ -1513,14 +1516,17 @@ static float draw_keycap(const s_frame *frame, const char *key, float x, float y
 
 // A legend's button glyph (gamepad) or keycap (KBM) and its label; returns total width.
 static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const char *key, const char *label, float x,
-    float y_center, unsigned long color)
+    float y_center, unsigned long color, wchar_t glyph2 = 0)
 {
     const float line_top = y_center - k_line_body * 0.5f - 1.0f;
     if (!kbm) {
-        wchar_t wide[GUIDE_LABEL + 2];
-        wide[0] = glyph;
-        wide[1] = ' ';
-        to_wide(label, wide + 2, GUIDE_LABEL, true);
+        wchar_t wide[GUIDE_LABEL + 3];
+        long at = 0;
+        wide[at++] = glyph;
+        if (glyph2 != 0)
+            wide[at++] = glyph2;
+        wide[at++] = ' ';
+        to_wide(label, wide + at, GUIDE_LABEL, true);
         const float width = text_width(frame, wide, k_font_body);
         text(frame, wide, k_font_body, x, line_top, x + width + 8.0f, line_top + k_line_body + 4.0f, color,
              _text_justification_left, false);
@@ -1537,7 +1543,8 @@ static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const ch
 }
 
 // The card's footer: minimal, non-redundant prompts matching the active input device (Gamepad or Keyboard & Mouse).
-static void draw_footer(const s_frame *frame, float x0, float y0, float x1, float y1, bool closes, bool has_select)
+static void draw_footer(const s_frame *frame, float x0, float y0, float x1, float y1, bool closes, bool has_select,
+    bool achievements)
 {
     fill(frame, x0, y0, x1, y1, k_footer);
     rule(frame, x0, x1, y0, k_rule);
@@ -1551,6 +1558,15 @@ static void draw_footer(const s_frame *frame, float x0, float y0, float x1, floa
     }
     const float bw = draw_prompt(frame, kbm, k_glyph_b, "ESC", closes ? "Close" : "Back", x, y_center, k_white);
     add_hit(frame, x - 6.0f, y0 + 4.0f, x + bw + 6.0f, y1 - 4.0f, GUIDE_TARGET_BACK, -1, -1);
+    if (achievements) { // the Achievements page: Y filters (all, unlocked, locked), left / right sort
+        x += bw + 28.0f;
+        const float fw = draw_prompt(frame, kbm, k_glyph_y, "Y", "Filter", x, y_center, k_white);
+        add_hit(frame, x - 6.0f, y0 + 4.0f, x + fw + 6.0f, y1 - 4.0f, GUIDE_TARGET_FILTER, -1, -1);
+        x += fw + 28.0f;
+        const float sw = draw_prompt(frame, kbm, k_glyph_dpad_left, "< >", "Sort", x, y_center, k_white,
+                                     k_glyph_dpad_right);
+        add_hit(frame, x - 6.0f, y0 + 4.0f, x + sw + 6.0f, y1 - 4.0f, GUIDE_TARGET_SORT, -1, -1);
+    }
 }
 
 // LB / RB (or Q / E on keyboard) blades, under the header of a page the menu leads to.
@@ -1989,7 +2005,12 @@ static void draw_guide(s_frame *frame, const guide_view *view, bool interactive,
     }
     const bool closes = view->panes[0].depth == 0;
     const bool has_select = signin_grid || multi || view->panes[0].item_count > 0;
-    draw_footer(frame, x0, y1 - k_footer_height, x1, y1, closes, has_select);
+    bool achievements = false; // the focused pane shows the Achievements page
+    for (long i = 0; i < view->pane_count && !signin_grid; i++)
+        if ((view->pane_count == 1 || view->panes[i].focused) &&
+            strcmp(view->panes[i].title, "Achievements") == 0)
+            achievements = true;
+    draw_footer(frame, x0, y1 - k_footer_height, x1, y1, closes, has_select, achievements);
     card[0] = y0;
     card[1] = y1;
     if (!interactive)
@@ -2401,61 +2422,82 @@ D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepo
     return g_hd_atlas.texture;
 }
 
-// The controller button icons HD Text draws for the UI's button glyphs (0xe100 A .. 0xe111 the right stick), uploaded
-// once per D3D device like the Guide's own images.
-D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv)
+// An icon atlas High Res Assets draws (an embedded PNG of square cells), uploaded once per D3D device like the Guide's
+// own images.
+struct s_icon_atlas
 {
-    static const unsigned int k_cell = 64, k_columns = 8, k_width = 512, k_height = 256;
-    if (codepoint < 0xe100 || codepoint > 0xe111)
-        return NULL;
+    const unsigned char *png;
+    unsigned int png_size, width, height, cell, columns;
+    IDirect3DDevice9 *device;
+    IDirect3DTexture9 *texture;
+    bool uploaded, failed;
+};
+
+static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real_rectangle2d *uv)
+{
     IDirect3DDevice9 *device = c_rasterizer::get_device();
     if (!device)
         return NULL;
-    static IDirect3DDevice9 *cached_device = NULL;
-    static IDirect3DTexture9 *cached_texture = NULL;
-    static bool cached_uploaded = false, failed = false;
-    if (device != cached_device) {
-        cached_uploaded = false;
-        failed = false;
-        cached_device = device;
+    if (device != atlas->device) {
+        atlas->uploaded = false;
+        atlas->failed = false;
+        atlas->device = device;
     }
-    if (!cached_uploaded && !failed) {
-        failed = true;
+    if (!atlas->uploaded && !atlas->failed) {
+        atlas->failed = true;
         s_port_image_info info = {};
         uint32_t *source = NULL;
-        if (port_image_decode(k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), &info, &source)) {
-            if (info.width == k_width && info.height == k_height) {
-                if (!cached_texture)
-                    cached_texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
-                        k_width, k_height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
-                if (cached_texture) {
+        if (port_image_decode(atlas->png, atlas->png_size, &info, &source)) {
+            if (info.width == atlas->width && info.height == atlas->height) {
+                if (!atlas->texture)
+                    atlas->texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
+                        atlas->width, atlas->height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
+                if (atlas->texture) {
                     D3DLOCKED_RECT lock = {};
-                    cached_texture->LockRect(0, &lock, NULL, 0);
-                    if (lock.pBits != NULL && lock.Pitch >= (int)(k_width * sizeof(uint32_t))) {
+                    atlas->texture->LockRect(0, &lock, NULL, 0);
+                    if (lock.pBits != NULL && lock.Pitch >= (int)(atlas->width * sizeof(uint32_t))) {
                         uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
                         const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
-                        for (unsigned int y = 0; y < k_height; y++)
-                            for (unsigned int x = 0; x < k_width; x++)
+                        for (unsigned int y = 0; y < atlas->height; y++)
+                            for (unsigned int x = 0; x < atlas->width; x++)
                                 dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] =
-                                    ui_fill_color_dithered(source[y * k_width + x], x, y);
-                        cached_uploaded = true;
-                        failed = false;
+                                    ui_fill_color_dithered(source[y * atlas->width + x], x, y);
+                        atlas->uploaded = true;
+                        atlas->failed = false;
                     }
-                    cached_texture->UnlockRect(0);
+                    atlas->texture->UnlockRect(0);
                 }
             }
             free(source);
         }
     }
-    if (!cached_uploaded)
+    if (!atlas->uploaded)
         return NULL;
-    const unsigned int index = codepoint - 0xe100;
-    const float x = (float)((index % k_columns) * k_cell), y = (float)((index / k_columns) * k_cell);
-    uv->x0 = x / k_width;
-    uv->x1 = (x + k_cell) / k_width;
-    uv->y0 = y / k_height;
-    uv->y1 = (y + k_cell) / k_height;
-    return cached_texture;
+    const float x = (float)((index % atlas->columns) * atlas->cell), y = (float)((index / atlas->columns) * atlas->cell);
+    uv->x0 = x / atlas->width;
+    uv->x1 = (x + atlas->cell) / atlas->width;
+    uv->y0 = y / atlas->height;
+    uv->y1 = (y + atlas->cell) / atlas->height;
+    return reinterpret_cast<D3DTexture *>(atlas->texture);
+}
+
+// The controller button icons High Res Assets draws for the UI's button glyphs (0xe100 A .. 0xe111 the right stick).
+D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv)
+{
+    static s_icon_atlas atlas = { k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), 512, 256, 64, 8 };
+    if (codepoint < 0xe100 || codepoint > 0xe111)
+        return NULL;
+    return icon_atlas_cell(&atlas, codepoint - 0xe100, uv);
+}
+
+// The game type icons High Res Assets draws for the UI's game type sprites (gametype_icons.h: 0 none .. 10 Infection,
+// 11 the lobby sheet's twelfth): a 96x96 cell, the 90x90 icon centred in it.
+D3DTexture *port_ui_gametype_icon(unsigned int index, real_rectangle2d *uv)
+{
+    static s_icon_atlas atlas = { k_gametype_icons_png, sizeof(k_gametype_icons_png), 512, 512, 96, 4 };
+    if (index > 11)
+        return NULL;
+    return icon_atlas_cell(&atlas, index, uv);
 }
 
 extern "C" unsigned long g_rasterizer_resolved_surface_mask[7];

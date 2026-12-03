@@ -486,6 +486,8 @@ void guide_ingame_pointer(int event, int button, int x, int y, int width, int he
         case GUIDE_TARGET_PREVIOUS_TAB: guide_key(GUIDE_KEY_PREVIOUS_TAB, 0); break;
         case GUIDE_TARGET_NEXT_TAB: guide_key(GUIDE_KEY_NEXT_TAB, 0); break;
         case GUIDE_TARGET_CLOSE: guide_key(GUIDE_KEY_CLOSE, 0); break;
+        case GUIDE_TARGET_FILTER: guide_key(GUIDE_KEY_CHARACTER, 'y'); break; // Y outside a text field
+        case GUIDE_TARGET_SORT: guide_key(GUIDE_KEY_VALUE_NEXT, 0); break;    // a step that never repeats
         case GUIDE_TARGET_VALUE_PREVIOUS:
         case GUIDE_TARGET_VALUE_NEXT: // the setting selected (silently), then its value stepped
             guide_click(hit.pane, hit.item, 0);
