@@ -187,6 +187,8 @@ class ShaderMapper:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
+            self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
+            self.distortion_only(ref, mt, ht, htree, pp, note)
             # booleans: a bit per name
             mb, hb = names(mtree, 'BooleanParameterNames'), names(htree, 'BooleanParameterNames')
             bits = 0
@@ -234,6 +236,39 @@ class ShaderMapper:
         v['Bitmap'] = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\gray_50_percent')
         pp['RealConstants'][real.index('albedo_color')]['Values'] = [2.0 * x for x in mean] + [1.0]
         note('chameleon albedo as its colours (50% grey base, albedo_color the mean)', (ref[1], tuple(round(x, 3) for x in mean)))
+
+    def albedo_colour_for_other_albedo(self, ref, mt, ht, htree, pp, note):
+        """albedo_color means another thing in another albedo option: colour_mask's first mask colour (Lockup's floors:
+        0.067, a near-black tint where its mask is), a default albedo's tint of the whole texture. A shader drawn with
+        the default albedo where MCC's had another (no 360 template has its other options) takes a neutral tint, not
+        the other option's colour (lct_floor_flat_01 came out black)."""
+        mopts = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hopts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if ref[0] != 'rmsh' or not mopts or not hopts or hopts[0] != 0 or mopts[0] not in (8, 14):
+            return                         # colour_mask and colour_mask_hard_light only: elsewhere a tint too
+        real = [x['Name'] for x in htree['RealParameterNames']]
+        if 'albedo_color' in real:
+            pp['RealConstants'][real.index('albedo_color')]['Values'] = [1.0, 1.0, 1.0, 1.0]
+            note('albedo_color neutral (MCC albedo option drawn as the default)', (ref[1], mopts[0]))
+
+    def distortion_only(self, ref, mt, ht, htree, pp, note):
+        """MCC's distortion option: the shader bends what is behind it (Lockup's heat haze over the lava), which the 360's
+        shaders cannot. Drawn additive, it shows as a pale sheet; its colour terms are zeroed, so it adds nothing."""
+        mopts = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hopts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if ref[0] != 'rmsh' or len(mopts) < 11 or mopts[10] != 1:
+            return
+        if len(hopts) < 8 or hopts[7] != 1:
+            note('distortion shader not additive on the 360 (left as it is)', ref[1])
+            return
+        real = [x['Name'] for x in htree['RealParameterNames']]
+        zeroed = []
+        for i, n in enumerate(real):
+            if n == 'albedo_color' or n.endswith('_coefficient') or n.endswith('_contribution') or \
+               n.endswith('_intensity') or n.endswith('_tint') or n.endswith('_color') and 'self_illum' in n:
+                pp['RealConstants'][i]['Values'] = [0.0, 0.0, 0.0, 0.0]
+                zeroed.append(n)
+        note('distortion shader drawn as nothing (colour terms zeroed)', (ref[1], tuple(zeroed)))
 
     def empty(self, block):
         if block == 'TextureConstants':
