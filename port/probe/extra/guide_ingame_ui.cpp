@@ -72,6 +72,7 @@
 #include "runtime/hd_font.h"
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
+#include "controller_glyph_hud_layers.h"
 #include "controller_glyph_icons.h"
 #include "guide_controller_icon.h"
 #include "input/port_input.h"
@@ -2437,6 +2438,7 @@ struct s_icon_atlas
     bool uploaded, failed;
     bool mask; // for the HUD, whose text shader keeps a glyph's alpha alone: white, its dark parts (a bumper's
                // letters, the outlines) cut out, as the game's own button glyphs are
+    int channel; // 1..3: white, alpha the PNG's red, green or blue (controller_glyph_hud_layers.h's layers)
 };
 
 // mask: a pixel as the HUD draws an icon: white, its alpha its coverage times its brightness
@@ -2477,7 +2479,10 @@ static D3DTexture *icon_atlas_cell(s_icon_atlas *atlas, unsigned int index, real
                         const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
                         for (unsigned int y = 0; y < atlas->height; y++)
                             for (unsigned int x = 0; x < atlas->width; x++)
-                                dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] = atlas->mask
+                                dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] = atlas->channel
+                                    ? ((((source[y * atlas->width + x] >> (8 * (3 - atlas->channel))) & 0xffu) << 24) |
+                                       0x00ffffffu)
+                                    : atlas->mask
                                     ? icon_mask_pixel(source[y * atlas->width + x])
                                     : ui_fill_color_dithered(source[y * atlas->width + x], x, y);
                         atlas->uploaded = true;
@@ -2512,10 +2517,40 @@ D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle
 D3DTexture *port_ui_controller_glyph_icon_mask(unsigned int codepoint, real_rectangle2d *uv)
 {
     static s_icon_atlas atlas = { k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), 512, 256, 64, 8,
-                                  NULL, NULL, false, false, true };
+                                  NULL, NULL, false, false, true, 0 };
     if (codepoint < 0xe100 || codepoint > 0xe111)
         return NULL;
     return icon_atlas_cell(&atlas, codepoint - 0xe100, uv);
+}
+
+// The layers the HUD draws a button icon in: the face buttons (A B X Y) in their colours, three flat-coloured layers
+// (controller_glyph_hud_layers.h); the rest one white layer, its dark parts cut out (port_ui_controller_glyph_icon_mask).
+// Returns the count, 0 for none.
+int port_ui_controller_glyph_hud_layers(unsigned int codepoint, D3DTexture *textures[3], real_rectangle2d *uv,
+                                        float colors[3][3])
+{
+    static s_icon_atlas layers[3] = {
+        { k_controller_glyph_hud_layers_png, sizeof(k_controller_glyph_hud_layers_png), 512, 256, 64, 8, NULL, NULL, false, false, false, 1 },
+        { k_controller_glyph_hud_layers_png, sizeof(k_controller_glyph_hud_layers_png), 512, 256, 64, 8, NULL, NULL, false, false, false, 2 },
+        { k_controller_glyph_hud_layers_png, sizeof(k_controller_glyph_hud_layers_png), 512, 256, 64, 8, NULL, NULL, false, false, false, 3 },
+    };
+    if (codepoint < 0xe100 || codepoint > 0xe111)
+        return 0;
+    const unsigned int cell = codepoint - 0xe100;
+    if (cell < 4) {
+        for (int i = 0; i < 3; i++) {
+            textures[i] = icon_atlas_cell(&layers[i], cell, uv);
+            if (!textures[i])
+                break;
+            for (int c = 0; c < 3; c++)
+                colors[i][c] = k_controller_glyph_hud_layer_colors[cell][i][c];
+            if (i == 2)
+                return 3;
+        }
+    }
+    textures[0] = port_ui_controller_glyph_icon_mask(codepoint, uv);
+    colors[0][0] = colors[0][1] = colors[0][2] = 1.0f;
+    return textures[0] ? 1 : 0;
 }
 
 extern "C" unsigned long g_rasterizer_resolved_surface_mask[7];

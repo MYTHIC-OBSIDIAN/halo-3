@@ -559,6 +559,7 @@ static struct
     long hd_count;
     s_widget_geometry icons;    // the controller button icons (HD Text's icon atlas)
     long icon_texture;          // ... that atlas, as a texture reference
+    unsigned short icon_codes[8]; // the first icons' characters (chud_draw_widget_geometry draws each in its layers)
     s_widget_geometry deferred; // the characters sampling the glyph cache
 } g_chud_hd;
 
@@ -616,6 +617,8 @@ void chud_hd_text_end(s_widget_geometry *geometry, long glyph_texture_handle)
     geometry->port_hd_icon_end = icon_end;
     geometry->port_hd_icon_texture = g_chud_hd.icon_texture;
     geometry->port_hd_second_texture = glyph_texture_handle;
+    for (int i = 0; i < 8; i++)
+        geometry->port_hd_icon_codes[i] = i < g_chud_hd.icons.character_count ? g_chud_hd.icon_codes[i] : 0;
 }
 
 // Draws `character` from HD Text's atlas; false when it has none (the caller draws it from the glyph cache)
@@ -651,7 +654,10 @@ static bool chud_hd_text_draw_character(c_chud_draw_string *draw, c_font_cache *
         texture.y0 = 512.0f * icon_uv.y0;
         texture.y1 = 512.0f * icon_uv.y1;
         g_chud_hd.icon_texture = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(atlas)).get_datum_ref();
+        const long slot = g_chud_hd.icons.character_count;
         chud_widget_geometry_add_character(&g_chud_hd.icons, &texture, &position, draw->chud_hd_scale());
+        if (slot < 8 && g_chud_hd.icons.character_count > slot)
+            g_chud_hd.icon_codes[slot] = (unsigned short)character.character;
         return true;
     }
     const float k = g_chud_hd.pixels_per_unit * draw->chud_hd_scale();

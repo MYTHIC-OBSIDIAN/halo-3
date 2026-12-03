@@ -28,5 +28,8 @@ D3DTexture *port_ui_hd_text_atlas_texture();
 D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv);
 // ... white with their dark parts cut out, for the HUD (its text shader keeps a glyph's alpha alone)
 D3DTexture *port_ui_controller_glyph_icon_mask(unsigned int codepoint, real_rectangle2d *uv);
+// The layers the HUD draws a button icon in (textures and colours per layer, the same uv): the count, 0 for none
+int port_ui_controller_glyph_hud_layers(unsigned int codepoint, D3DTexture *textures[3], real_rectangle2d *uv,
+                                        float colors[3][3]);
 
 #endif

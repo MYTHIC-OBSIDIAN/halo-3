@@ -128,6 +128,7 @@ struct s_widget_geometry
     long port_hd_icon_texture;
     long port_hd_second_texture;
     unsigned long port_hd_check; // chud_hd_text_check: a geometry the stack reuses for another widget fails it
+    unsigned short port_hd_icon_codes[8]; // the first eight icons' characters (0xe100 ...), for their colours
 #endif
 };
 #if !defined(_XBOX) || defined(__clang__)

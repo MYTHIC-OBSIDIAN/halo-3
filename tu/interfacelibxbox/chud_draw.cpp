@@ -717,6 +717,7 @@ extern "C" long chud_draw_is_coop_vehicle_visible(long user_index)
 
 // 0x49cec8
 #if !defined(_XBOX) || defined(__clang__)
+#include "../../port/probe/extra/hd_text_atlas.h"
 // PC: the colour outputs last set (HD Text draws the HUD's button icons in their own colours: chud_draw_widget_geometry)
 static real_vector4d g_chud_applied_color_outputs[6];
 #endif
@@ -1935,16 +1936,36 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
                     D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, split << 2, widget_geometry->characters, 16);
                 }
                 if (icon_end > split) {
-                    // the button icons keep their own colours (A green, B red, the bumpers' letters, ...), as the
-                    // menus draw them: the widget's colours white, their alpha (its fades) kept
-                    real_vector4d white[6];
-                    for (int c = 0; c < 6; c++) {
-                        white[c] = g_chud_applied_color_outputs[c];
-                        white[c].i = white[c].j = white[c].k = 1.0f;
+                    // the button icons in their own colours, not the widget's: the HUD's text shader keeps a glyph's
+                    // alpha alone, so an icon is drawn in layers, each a flat colour (the widget's colours set to it,
+                    // their alpha, its fades, kept): the face buttons in three (their colours), the rest in one, white
+                    for (long q = split; q < icon_end; q++) {
+                        const long slot = q - split;
+                        const unsigned int code = slot < 8 ? widget_geometry->port_hd_icon_codes[slot] : 0;
+                        D3DTexture *layers[3] = {};
+                        float colors[3][3];
+                        real_rectangle2d uv;
+                        int count = code ? port_ui_controller_glyph_hud_layers(code, layers, &uv, colors) : 0;
+                        if (count == 0) { // not known: the one white layer
+                            layers[0] = 0;
+                            colors[0][0] = colors[0][1] = colors[0][2] = 1.0f;
+                            count = 1;
+                        }
+                        for (int l = 0; l < count; l++) {
+                            real_vector4d tinted[6];
+                            for (int c = 0; c < 6; c++) {
+                                tinted[c] = g_chud_applied_color_outputs[c];
+                                tinted[c].i = colors[l][0];
+                                tinted[c].j = colors[l][1];
+                                tinted[c].k = colors[l][2];
+                            }
+                            g_rasterizer_device->SetPixelShaderConstantF(24, (const float *)tinted, 6);
+                            c_rasterizer::set_sampler_texture(0, layers[l]
+                                ? c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(layers[l]))
+                                : c_rasterizer_texture_ref(widget_geometry->port_hd_icon_texture));
+                            D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, 4, widget_geometry->characters + q, 16);
+                        }
                     }
-                    g_rasterizer_device->SetPixelShaderConstantF(24, (const float *)white, 6);
-                    c_rasterizer::set_sampler_texture(0, c_rasterizer_texture_ref(widget_geometry->port_hd_icon_texture));
-                    D3DDevice_DrawVerticesUP(device, D3DPT_QUADLIST, (icon_end - split) << 2, widget_geometry->characters + split, 16);
                     g_rasterizer_device->SetPixelShaderConstantF(24, (const float *)g_chud_applied_color_outputs, 6);
                 }
                 if (rest > 0) {
