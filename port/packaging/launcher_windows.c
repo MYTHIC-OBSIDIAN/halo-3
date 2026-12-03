@@ -3000,8 +3000,8 @@ static int init_defaults(void) {
     join_path(f, PATH_CAP, g_cfg.here_dir, L"SHADER_ABI");
     read_small_text_file(f, g_cfg.shader_abi, 64);
 
-    join_path(f, PATH_CAP, g_cfg.here_dir, L"portable.txt");
-    g_cfg.portable_mode = file_exists(f);
+    // always portable: data and halo3.ini in .\data next to Halo3.exe (HALO3_DATA / HALO3_CONFIG still override)
+    g_cfg.portable_mode = 1;
 
     len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
     if (len >= PATH_CAP) return 0;

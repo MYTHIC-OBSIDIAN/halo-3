@@ -676,14 +676,9 @@ EOF
       mkdir -p "$dist"
       local out_zip="$dist/Halo3-Windows-Portable.zip"
       local tmp_zip="/tmp/Halo3-Windows-Portable.zip"
-      printf "%s\r\n%s\r\n" \
-        "Portable mode marker: keeps Halo 3 data and halo3.ini in .\\data next to Halo3.exe." \
-        "Delete this file to use %LOCALAPPDATA%\\halo3 and %APPDATA%\\Halo3\\halo3.ini instead." \
-        > "$WIN_STAGE/portable.txt"
-      chmod 0644 "$WIN_STAGE/portable.txt"
-      touch -h -d "@$SOURCE_DATE_EPOCH" "$WIN_STAGE/portable.txt"
-      (cd "$WIN_STAGE_PARENT" && find Halo3-Windows-Portable -type f | LC_ALL=C sort | zip -9 -X -q "$tmp_zip" -@)
+      # the launcher is always portable (data and halo3.ini in .\data): no portable.txt marker
       rm -f "$WIN_STAGE/portable.txt"
+      (cd "$WIN_STAGE_PARENT" && find Halo3-Windows-Portable -type f | LC_ALL=C sort | zip -9 -X -q "$tmp_zip" -@)
       cp "$tmp_zip" "$out_zip"
       touch -d "@$SOURCE_DATE_EPOCH" "$out_zip"
       unzip -tq "$out_zip"
