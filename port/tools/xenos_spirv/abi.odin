@@ -87,8 +87,8 @@ sys_row :: proc(member: Sys) -> u32 {
 
 // A soft-faded card (MCC's soft fade, which the 360's templates lack; io.odin soft_z): the engine's
 // render_method_submit_soft_z binds the resolved scene depth to fetch constant SOFT_Z_FETCH and sets pixel constant
-// SOFT_Z_REG = (range, the depth coefficients of render_method_submit_depth (scene w = 1 / (y + z * depth)), w =
-// SOFT_Z_ALPHA or SOFT_Z_RGB); the device's SetPixelShader zeroes it. Any other w leaves the colour outputs as they are,
+// SOFT_Z_REG = (range, 1 / the projection's constant depth term (projection_matrix[3][2]), 0, w = SOFT_Z_ALPHA or
+// SOFT_Z_RGB); the device's SetPixelShader zeroes it. Any other w leaves the colour outputs as they are,
 // so a retail shader's own value there never fades it.
 SOFT_Z_FETCH :: 15
 SOFT_Z_REG :: 247

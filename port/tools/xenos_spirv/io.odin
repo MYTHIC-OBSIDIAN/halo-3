@@ -413,7 +413,7 @@ frag_coord_var :: proc(t: ^T) -> u32 {
 // set (w = SOFT_Z_ALPHA or SOFT_Z_RGB, x = range above 0), every colour output's alpha (and rgb for SOFT_Z_RGB: additive
 // cards) is multiplied by saturate((scene w - fragment w) * range), the card fading out as the geometry behind it comes
 // closer. The fragment's w is 1 / gl_FragCoord.w; the scene's comes from the depth at the same guest pixel (fetch
-// constant SOFT_Z_FETCH) through the depth coefficients the engine gives Halo 3's own depth readers.
+// constant SOFT_Z_FETCH), through the difference from the fragment's own depth (gl_FragCoord.z).
 @(private)
 soft_z :: proc(t: ^T) {
 	b := &t.b
@@ -453,9 +453,16 @@ soft_z :: proc(t: ^T) {
 	}
 	si := op1(b, .SampledImage, type_get(b, .TypeSampledImage, t.t_img[TEX_2D]), load(b, t.t_img[TEX_2D], iv), load(b, t.t_smp, sv))
 	depth := extract(b, t.t_f, op1(b, .ImageSampleExplicitLod, t.t_v4, si, uv, 0x2, const_f32(b, 0)), 0)
-	scene_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), arith(b, .FAdd, t.t_f, extract(b, t.t_f, sz, 1), arith(b, .FMul, t.t_f, depth, extract(b, t.t_f, sz, 2))))
-	frag_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), extract(b, t.t_f, pos, 3))
+	// at one pixel a depth is a constant of the pixel plus e / w (e: the projection's constant depth term, its reciprocal
+	// in y), whatever the projection (reversed, or a tilted far plane): the scene's 1 / w is the fragment's plus the
+	// depth difference / e. Nothing in front of the far plane behind it (1 / w not above 0): no fade.
+	inv_frag := extract(b, t.t_f, pos, 3)
+	inv_scene := arith(b, .FAdd, t.t_f, inv_frag, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, depth, extract(b, t.t_f, pos, 2)), extract(b, t.t_f, sz, 1)))
+	far := op1(b, .FOrdLessThanEqual, t.t_b, inv_scene, const_f32(b, 0))
+	scene_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), inv_scene)
+	frag_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), inv_frag)
 	s := ext(b, t.t_f, .NClamp, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, scene_w, frag_w), rng), const_f32(b, 0), const_f32(b, 1))
+	s = select(b, t.t_f, far, const_f32(b, 1), s)
 	srgb := select(b, t.t_f, rgb_too, s, const_f32(b, 1))
 	scale := op1(b, .CompositeConstruct, t.t_v4, srgb, srgb, srgb, s)
 	for i in u32(0) ..< 4 {

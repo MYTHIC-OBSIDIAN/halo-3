@@ -240,9 +240,10 @@ hl_soft_z :: proc(h: ^H) {
 	g := hl_tmp(h, "float2", fmt.tprintf("(floor(%s.xy) * xe_pixel_scale.xy) + xe_pixel_scale.zw + (xe_pixel_scale.xy * 0.5)", pos))
 	uv := hl_tmp(h, "float2", fmt.tprintf("float2(%s.x / %s, %s.y / %s)", g, sizes[0], g, sizes[1]))
 	depth := hl_tmp(h, "float", fmt.tprintf("%s.SampleLevel(%s, %s, 0.0).x", iv, sv, uv))
-	scene_w := hl_tmp(h, "float", fmt.tprintf("1.0 / (%s.y + (%s * %s.z))", sz, depth, sz))
-	frag_w := hl_tmp(h, "float", fmt.tprintf("1.0 / %s.w", pos))
-	s := hl_tmp(h, "float", fmt.tprintf("saturate((%s - %s) * %s.x)", scene_w, frag_w, sz))
+	// SV_Position.w is the fragment's w itself (gl_FragCoord.w its reciprocal)
+	frag_w := hl_tmp(h, "float", fmt.tprintf("%s.w", pos))
+	inv_scene := hl_tmp(h, "float", fmt.tprintf("(1.0 / %s) + ((%s - %s.z) * %s.y)", frag_w, depth, pos, sz))
+	s := hl_tmp(h, "float", fmt.tprintf("(%s <= 0.0) ? 1.0 : saturate(((1.0 / %s) - %s) * %s.x)", inv_scene, inv_scene, frag_w, sz))
 	srgb := hl_tmp(h, "float", fmt.tprintf("%s ? %s : 1.0", rgb_too, s))
 	for i in u32(0) ..< 4 {
 		if h.meta.color_outputs & (1 << i) == 0 {continue}

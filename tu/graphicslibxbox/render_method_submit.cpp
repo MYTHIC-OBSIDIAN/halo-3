@@ -1871,8 +1871,8 @@ extern "C" void render_method_submit_set_extern_sampler(D3DDevice *device, s_ras
 // tag k_soft_z_alpha (the card fades its alpha) or k_soft_z_rgb (additive and premultiplied cards fade their colour
 // too); no retail entry ends with either tag. For such a card this binds the resolved scene depth (the depth the
 // transparent pass's own soft readers use, global_target_z) to sampler k_soft_z_sampler and sets pixel constant
-// k_soft_z_register = (range, the depth coefficients of render_method_submit_depth, tag); the device's SetPixelShader
-// clears that constant for whatever shader comes next.
+// k_soft_z_register = (range, 1 / the projection's constant depth term, 0, tag); the device's SetPixelShader clears that
+// constant for whatever shader comes next.
 extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_definition *postprocess)
 {
     const float k_soft_z_alpha = 1048577.0f;
@@ -1889,9 +1889,18 @@ extern "C" void render_method_submit_soft_z(const s_render_method_postprocess_de
         c_rasterizer::_sampler_address_clamp, c_rasterizer::_sampler_address_clamp);
     render_method_submit_filter(k_soft_z_sampler, 1);
     c_rasterizer::set_aliased_surface_as_texture(k_soft_z_sampler, (c_rasterizer::e_surface)3);
-    float depth[4];
-    render_method_submit_depth(render_method_submit_current_camera(), depth);
-    const float soft_z[4] = {entry->n[0], depth[0], depth[1], entry->n[3]};
+    // the projection's constant depth term: at one pixel every depth is a constant of the pixel plus it / w, so the shader
+    // finds the scene's w from the depth difference to its own fragment (Halo 3's depth is reversed, and its far plane
+    // may tilt, so near and far alone do not give it)
+    c_view *view = 0;
+    if (c_view::get_current_stack_level() >= 0)
+        view = g_view_stack[c_view::get_current_stack_level()];
+    if (!view)
+        view = c_player_view::get_current();
+    const float e = view->get_rasterizer_projection()->projection_matrix[3][2];
+    if (e == 0.0f)
+        return;
+    const float soft_z[4] = {entry->n[0], 1.0f / e, 0.0f, entry->n[3]};
     c_rasterizer::get_device()->SetPixelShaderConstantF(k_soft_z_register, soft_z, 1);
 }
 // @address 0x73a278 g_trilinear_threshold
