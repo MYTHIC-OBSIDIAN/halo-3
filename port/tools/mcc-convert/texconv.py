@@ -57,7 +57,9 @@ FORMATS.setdefault('28,0,0,0', 0x1a20001a)
 DIM = {0: 0, 1: 1, 2: 2, 3: 3}          # bitmap type: 2D, 3D, cube, array -> Xenos dimension
 BLOCK = {14: (4, 8), 15: (4, 16), 16: (4, 16), 33: (4, 16), 34: (4, 8), 35: (4, 8), 36: (4, 8), 37: (4, 8),
          38: (4, 16), 39: (1, 4), 0: (1, 1), 1: (1, 1), 2: (1, 2), 3: (1, 2), 6: (1, 2), 9: (1, 2), 10: (1, 4),
-         11: (1, 4), 12: (1, 4), 22: (1, 8), 28: (1, 8), 31: (4, 8)}
+         11: (1, 4), 12: (1, 4), 22: (1, 2), 28: (1, 8), 31: (4, 8)}
+# format 22 is V8U8 (Xenos 8_8, signed X and Y: 2 bytes a texel), as retail's d3dformats say; listed as 8 bytes, every
+# V8U8 bitmap failed the round-trip check and was dropped (Sky Bridge's rain-on-glass waterfall_zbump)
 
 
 def d3dformat(fmt, curve, typ):

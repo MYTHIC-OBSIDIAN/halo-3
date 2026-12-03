@@ -16,7 +16,7 @@ for scenario in sys.argv[1:]:
     subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'conv', 'package.py'), folder,
                     os.path.join(ROOT, 'out', scenario + '.map'), scenario, str(m['map_id']), m['name'],
                     m['description'], m['picture'], '0', str(m['min_players']), str(m['max_players'])], check=True)
-    zpath = os.path.join(ROOT, 'out', '%s-Halo-Online-Maps.zip' % m['name'])
+    zpath = os.path.join(ROOT, 'out', '%s-Halo-Online-Maps.zip' % m['name'].replace(' ', ''))  # no spaces in file names
     if os.path.exists(zpath): os.remove(zpath)
     with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
         for f in sorted(os.listdir(folder)):

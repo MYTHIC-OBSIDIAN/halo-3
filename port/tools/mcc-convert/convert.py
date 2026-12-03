@@ -71,9 +71,26 @@ class Converter:
         return self.sources[path]
 
     # ---------------------------------------------------------------- deciding where a tag comes from
+    # Vehicles with a snow variant (standard -> snow). The snow maps' Forge palettes use the snow ones, the others the
+    # standard ones (forge_palette_360_only).
+    SNOW_VEHICLES = {'objects\\vehicles\\warthog\\warthog': 'objects\\vehicles\\warthog\\warthog_snow',
+                     'objects\\vehicles\\warthog\\warthog_gauss': 'objects\\vehicles\\warthog\\warthog_gauss_snow',
+                     'objects\\vehicles\\mongoose\\mongoose': 'objects\\vehicles\\mongoose\\mongoose_snow',
+                     'objects\\vehicles\\ghost\\ghost': 'objects\\vehicles\\ghost\\ghost_snow',
+                     'objects\\vehicles\\scorpion\\scorpion': 'objects\\vehicles\\scorpion\\scorpion_snow'}
+    SNOW_MAPS = {'s3d_turf', 's3d_waterfall'}
+    # Tags no 360 map has, built from the 360 tag they are a variant of, with the fields MCC's own copy changes from
+    # that tag's MCC copy (derived_tag). MCC's snow Gauss Warthog is its snow Warthog with the gauss model variant, as
+    # retail's warthog_gauss is its warthog: the 360 Avalanche (sidewinder) has the snow model's gauss variant and the
+    # snow Gauss turret.
+    DERIVED = {('vehi', 'objects\\vehicles\\warthog\\warthog_gauss_snow'): ('vehi', 'objects\\vehicles\\warthog\\warthog_snow')}
+
     def want(self, ref, from_origin):
         """the (possibly substituted) reference to keep for `ref` seen in a tag of `from_origin`"""
         if ref is None: return None
+        if ref in self.DERIVED and self.DERIVED[ref] in self.S.where:
+            if ref not in self.origin: self.add(ref, 'derived')
+            return ref
         g, n = ref
         if from_origin == 'mcc':
             if g == 'rmhg' and ref in self.mcc.index:
@@ -266,6 +283,8 @@ class Converter:
 
     def convert_tag(self, ref, origin):
         g, n = ref
+        if origin == 'derived':
+            return self.derived_tag(ref)
         if origin.startswith('360:'):
             path = origin[4:]
             c = self.S.cache(path)
@@ -291,6 +310,36 @@ class Converter:
             self.drop_mcc_resources(ref, tree)
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
+        return tree
+
+    def derived_tag(self, ref):
+        """a DERIVED tag: its 360 base tag, with every value MCC's copy of `ref` has different from MCC's copy of the
+        base (block elements matched by position; MCC's padding, not kept, is left as the 360's)"""
+        src = self.DERIVED[ref]
+        path = self.S.where[src]
+        c = self.S.cache(path)
+        tree = c.read_tag(c.index[src])
+        self.restore_stripped_resources(src, path, tree)
+        self.rb.remap_tree(self.source(path), tree)
+        mine, base = self.mcc.read_tag(self.mcc.index[ref]), self.mcc.read_tag(self.mcc.index[src])
+        changed = []
+
+        def merge(dst, new, old, at):
+            for k, v in new.items():
+                if k not in dst or isinstance(v, (bytes, bytearray)): continue
+                o = old.get(k) if isinstance(old, dict) else None
+                if isinstance(v, dict) and isinstance(dst[k], dict):
+                    merge(dst[k], v, o or {}, at + k + '.')
+                elif isinstance(v, list) and isinstance(dst[k], list):
+                    if len(v) != len(dst[k]): continue
+                    for i, (d, nv) in enumerate(zip(dst[k], v)):
+                        ov = o[i] if isinstance(o, list) and i < len(o) else None
+                        if isinstance(d, dict) and isinstance(nv, dict): merge(d, nv, ov or {}, '%s%s[%d].' % (at, k, i))
+                elif v != o:
+                    dst[k] = v; changed.append(at + k)
+        merge(tree, mine, base, '')
+        note('tag built from a 360 tag (MCC variant)', (ref[1], src[1], changed))
+        map_refs(tree, lambda r: self.want(r, '360:' + path))
         return tree
 
     @staticmethod
@@ -780,6 +829,11 @@ class Converter:
                 continue
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
         self.forge_palette_360_only(t)
+        if not t.get('SandboxBudget'):
+            # Skybridge's MCC scenario has a Forge budget of 0 (nothing could be placed); it takes Reactor's, whose
+            # palette it shares entry for entry
+            t['SandboxBudget'] = 5000.0
+            note('Forge budget 0 set to 5000', self.scenario[1])
         return t
 
     def simulation_definition_table(self):
@@ -807,14 +861,28 @@ class Converter:
         object was removed (a null object crashed Forge on entry) and duplicates left by substitutions go. Objects
         already placed in the map stay placed."""
         retail = self.retail_forge_names()
+        snow_map = self.scenario[1].split('\\')[-1] in self.SNOW_MAPS
+        standard_of = {v: k for k, v in self.SNOW_VEHICLES.items()}
         for key in [k for k in t if k.startswith('Sandbox') and isinstance(t[k], list)]:
             kept, seen = [], set()
             for e in t[key]:
                 o = e.get('Object')
-                r = (o[0], self.subs.get(o[1], o[1])) if o else None
+                if o and o[0] == 'vehi':
+                    # one vehicle of each kind: the snow variant on a snow map, the standard one elsewhere
+                    std = standard_of.get(o[1]) or self.subs.get(o[1], o[1])
+                    std = standard_of.get(std, std)
+                    want = self.SNOW_VEHICLES.get(std, std) if snow_map else std
+                    if ('vehi', want) not in self.S.where and ('vehi', want) not in self.DERIVED: want = std
+                    if want != o[1]: note('Forge palette vehicle variant', (o[1], want))
+                    o = e['Object'] = ('vehi', want)
+                    r = o
+                else:
+                    r = (o[0], self.subs.get(o[1], o[1])) if o else None
+                # a DERIVED object takes the retail Forge name of the object it is a variant of
+                look = ('vehi', standard_of.get(r[1], r[1])) if r and r in self.DERIVED else r
                 why = ('no object' if r is None else 'removed' if r in self.removed else
-                       'MCC-only' if r not in self.S.where else
-                       'in no retail Forge palette' if '|'.join(r) not in retail['by_object'] else
+                       'MCC-only' if r not in self.S.where and r not in self.DERIVED else
+                       'in no retail Forge palette' if '|'.join(look) not in retail['by_object'] else
                        'duplicate' if r in seen else None)
                 if why:
                     note('Forge palette entry dropped (%s)' % why, (key, o[1] if o else None)); continue
@@ -822,7 +890,7 @@ class Converter:
                 # the name retail Forge gives the object
                 name = e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
                 if name not in retail['names']:
-                    names = retail['by_object']['|'.join(r)]
+                    names = retail['by_object']['|'.join(look)]
                     e['Name'] = max(names, key=names.get)
                     note('Forge palette name from retail', (name, e['Name']))
                 seen.add(r); kept.append(e)
