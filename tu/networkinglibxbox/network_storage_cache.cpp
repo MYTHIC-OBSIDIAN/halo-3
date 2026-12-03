@@ -3,6 +3,10 @@
 // can be made for them. Signed images are read as on the 360.
 // networkinglibxbox/network_storage_cache.obj: from the records 0x404620 0x404800 0x404948 0x404c08 0x404eb0 0x404f18 0x405030 0x4050b8 0x405210 0x4052c0 0x405358 0x4054e8 0x4057c8 0x4059c8 0x405a18 0x492960 0x492ba8 0x4a64e8
 #include "interface/gui_custom_bitmap_storage.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include <string.h>
+#include "../../port/probe/extra/map_tab_images.h"
+#endif
 #include "shell/utility_drive.h"
 #include "multithreading/synchronization_types.h"
 #include <stdarg.h>
@@ -663,6 +667,35 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
     __lwsync();
     bool abort = cancelled != 0;
     if (operation->state == 0) {
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: the Select Map tabs' pictures are built in (map_tab_images.h), served for their names
+        if (!abort) {
+            char name[256];
+            const char *file_name = file_reference_get_name(operation->file, 13, name, 256);
+            const unsigned char *image = 0;
+            unsigned long image_size = 0;
+            if (file_name && strstr(file_name, "port_map_tab_standard.blf")) {
+                image = k_map_tab_standard_blf;
+                image_size = sizeof(k_map_tab_standard_blf);
+            } else if (file_name && strstr(file_name, "port_map_tab_anvil.blf")) {
+                image = k_map_tab_anvil_blf;
+                image_size = sizeof(k_map_tab_anvil_blf);
+            } else if (file_name && strstr(file_name, "port_map_tab_digsite.blf")) {
+                image = k_map_tab_digsite_blf;
+                image_size = sizeof(k_map_tab_digsite_blf);
+            }
+            if (image && image_size < (unsigned long)operation->capacity) {
+                memcpy(operation->buffer, image, image_size);
+                operation->file_size = image_size;
+                operation->mounted = false;
+                operation->state = 2;
+                long *completed = operation->completed;
+                __lwsync();
+                _InterlockedExchange(completed, 0);
+                return _async_completion_pending;
+            }
+        }
+#endif
         if (!abort) {
             char path[256];
             operation->mounted = content_catalogue_make_ready_for_path(file_reference_get_name(operation->file, 13, path, 256), true);

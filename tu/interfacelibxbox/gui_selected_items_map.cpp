@@ -232,9 +232,9 @@ bool c_gui_map_category_datasource::initialize(long mode) __restrict
             this->m_items[i] = this->m_items[i - 1];
         static const wchar_t *const k_names[k_map_tab_count] = { L"< Standard >", L"< Anvil >", L"< Digsite >" };
         static const wchar_t *const k_texts[k_map_tab_count] = {
-            L"Halo 3's own maps, and those of its map packs.\r\n\r\nPress left or right to change the tab.",
-            L"The Halo Online maps.\r\n\r\nPress left or right to change the tab.",
-            L"No maps here yet.\r\n\r\nPress left or right to change the tab.",
+            L"The stock Halo 3 maps and DLC.",
+            L"Halo 3 maps from Halo Online.",
+            L"Prerelease Halo 3 content restored by the Digsite team.",
         };
         s_gui_selected_items_map_category_entry *tab = &this->m_items[at];
         tab->type = k_map_category_entry_tabs;

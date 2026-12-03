@@ -322,6 +322,26 @@ void c_gui_screen_pregame_selection::update_map_image()
         long map_id = -1;
         if (data != 0) {
             long identifier = bitmap->get_value_identifier();
+#if !defined(_XBOX) || defined(__clang__)
+            // PC: the map list's tabs' row shows its tab's picture (port_map_tab_<tab>.blf, built in:
+            // network_storage_cache_load_bitmap_file)
+            long status = -1;
+            if (m_selection_type == 2 &&
+                data->get_integer_value((list)->get_focused_element_handle(), _string_id_special_status, &status) &&
+                status == k_map_category_entry_tabs) {
+                static const char *const k_tab_images[k_map_tab_count] = {
+                    "port_map_tab_standard.blf", "port_map_tab_anvil.blf", "port_map_tab_digsite.blf" };
+                c_gui_custom_bitmap_widget *custom = (c_gui_custom_bitmap_widget *)bitmap;
+                const char *path = k_tab_images[gui_map_category_tab()];
+                if (strncmp(custom->m_map_image, path, sizeof(custom->m_map_image)) != 0) {
+                    memset(custom->m_map_image, 0, sizeof(custom->m_map_image));
+                    strncpy(custom->m_map_image, path, sizeof(custom->m_map_image) - 1);
+                    custom->m_loading = true;
+                    custom->m_task_id = 0;
+                }
+                return;
+            }
+#endif
             if (data->get_integer_value((list)->get_focused_element_handle(), identifier, &map_id) && map_id != -1) {
                 long image_type = 1;
                 long value = -1;
