@@ -4030,6 +4030,53 @@ static __forceinline bool cache_file_tag_resource_flag_test(unsigned short flags
 #if !defined(_XBOX) || defined(__clang__)
 extern "C" void port_write_error(const char *text); // the port's log (halo3.log)
 #endif
+#if !defined(_XBOX) || defined(__clang__)
+// PC: where this map's interop buffer and per-resource runtime data live (set when the map's resources are set up),
+// for port_resource_interop_buffer_valid
+static const char *g_port_interop_lo, *g_port_interop_hi;
+static const s_cache_file_resource_runtime_data_new *g_port_runtime_data;
+static long g_port_runtime_count;
+
+// PC: whether `buffer`, the interop buffer of resource `resource_handle`, lies in the map's interop buffer. The first
+// time one doesn't, logs it and how many entries of the runtime data are bad (a memory overwrite shows as a run).
+extern "C" bool port_resource_interop_buffer_valid(long resource_handle, const void *address, unsigned long size, bool optional)
+{
+    if (size == 0 || g_port_interop_lo == 0)
+        return true;
+    const char *a = (const char *)address;
+    if (a >= g_port_interop_lo && a + size <= g_port_interop_hi && a + size >= a)
+        return true;
+    static long s_reported = 0;
+    if (s_reported++ < 4) {
+        long bad = 0, first = -1, last = -1;
+        for (long i = 0; i < g_port_runtime_count; i++) {
+            const c_basic_buffer<void> &b = g_port_runtime_data[i].m_interop_buffer;
+            const char *e = (const char *)b.m_address;
+            if (b.m_size != 0 && (e < g_port_interop_lo || e + b.m_size > g_port_interop_hi)) {
+                bad++;
+                if (first == -1) first = i;
+                last = i;
+            }
+        }
+        const long index = resource_handle & 0xffff;
+        char text[512];
+        csnzprintf(text, sizeof(text),
+            "port: resources: resource %08lx (index %ld of %ld) %s interop buffer %p size %lu outside %p..%p; runtime data at %p, "
+            "%ld entries bad (first %ld, last %ld); its interops skipped\n",
+            (unsigned long)resource_handle, index, g_port_runtime_count, optional ? "optional" : "required", address,
+            (unsigned long)size, (const void *)g_port_interop_lo, (const void *)g_port_interop_hi,
+            (const void *)g_port_runtime_data, bad, first, last);
+        port_write_error(text);
+        if (index >= 0 && index < g_port_runtime_count) {
+            const unsigned long long *q = (const unsigned long long *)&g_port_runtime_data[index];
+            csnzprintf(text, sizeof(text), "port: resources: entry %ld at %p: %016llx %016llx %016llx %016llx %016llx %016llx\n",
+                index, (const void *)q, q[0], q[1], q[2], q[3], q[4], q[5]);
+            port_write_error(text);
+        }
+    }
+    return false;
+}
+#endif
 // @address 0x3bc4c ??_7s_cache_file_tag_resource_page_reader@@6B@
 
 static __forceinline void cache_file_tag_resource_read_page_table(c_tag_resource_cache_new *cache, s_cache_file_tag_resource_page_reader *reader)
@@ -4303,6 +4350,15 @@ void c_cache_file_tag_resource_runtime_manager::initialize_for_new_map(tag_heade
             (unsigned long)(manager->m_buffer.m_size >> 10), (unsigned long)(gestalt->minimum_required_pageable_data_size >> 10),
             (unsigned long)(gestalt->optional_resource_size >> 10),
             manager->m_buffer.m_size >= gestalt->optional_resource_size ? "" : " (optional resources off)");
+        port_write_error(text);
+        g_port_interop_lo = (const char *)manager->m_interop_buffer.m_address;
+        g_port_interop_hi = g_port_interop_lo + manager->m_interop_buffer.m_size;
+        g_port_runtime_data = &manager->m_resource_runtime_data[0];
+        g_port_runtime_count = gestalt->resources.count;
+        csnzprintf(text, sizeof(text), "port: resources: region %p, runtime data %p (%ld x %lu bytes), interop data %p (%lu bytes)\n",
+            manager->m_region.m_address, (const void *)g_port_runtime_data, g_port_runtime_count,
+            (unsigned long)sizeof(s_cache_file_resource_runtime_data_new), manager->m_interop_buffer.m_address,
+            (unsigned long)manager->m_interop_buffer.m_size);
         port_write_error(text);
     }
 #endif
