@@ -43,8 +43,11 @@ def mapinfo(map_id, name, description, image_base, scenario_file, sort_order, mi
     return body + end_of_file(len(body))
 
 
-def image_blf(jpeg):
-    body = start_of_file() + chunk(b'mapi', 1, 1, struct.pack('>ii', 0, len(jpeg)) + jpeg)
+def image_blf(image):
+    # the image's type: 0 a JPEG (the main and small banners), 1 a PNG (film, clip and variant: their alpha lets the
+    # film strip and the panel behind show through, as the stock ones' does)
+    kind = 1 if image[:4] == b'\x89PNG' else 0
+    body = start_of_file() + chunk(b'mapi', 1, 1, struct.pack('>ii', kind, len(image)) + image)
     return body + end_of_file(len(body))
 
 
@@ -88,9 +91,11 @@ def banner_of(im):
     return im.resize(BANNER, Image.LANCZOS)
 
 
-# The other images, as the stock ones (m_guardian_film.blf / _clip.blf, m_guardian_variant.blf): film and clip
-# 256x141, white, the picture 192x119 at (32, 11); variant 182x100, white, the picture (177x94 at (4, 3)) folded like a
-# map: a flap at each end and eight facets between, their top and bottom edges zigzagging, every other facet shaded.
+# The other images, as the stock ones (m_guardian_film.blf / _clip.blf, m_guardian_variant.blf): PNGs, transparent but
+# for the picture (their alpha, *_mask.png, is the stock ones'): film and clip 256x141, the picture 192x119 at (32, 11);
+# variant 182x100, the picture (177x94 at (4, 3)) folded like a map: a flap at each end and eight facets between, their
+# top and bottom edges zigzagging, every other facet shaded.
+MASKS = os.path.dirname(os.path.abspath(__file__))
 FILM = (256, 141)
 FILM_PICTURE = (32, 11, 192, 119)
 VARIANT = (182, 100)
@@ -121,11 +126,17 @@ def piecewise(points, x):
     return None
 
 
-def film_image(im):
+def masked(rgb, kind):
+    out = rgb.convert('RGBA')
+    out.putalpha(Image.open(os.path.join(MASKS, kind + '_mask.png')).convert('L'))
+    return out
+
+
+def film_image(im, kind='film'):
     out = Image.new('RGB', FILM, (255, 255, 255))
     x, y, w, h = FILM_PICTURE
     out.paste(cut(im, (w, h)), (x, y))
-    return out
+    return masked(out, kind)
 
 
 def variant_image(im):
@@ -133,15 +144,14 @@ def variant_image(im):
     x0, y0, w, h = VARIANT_PICTURE
     pic = cut(im, (w, h))
     src, dst = pic.load(), out.load()
-    for x in range(x0, x0 + w):
-        top, bottom = piecewise(VARIANT_TOP, x), piecewise(VARIANT_BOTTOM, x)
+    for x in range(VARIANT[0]):
         facet = sum(1 for f in VARIANT_FOLDS if x >= f)
         shade = 0.78 if facet % 2 == 1 and facet < len(VARIANT_FOLDS) else 1.0
-        for y in range(y0, y0 + h):
-            if top is not None and round(top) <= y <= round(bottom):
-                r, g, b = src[x - x0, y - y0]
-                dst[x, y] = (int(r * shade), int(g * shade), int(b * shade))
-    return out
+        for y in range(VARIANT[1]):
+            # the picture, its edge rows and columns carried out to the image's (the mask's soft edges reach them)
+            r, g, b = src[min(max(x - x0, 0), w - 1), min(max(y - y0, 0), h - 1)]
+            dst[x, y] = (int(r * shade), int(g * shade), int(b * shade))
+    return masked(out, 'variant')
 
 
 def jpeg_image(im):
@@ -153,13 +163,22 @@ def jpeg_image(im):
     return b.getvalue()
 
 
+def png_image(im):
+    """a PNG of `im` (RGBA) small enough to load: full colour, else a 256-colour palette with alpha"""
+    b = io.BytesIO()
+    im.save(b, 'PNG', optimize=True)
+    if len(image_blf(b.getvalue())) >= IMAGE_FILE_LIMIT:
+        b = io.BytesIO()
+        im.quantize(256, method=Image.FASTOCTREE, dither=Image.FLOYDSTEINBERG).save(b, 'PNG', optimize=True)
+    return b.getvalue()
+
+
 def map_images(picture):
-    """{suffix: JPEG} of every image a map has, each the stock one's size and style"""
+    """{suffix: image file} of every image a map has, each the stock one's size, style and format"""
     im = Image.open(picture).convert('RGB')
     banner = jpeg_image(watermark(cut(im, BANNER)))
-    film = jpeg_image(film_image(im))
-    return {'.blf': banner, '_sm.blf': banner, '_variant.blf': jpeg_image(variant_image(im)), '_film.blf': film,
-            '_clip.blf': film}
+    return {'.blf': banner, '_sm.blf': banner, '_variant.blf': png_image(variant_image(im)),
+            '_film.blf': png_image(film_image(im)), '_clip.blf': png_image(film_image(im, 'clip'))}
 
 
 def jpeg_of(path, width, marked=False, banner=False):

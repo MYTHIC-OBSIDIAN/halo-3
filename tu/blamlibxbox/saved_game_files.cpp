@@ -1067,6 +1067,30 @@ void saved_game_files_initialize_metadata(s_saved_game_item_metadata_record *out
             author_is_online = ((c_controller_interface *)player)->is_signed_in_to_live();
         }
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: no profile signs in to Live here, so the console's rule (a Live gamertag, else no author) left every film,
+    // screenshot and map variant with none. The author is the saving controller's profile instead, signed in to this
+    // machine, else player 1's (the profile signed in as the first local user).
+    if (identifier != 0 && short_name[0] == 0) {
+        s_controller *source = 0;
+        if (player && player->in_use() && player->is_signed_in_to_machine() && !player->is_guest())
+            source = player;
+        for (long pass = 0; pass < 2 && !source; pass++) {
+            for (long i = 0; i < 4 && !source; i++) {
+                s_controller *candidate = &controller_globals().controllers[i];
+                if (candidate->in_use() && candidate->is_signed_in_to_machine() && !candidate->is_guest() &&
+                    (pass == 1 || candidate->get_user_index() == 0))
+                    source = candidate;
+            }
+        }
+        if (source && source->get_display_name()[0] != 0) {
+            short_name = source->get_display_name();
+            const short slot = source->get_user_index();
+            if (slot >= 0 && slot < 4)
+                author_id = g_network_session_interface_local_users[slot].xuid;
+        }
+    }
+#endif
 
     out->unique_id = identifier;
     saved_game_files_metadata_ustrnzcpy(out->name, name, 16);
