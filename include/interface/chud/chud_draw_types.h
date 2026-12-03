@@ -119,10 +119,13 @@ struct s_widget_geometry
     s_widget_geometry_character characters[96];
 #if !defined(_XBOX) || defined(__clang__)
     // PC: HD Text on the HUD (chud_compute_text_geometry): with port_hd_magic k_chud_hd_text_magic, characters
-    // [0, port_hd_split) sample texture_handle (HD Text's atlas) and the rest port_hd_second_texture (the font's own
-    // glyph cache: a button icon, a character HD Text has none of). Set only on text geometry.
+    // [0, port_hd_split) sample texture_handle (HD Text's atlas), [port_hd_split, port_hd_icon_end) port_hd_icon_texture
+    // (HD Text's controller button icons) and the rest port_hd_second_texture (the font's own glyph cache: a character
+    // HD Text has none of). Set only on text geometry.
     unsigned long port_hd_magic;
     long port_hd_split;
+    long port_hd_icon_end;
+    long port_hd_icon_texture;
     long port_hd_second_texture;
     unsigned long port_hd_check; // chud_hd_text_check: a geometry the stack reuses for another widget fails it
 #endif
@@ -132,7 +135,8 @@ struct s_widget_geometry
 static inline unsigned long chud_hd_text_check(const s_widget_geometry *geometry)
 {
     return (unsigned long)geometry->texture_handle ^ ((unsigned long)geometry->character_count << 20) ^
-           ((unsigned long)geometry->port_hd_split << 8) ^ (unsigned long)geometry->port_hd_second_texture ^ 0x5a17c3e1ul;
+           ((unsigned long)geometry->port_hd_split << 8) ^ ((unsigned long)geometry->port_hd_icon_end << 14) ^
+           (unsigned long)geometry->port_hd_icon_texture ^ (unsigned long)geometry->port_hd_second_texture ^ 0x5a17c3e1ul;
 }
 #endif
 struct s_chud_widget_render_data

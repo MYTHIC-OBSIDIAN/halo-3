@@ -557,6 +557,8 @@ static struct
     int conduit_size;
     float pixels_per_unit;      // display pixels a HUD unit (the HUD's virtual size to the view's)
     long hd_count;
+    s_widget_geometry icons;    // the controller button icons (HD Text's icon atlas)
+    long icon_texture;          // ... that atlas, as a texture reference
     s_widget_geometry deferred; // the characters sampling the glyph cache
 } g_chud_hd;
 
@@ -578,6 +580,8 @@ bool chud_hd_text_begin(long font)
 {
     g_chud_hd.active = false;
     g_chud_hd.hd_count = 0;
+    g_chud_hd.icons.character_count = 0;
+    g_chud_hd.icon_texture = -1;
     g_chud_hd.deferred.character_count = 0;
     if (!port_ui_hd_text_enabled())
         return false;
@@ -599,13 +603,18 @@ void chud_hd_text_end(s_widget_geometry *geometry, long glyph_texture_handle)
         return;
     g_chud_hd.active = false;
     const long hd = geometry->character_count;
+    for (long i = 0; i < g_chud_hd.icons.character_count && geometry->character_count < 96; i++)
+        geometry->characters[geometry->character_count++] = g_chud_hd.icons.characters[i];
+    const long icon_end = geometry->character_count;
     for (long i = 0; i < g_chud_hd.deferred.character_count && geometry->character_count < 96; i++)
         geometry->characters[geometry->character_count++] = g_chud_hd.deferred.characters[i];
     geometry->port_hd_magic = 0;
-    if (g_chud_hd.hd_count == 0)
-        return; // none from the atlas: the glyph cache, as the console drew it
+    if (g_chud_hd.hd_count == 0 && g_chud_hd.icons.character_count == 0)
+        return; // none from HD Text: the glyph cache, as the console drew it
     geometry->port_hd_magic = k_chud_hd_text_magic;
     geometry->port_hd_split = hd;
+    geometry->port_hd_icon_end = icon_end;
+    geometry->port_hd_icon_texture = g_chud_hd.icon_texture;
     geometry->port_hd_second_texture = glyph_texture_handle;
 }
 
@@ -613,7 +622,8 @@ void chud_hd_text_end(s_widget_geometry *geometry, long glyph_texture_handle)
 static bool chud_hd_text_draw_character(c_chud_draw_string *draw, c_font_cache *font_cache, e_font_id font, utf32 character,
     float x, float y, float tx, float ty)
 {
-    if (character.character < 0x20 || character.character >= 0xe000 || tx != 0.0f || ty != 0.0f)
+    const bool icon = character.character >= 0xe100 && character.character <= 0xe111;
+    if ((!icon && (character.character < 0x20 || character.character >= 0xe000)) || tx != 0.0f || ty != 0.0f)
         return false;
     long index;
     if (!rasterizer_text_try_and_get_glyph(font_cache, font, character, true, 0, &index))
@@ -621,6 +631,29 @@ static bool chud_hd_text_draw_character(c_chud_draw_string *draw, c_font_cache *
     const s_font_character *metrics = g_rasterizer_text_glyph_cache.entries[index].font_character_pointer;
     if (!metrics)
         return false;
+    if (icon) { // a controller button: HD Text's icon, square in the glyph's cell (as the menus draw it)
+        real_rectangle2d icon_uv;
+        D3DTexture *atlas = port_ui_controller_glyph_icon(character.character, &icon_uv);
+        if (!atlas || metrics->width <= 0 || metrics->height <= 0)
+            return false;
+        const float cell_w = (float)metrics->width, cell_h = (float)metrics->height;
+        const float side = cell_w < cell_h ? cell_w : cell_h;
+        real_rectangle2d position, texture;
+        position.x0 = x + (cell_w - side) * 0.5f;
+        position.x1 = position.x0 + side;
+        position.y0 = y + (cell_h - side) * 0.5f;
+        position.y1 = position.y0 + side;
+        const real_rectangle2d &clip = draw->chud_hd_clip();
+        if (position.x1 < clip.x0 || position.x0 > clip.x1 || position.y1 < clip.y0 || position.y0 > clip.y1)
+            return true;
+        texture.x0 = 512.0f * icon_uv.x0;
+        texture.x1 = 512.0f * icon_uv.x1;
+        texture.y0 = 512.0f * icon_uv.y0;
+        texture.y1 = 512.0f * icon_uv.y1;
+        g_chud_hd.icon_texture = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(atlas)).get_datum_ref();
+        chud_widget_geometry_add_character(&g_chud_hd.icons, &texture, &position, draw->chud_hd_scale());
+        return true;
+    }
     const float k = g_chud_hd.pixels_per_unit * draw->chud_hd_scale();
     const unsigned int pixel_height = (unsigned int)((float)g_chud_hd.conduit_size * k + 0.5f);
     s_port_ui_hd_glyph hd = {};
