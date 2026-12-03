@@ -22,4 +22,7 @@ void port_ui_hd_text_reserve_atlases();
 D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv);
 
+// HD Text's icon for a UI button glyph (0xe100 A .. 0xe111 the right stick): a 64x64 cell of a texture, or NULL.
+D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv);
+
 #endif

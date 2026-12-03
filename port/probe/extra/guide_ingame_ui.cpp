@@ -72,6 +72,7 @@
 #include "runtime/hd_font.h"
 #include "runtime/port_config.h"
 #include "hd_text_atlas.h"
+#include "controller_glyph_icons.h"
 #include "guide_controller_icon.h"
 #include "input/port_input.h"
 #include "xam/guide_ingame.h"
@@ -2369,6 +2370,63 @@ D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepo
     uv->y0 = (float)entry->y / k_hd_atlas_height;
     uv->y1 = (float)(entry->y + entry->glyph.height) / k_hd_atlas_height;
     return g_hd_atlas.texture;
+}
+
+// The controller button icons HD Text draws for the UI's button glyphs (0xe100 A .. 0xe111 the right stick), uploaded
+// once per D3D device like the Guide's own images.
+D3DTexture *port_ui_controller_glyph_icon(unsigned int codepoint, real_rectangle2d *uv)
+{
+    static const unsigned int k_cell = 64, k_columns = 8, k_width = 512, k_height = 256;
+    if (codepoint < 0xe100 || codepoint > 0xe111)
+        return NULL;
+    IDirect3DDevice9 *device = c_rasterizer::get_device();
+    if (!device)
+        return NULL;
+    static IDirect3DDevice9 *cached_device = NULL;
+    static IDirect3DTexture9 *cached_texture = NULL;
+    static bool cached_uploaded = false, failed = false;
+    if (device != cached_device) {
+        cached_uploaded = false;
+        failed = false;
+        cached_device = device;
+    }
+    if (!cached_uploaded && !failed) {
+        failed = true;
+        s_port_image_info info = {};
+        uint32_t *source = NULL;
+        if (port_image_decode(k_controller_glyph_icons_png, sizeof(k_controller_glyph_icons_png), &info, &source)) {
+            if (info.width == k_width && info.height == k_height) {
+                if (!cached_texture)
+                    cached_texture = static_cast<IDirect3DTexture9 *>(D3DDevice_CreateTexture(
+                        k_width, k_height, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, D3DRTYPE_TEXTURE));
+                if (cached_texture) {
+                    D3DLOCKED_RECT lock = {};
+                    cached_texture->LockRect(0, &lock, NULL, 0);
+                    if (lock.pBits != NULL && lock.Pitch >= (int)(k_width * sizeof(uint32_t))) {
+                        uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
+                        const unsigned int pitch = (unsigned int)lock.Pitch / sizeof(*dest);
+                        for (unsigned int y = 0; y < k_height; y++)
+                            for (unsigned int x = 0; x < k_width; x++)
+                                dest[XGAddress2DTiledOffset(x, y, pitch, sizeof(*dest))] =
+                                    ui_fill_color_dithered(source[y * k_width + x], x, y);
+                        cached_uploaded = true;
+                        failed = false;
+                    }
+                    cached_texture->UnlockRect(0);
+                }
+            }
+            free(source);
+        }
+    }
+    if (!cached_uploaded)
+        return NULL;
+    const unsigned int index = codepoint - 0xe100;
+    const float x = (float)((index % k_columns) * k_cell), y = (float)((index / k_columns) * k_cell);
+    uv->x0 = x / k_width;
+    uv->x1 = (x + k_cell) / k_width;
+    uv->y0 = y / k_height;
+    uv->y1 = (y + k_cell) / k_height;
+    return cached_texture;
 }
 
 extern "C" unsigned long g_rasterizer_resolved_surface_mask[7];

@@ -1330,7 +1330,49 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             float v_base = (float)(double)hardware_character->y + ty;
             real_rectangle2d hd_uv;
             D3DTexture *hd_texture = NULL;
-            if (pixel_height && character.character >= 0x20 && character.character < 0xe000 &&
+            bool icon = false;
+            if (pixel_height && character.character >= 0xe100 && character.character <= 0xe111 &&
+                hardware_character->font_character_pointer)
+            {
+                // HD Text: a controller button glyph is the button's icon, square in the glyph's cell, in its own
+                // colours (no drop shadow or outline: the icons have their own edges)
+                if (offset->i != 0.0f || offset->j != 0.0f)
+                    continue;
+                const s_font_character *metrics = hardware_character->font_character_pointer;
+                hd_texture = port_ui_controller_glyph_icon(character.character, &hd_uv);
+                if (hd_texture && metrics->width > 0 && metrics->height > 0)
+                {
+                    const float cell_x0 = left - tx * scale, cell_y0 = top - ty * scale;
+                    const float cell_w = (float)metrics->width * scale, cell_h = (float)metrics->height * scale;
+                    const float side = cell_w < cell_h ? cell_w : cell_h;
+                    const float gx0 = cell_x0 + (cell_w - side) * 0.5f, gy0 = cell_y0 + (cell_h - side) * 0.5f;
+                    const float gx1 = gx0 + side, gy1 = gy0 + side;
+                    const float cx0 = left > gx0 ? left : gx0, cx1 = right < gx1 ? right : gx1;
+                    const float cy0 = top > gy0 ? top : gy0, cy1 = bottom < gy1 ? bottom : gy1;
+                    if (cx0 < cx1 && cy0 < cy1)
+                    {
+                        const float u0 = hd_uv.x0, u1 = hd_uv.x1, v0 = hd_uv.y0, v1 = hd_uv.y1;
+                        hd_uv.x0 = u0 + (u1 - u0) * ((cx0 - gx0) / side);
+                        hd_uv.x1 = u0 + (u1 - u0) * ((cx1 - gx0) / side);
+                        hd_uv.y0 = v0 + (v1 - v0) * ((cy0 - gy0) / side);
+                        hd_uv.y1 = v0 + (v1 - v0) * ((cy1 - gy0) / side);
+                        left = cx0;
+                        right = cx1;
+                        top = cy0;
+                        bottom = cy1;
+                        icon = true;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    hd_texture = NULL;
+                }
+            }
+            else if (pixel_height && character.character >= 0x20 && character.character < 0xe000 &&
                 hardware_character->font_character_pointer)
             {
                 const s_font_character *metrics = hardware_character->font_character_pointer;
@@ -1410,7 +1452,8 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
                 hd_textures[triangle_count / 2] = hd_texture;
                 has_hd_glyphs |= hd_texture != NULL;
             }
-            corners[0].color = corners[1].color = corners[2].color = corners[3].color = color;
+            corners[0].color = corners[1].color = corners[2].color = corners[3].color =
+                icon ? ((color & 0xff000000) | 0x00ffffff) : color;
             corners[0].x = corners[3].x = left;
             corners[1].x = corners[2].x = right;
             corners[0].y = corners[1].y = top;
