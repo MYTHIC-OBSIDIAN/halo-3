@@ -1257,8 +1257,9 @@ extern "C" void user_interface_text_render(const s_user_interface_text_render_da
     }
 
 #if !defined(_XBOX) || defined(__clang__)
-    // PC: the legend prompt under the menu pointer, very slightly blue (its key and its words): the line drawn in three
-    // pieces, each where it lies in the whole line
+    // PC: the legend prompt under the menu pointer, light blue (its key and its words): the whole line drawn as it
+    // always is, three times, each clipped to its part (left of the prompt, the prompt in the tint, right of it), so
+    // nothing in the line moves (its tab stops and justification stay the line's)
     const long hovered = legend_hovered_button(static_cast<const s_gui_text_widget_extra_large_render_data *>(data));
     if (hovered >= 0 && data->rotation == 0.0f)
     {
@@ -1276,44 +1277,47 @@ extern "C" void user_interface_text_render(const s_user_interface_text_render_da
                 --last;
             const e_text_justification justification = draw.m_justification;
             draw.m_justification = _text_justification_left;
-            if (draw.compute_wchar_string_bounds(&cache, text, &left_line, 0))
+            float edges[2] = { 0.0f, 0.0f };
+            bool measured = draw.compute_wchar_string_bounds(&cache, text, &left_line, 0);
+            const float shift = measured ? (float)(line.x0 - left_line.x0) : 0.0f;
+            wchar_t part[1024];
+            const long cuts[2] = { first, last };
+            for (long c = 0; c < 2 && measured; c++)
             {
-                const float shift = (float)(line.x0 - left_line.x0);
-                wchar_t part[1024];
-                const long cuts[4] = { 0, first, last, length };
+                if (cuts[c] == 0)
+                {
+                    edges[c] = (float)left_line.x0 + shift;
+                    continue;
+                }
+                for (long i = 0; i < cuts[c]; i++)
+                    part[i] = text[i];
+                part[cuts[c]] = 0;
+                measured = draw.compute_wchar_string_bounds(&cache, part, &piece, 0);
+                edges[c] = (float)piece.x1 + shift;
+            }
+            draw.m_justification = justification;
+            if (measured && edges[1] > edges[0])
+            {
+                real_argb_color normal, tint;
+                pixel32_to_real_argb_color(data->color, &normal);
+                tint = normal;
+                tint.rgb.red *= 0.55f;
+                tint.rgb.green *= 0.78f;
+                tint.rgb.blue = tint.rgb.blue * 0.5f + 0.5f;
+                const float x_cuts[4] = { clip.x0, edges[0], edges[1], clip.x1 };
                 for (long p = 0; p < 3; p++)
                 {
-                    if (cuts[p + 1] <= cuts[p])
+                    real_rectangle2d part_clip = clip;
+                    part_clip.x0 = x_cuts[p] > clip.x0 ? x_cuts[p] : clip.x0;
+                    part_clip.x1 = x_cuts[p + 1] < clip.x1 ? x_cuts[p + 1] : clip.x1;
+                    if (part_clip.x1 <= part_clip.x0)
                         continue;
-                    float x = 0.0f;
-                    if (cuts[p] > 0)
-                    {
-                        for (long i = 0; i < cuts[p]; i++)
-                            part[i] = text[i];
-                        part[cuts[p]] = 0;
-                        if (draw.compute_wchar_string_bounds(&cache, part, &piece, 0))
-                            x = (float)(piece.x1 - left_line.x0);
-                    }
-                    for (long i = cuts[p]; i < cuts[p + 1]; i++)
-                        part[i - cuts[p]] = text[i];
-                    part[cuts[p + 1] - cuts[p]] = 0;
-                    real_rectangle2d piece_bounds = bounds;
-                    piece_bounds.x0 += shift + x;
-                    real_argb_color tint;
-                    pixel32_to_real_argb_color(data->color, &tint);
-                    if (p == 1)
-                    {
-                        tint.rgb.red *= 0.82f;
-                        tint.rgb.green *= 0.9f;
-                        tint.rgb.blue = tint.rgb.blue * 0.85f + 0.15f;
-                    }
-                    draw.set_color_deprecated(&tint, true);
-                    user_interface_text_set_real_bounds(&draw, &piece_bounds, &clip);
-                    draw.c_draw_string::draw(&cache, part);
+                    draw.set_color_deprecated(p == 1 ? &tint : &normal, true);
+                    user_interface_text_set_real_bounds(&draw, &bounds, &part_clip);
+                    draw.c_draw_string::draw(&cache, text);
                 }
                 return;
             }
-            draw.m_justification = justification;
         }
     }
 #endif

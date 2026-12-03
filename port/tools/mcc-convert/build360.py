@@ -78,12 +78,17 @@ def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZ
 
 
 def placeholder_bitmap(img):
-    """a 4x4 one-level texture of the image's format (for MCC bitmaps whose data the MCC map does not have)"""
+    """a 4x4 one-level texture of the image's format (for MCC bitmaps whose data no source has): neutral"""
     fmt = img['Format']
     bw, bpb = texconv.BLOCK.get(fmt, (1, 4))
     w, h = 4, 4
     blocks = ((w + bw - 1) // bw) * ((h + bw - 1) // bw)
-    data = bytes(blocks * bpb)
+    # neutral, as Halo Online (ElDewrito) draws a shader's empty texture slot: the template's default, 50% grey for a
+    # colour or mask map; a normal map's zero block is already flat
+    grey = struct.pack('<HHI', 0x8410, 0x8410, 0)                     # DXT colour block, both ends 50% grey
+    block = {14: grey, 15: b'\xff' * 8 + grey, 16: b'\xff\xff' + bytes(6) + grey,
+             11: b'\x80\x80\x80\xff'}.get(fmt)
+    data = block * blocks if block is not None and len(block) == bpb else bytes(blocks * bpb)
     prim, sec, fmtv, split = texconv.convert(fmt, img['Curve'], 0, w, h, 1, 1, data, b'')
     dd, fx, root = bitmap_definition(w, h, 1, 1, 0, False, fmtv, len(prim), 0)
     return dd, fx, root, prim, b'', False
