@@ -334,9 +334,14 @@ class Converter:
             rp, ro = self.rb.add_segment(required) if required else (-1, -1)
             op, oo = self.rb.add_segment(optional, 'optional') if optional else (-1, -1)
             sec = self.rb.add_section(rp, ro, op, oo)
-        # as the 360's maps set them: a texture with an optional (high-res) segment has Unknown1 3, the others 1; the
-        # structure BSP's collision resource has Flags 4, every other resource 2
+        # as the 360's maps set them: a texture with an optional (high-res) segment has Unknown1 3, the others 1, and a
+        # resource with no section (no pageable data) 0: the runtime reads bit 0 as "has pageable data" and looks its
+        # section's page up, so with no section it reads before the section table and reserves a page far outside the
+        # page table (Waterfall's BSP geometry resource 1106 corrupted the resource runtime data that way); the structure
+        # BSP's collision resource has Flags 4, every other resource 2
         unknown1 = 3 if (type_name == 'bitmap_texture_interop_resource' and optional) else 1
+        if sec == -1:
+            unknown1 = 0
         flags = 4 if type_name == 'structure_bsp_tag_resources' else 2
         return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls, flags=flags, unknown1=unknown1)
 
