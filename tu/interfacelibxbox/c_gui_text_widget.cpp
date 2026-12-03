@@ -415,14 +415,22 @@ static long port_classic_button_label(c_gui_widget *widget, long string_id)
     if (data == 0 || !data->get_integer_value(((c_gui_list_widget *)list)->get_focused_element_handle(),
                                               _string_id_value, &preset))
         preset = port_focused_button_preset(screen);
-    if (preset != button_preset_classic)
+    if (preset != button_preset_classic || string_id == -1 || string_id == 0)
         return string_id;
-    switch (widget->m_name) {
-    case 0x25cc: return 0x2521; // left_bumper: equipment ("Use Equipment")
-    case 0x25d5: return 0x25cd; // right_bumper: swap_grenades ("Reload/Swap Left Weapon")
-    case 0x2118: return 0x25e2; // x_button: bumper_jumper_reload ("Action/Reload Right")
-    case 0x25b9: return k_port_string_id_button_layout_classic_description; // button_layout_standard_description
-    }
+    // the Button Layout pane's strings, by their place in its string list: their ids differ from map to map (the
+    // main menu's 0x25cd is Midship's 0x1e4a), the order doesn't. Default's labels: LB swap_grenades, RB reload,
+    // X equipment.
+    const long strings = screen->m_core_definition.string_list_index;
+    if (port_string_list_get_string_id(strings, 1) != 0x10123) // button_layout_standard: not that pane's strings
+        return string_id;
+    if (string_id == port_string_list_get_string_id(strings, 19)) // LB swap_grenades: equipment ("Use Equipment")
+        return port_string_list_get_string_id(strings, 28);
+    if (string_id == port_string_list_get_string_id(strings, 15)) // RB reload: swap_grenades ("Reload/Swap Left Weapon")
+        return port_string_list_get_string_id(strings, 19);
+    if (string_id == port_string_list_get_string_id(strings, 28)) // X equipment: bumper_jumper_reload ("Action/Reload Right")
+        return port_string_list_get_string_id(strings, 32);
+    if (string_id == port_string_list_get_string_id(strings, 2)) // button_layout_standard_description
+        return k_port_string_id_button_layout_classic_description;
     return string_id;
 }
 #endif

@@ -647,11 +647,12 @@ bool c_gui_screen_widget::get_string_by_string_id(long string_id, c_static_wchar
         return true;
     }
     if (string_id == k_port_string_id_button_layout_classic_description) { // ... and description: the Controls
-        // pane's "Current Setting: ..." (its strings hold button_layout_description), else the Button Layout pane's
-        const bool controls_pane = m_core_definition.string_list_index != -1 &&
-                                   multilingual_unicode_string_list_test_string(m_core_definition.string_list_index, 0x25b3);
-        string->print(controls_pane ? L"Classic. This is the button configuration from Halo 1 and 2."
-                                    : L"For veterans of the trilogy.");
+        // pane's "Current Setting: ..." (and any other screen's), else the Button Layout pane's: its strings start
+        // header, button_layout_standard (ids every map shares)
+        const bool button_layout_pane = port_string_list_get_string_id(m_core_definition.string_list_index, 0) == 0x10004 &&
+                                        port_string_list_get_string_id(m_core_definition.string_list_index, 1) == 0x10123;
+        string->print(button_layout_pane ? L"For veterans of the trilogy."
+                                         : L"Classic. This is the button configuration from Halo 1 and 2.");
         return true;
     }
 #endif
