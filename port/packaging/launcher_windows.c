@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <math.h>
 #include <mfplay.h>
 
 #include "../sdk/kernel/storage.h"
@@ -160,6 +161,16 @@ typedef struct {
 
 static LauncherConfig g_cfg;
 static UiState        g_ui;
+
+// ---- the Guide's look and a controller's navigation (the in-game Guide's, port/probe/extra/guide_ingame_ui.cpp) ----
+// The selection is a row of the profile card (the gamertag, the four values, Skip launcher) or a button of the bottom
+// row; the D-pad, the left stick and the arrow keys move it, A / Enter / Space choose, B / Escape close, left / right
+// step a value (the gamertag row: the profiles), LB / RB the gamerpic, Start plays. Hovering selects, as the Guide's.
+enum { NAV_GAMERTAG, NAV_RANK, NAV_SKILL, NAV_PLATE, NAV_MENU, NAV_SKIP, NAV_BUTTONS, NAV_ROWS };
+static int   g_nav = NAV_BUTTONS;  // the selected row
+static HWND  g_nav_button;         // ... and button, NAV_BUTTONS
+static DWORD g_nav_since;          // when it took the selection (the pulse starts at its peak)
+static int   g_nav_pad;            // a controller was the last input: its prompts show, else the keys'
 
 static int s_px(int v) {
     return MulDiv(v, (int)(g_ui.dpi ? g_ui.dpi : 96), 96);
@@ -1407,6 +1418,7 @@ finish:
 }
 
 static void refresh_menu_combo(void);
+static void nav_validate(void);
 
 // The profile fields' vertical offset: with nothing to report (Ready to Play, no detail), the status lines are left out
 // and the fields and the checkbox sit in the middle of the card (rows card.top+82 .. +290 of its 294); otherwise they
@@ -1479,9 +1491,9 @@ static void update_button_states(void) {
     }
     if (g_ui.btn_cancel) MoveWindow(g_ui.btn_cancel, c3, y1, bw, bh, TRUE);
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, idle ? SW_SHOW : SW_HIDE);
+    if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, SW_HIDE); // its row draws it (paint_value_row)
+    if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, SW_HIDE); // its row draws it (paint_value_row)
+    if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, SW_HIDE); // its row draws it (paint_value_row)
     layout_profile_controls();
     if (g_ui.btn_import) {
         MoveWindow(g_ui.btn_import, import_x, y1, bw, bh, TRUE);
@@ -1497,7 +1509,7 @@ static void update_button_states(void) {
         InvalidateRect(g_ui.btn_odst, NULL, FALSE);
     }
     if (g_ui.combo_menu) {
-        ShowWindow(g_ui.combo_menu, idle ? SW_SHOW : SW_HIDE);
+        ShowWindow(g_ui.combo_menu, SW_HIDE); // its row draws it (paint_value_row)
         refresh_menu_combo();
     }
     if (g_ui.btn_prof_menu) {
@@ -1505,6 +1517,7 @@ static void update_button_states(void) {
         EnableWindow(g_ui.btn_prof_menu, idle && g_cfg.profile_count > 1);
     }
     SetWindowTextW(g_ui.btn_cancel, g_ui.busy ? L"Cancel" : L"Close");
+    nav_validate();
     InvalidateRect(g_ui.hwnd, NULL, FALSE);
 }
 
@@ -1644,6 +1657,406 @@ static void pick_disc_folder(HWND hwnd) {
     }
 }
 
+
+// The Guide's colours as they show (its card, header, rules and text over the frosted backdrop)
+#define COL_G_BACK_TOP   RGB(14, 22, 36)
+#define COL_G_BACK_BOT   RGB(6, 10, 18)
+#define COL_G_HEAD_TOP   RGB(34, 54, 82)
+#define COL_G_HEAD_BOT   RGB(16, 26, 42)
+#define COL_G_CARD_TOP   RGB(20, 32, 52)
+#define COL_G_CARD_BOT   RGB(10, 16, 28)
+#define COL_G_BORDER     RGB(70, 92, 126)
+#define COL_G_RULE       RGB(78, 92, 122)
+#define COL_G_BRACKET    RGB(168, 196, 228)
+#define COL_G_PANE       RGB(22, 38, 60)
+#define COL_G_PANE_BOT   RGB(14, 24, 40)
+#define COL_G_FOOTER     RGB(5, 8, 14)
+#define COL_G_WHITE      RGB(240, 240, 240)
+#define COL_G_HILITE     RGB(209, 218, 239)
+#define COL_G_ICE        RGB(105, 140, 188)
+#define COL_G_DIM        RGB(88, 104, 132)
+#define COL_G_AMBER      RGB(227, 139, 79)
+#define COL_G_FIELD      RGB(4, 8, 16)
+
+static COLORREF mix_col(COLORREF a, COLORREF b, float t) {
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return RGB((int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * t + 0.5f),
+               (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * t + 0.5f),
+               (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * t + 0.5f));
+}
+
+static void fill_col(HDC hdc, RECT rc, COLORREF c) {
+    HBRUSH b = CreateSolidBrush(c);
+    FillRect(hdc, &rc, b);
+    DeleteObject(b);
+}
+
+static void fill_vgrad(HDC hdc, RECT rc, COLORREF top, COLORREF bottom) {
+    const int h = rc.bottom - rc.top;
+    for (int y = 0; y < h; y += 2) {
+        RECT line = { rc.left, rc.top + y, rc.right, rc.top + (y + 2 < h ? y + 2 : h) };
+        fill_col(hdc, line, mix_col(top, bottom, h > 1 ? (float)y / (float)(h - 1) : 0.0f));
+    }
+}
+
+static void fill_hgrad(HDC hdc, RECT rc, COLORREF left, COLORREF right) {
+    const int w = rc.right - rc.left;
+    for (int x = 0; x < w; x += 2) {
+        RECT col = { rc.left + x, rc.top, rc.left + (x + 2 < w ? x + 2 : w), rc.bottom };
+        fill_col(hdc, col, mix_col(left, right, w > 1 ? (float)x / (float)(w - 1) : 0.0f));
+    }
+}
+
+static void frame_col(HDC hdc, RECT rc, COLORREF c) {
+    HBRUSH b = CreateSolidBrush(c);
+    FrameRect(hdc, &rc, b);
+    DeleteObject(b);
+}
+
+// The Guide card's corner brackets (Halo 2's), `len` along each edge
+static void draw_brackets(HDC hdc, RECT rc, int len) {
+    const int t = s_px(2) > 1 ? s_px(2) : 2, lv = len * 3 / 4;
+    RECT parts[8] = {
+        { rc.left, rc.top, rc.left + len, rc.top + t }, { rc.left, rc.top, rc.left + t, rc.top + lv },
+        { rc.right - len, rc.top, rc.right, rc.top + t }, { rc.right - t, rc.top, rc.right, rc.top + lv },
+        { rc.left, rc.bottom - t, rc.left + len, rc.bottom }, { rc.left, rc.bottom - lv, rc.left + t, rc.bottom },
+        { rc.right - len, rc.bottom - t, rc.right, rc.bottom }, { rc.right - t, rc.bottom - lv, rc.right, rc.bottom },
+    };
+    for (int i = 0; i < 8; ++i) fill_col(hdc, parts[i], COL_G_BRACKET);
+}
+
+// Halo 3's selection bar (the Guide's focus_bar): darkening to the right, brighter top and bottom rows, pulsing
+// between its peak and trough every 2 seconds from the peak as the row takes the selection
+static const struct { float at; COLORREF peak, trough; } k_bar_stops[] = {
+    { 0.00f, RGB(122, 77, 43), RGB(92, 61, 48) }, { 0.02f, RGB(122, 77, 43), RGB(92, 61, 48) },
+    { 0.23f, RGB(115, 73, 44), RGB(87, 58, 48) }, { 0.40f, RGB(112, 71, 43), RGB(85, 56, 47) },
+    { 0.56f, RGB(107, 69, 44), RGB(81, 55, 47) }, { 0.72f, RGB(98, 63, 45), RGB(74, 51, 48) },
+    { 0.85f, RGB(81, 55, 48), RGB(61, 45, 49) },  { 0.95f, RGB(67, 48, 50), RGB(52, 41, 51) },
+    { 1.00f, RGB(67, 48, 50), RGB(52, 41, 51) },
+};
+
+static float nav_pulse(void) {
+    const DWORD elapsed = GetTickCount() - g_nav_since;
+    const float phase = (float)(elapsed % 2000u) / 2000.0f;
+    return 0.5f + 0.5f * cosf(phase * 6.28318531f);
+}
+
+static void draw_focus_bar(HDC hdc, RECT rc) {
+    const float pulse = nav_pulse();
+    const int h = rc.bottom - rc.top, edge = h * 3 / 25 > 1 ? h * 3 / 25 : 1;
+    const int n = (int)(sizeof(k_bar_stops) / sizeof(k_bar_stops[0]));
+    for (int i = 0; i + 1 < n; ++i) {
+        const int x0 = rc.left + (int)((rc.right - rc.left) * k_bar_stops[i].at);
+        const int x1 = rc.left + (int)((rc.right - rc.left) * k_bar_stops[i + 1].at);
+        if (x1 <= x0) continue;
+        const COLORREF l = mix_col(k_bar_stops[i].trough, k_bar_stops[i].peak, pulse);
+        const COLORREF r = mix_col(k_bar_stops[i + 1].trough, k_bar_stops[i + 1].peak, pulse);
+        RECT top = { x0, rc.top, x1, rc.top + edge }, mid = { x0, rc.top + edge, x1, rc.bottom - edge },
+             bot = { x0, rc.bottom - edge, x1, rc.bottom };
+        fill_hgrad(hdc, top, l, r);
+        fill_hgrad(hdc, mid, mix_col(RGB(0, 0, 0), l, 0.965f), mix_col(RGB(0, 0, 0), r, 0.965f));
+        fill_hgrad(hdc, bot, l, r);
+    }
+}
+
+// A controller button's glyph as the Guide's footer shows it (a coloured disc and its letter), or a keyboard key's
+// keycap; then its label. Returns the width drawn.
+static int draw_prompt(HDC hdc, int x, int cy, const wchar_t *pad, COLORREF pad_col, const wchar_t *key,
+                       const wchar_t *label) {
+    SIZE sz;
+    HGDIOBJ of = SelectObject(hdc, g_ui.font_small);
+    int w;
+    SetBkMode(hdc, TRANSPARENT);
+    if (g_nav_pad) {
+        const int d = s_px(18);
+        const int wide = lstrlenW(pad) > 1;
+        GetTextExtentPoint32W(hdc, pad, lstrlenW(pad), &sz);
+        RECT disc = { x, cy - d / 2, x + (wide ? sz.cx + s_px(14) : d), cy + d / 2 };
+        HBRUSH br = CreateSolidBrush(pad_col);
+        HPEN pen = CreatePen(PS_SOLID, 1, mix_col(pad_col, RGB(255, 255, 255), 0.35f));
+        HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+        if (wide) RoundRect(hdc, disc.left, disc.top, disc.right, disc.bottom, d, d);
+        else Ellipse(hdc, disc.left, disc.top, disc.right, disc.bottom);
+        SelectObject(hdc, ob); SelectObject(hdc, op);
+        DeleteObject(br); DeleteObject(pen);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        DrawTextW(hdc, pad, -1, &disc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        w = disc.right - disc.left;
+    } else {
+        GetTextExtentPoint32W(hdc, key, lstrlenW(key), &sz);
+        RECT cap = { x, cy - s_px(11), x + sz.cx + s_px(14), cy + s_px(11) };
+        fill_col(hdc, cap, RGB(20, 32, 52));
+        frame_col(hdc, cap, RGB(112, 136, 176));
+        SetTextColor(hdc, COL_G_HILITE);
+        DrawTextW(hdc, key, -1, &cap, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        w = cap.right - cap.left;
+    }
+    SelectObject(hdc, g_ui.font_body);
+    GetTextExtentPoint32W(hdc, label, lstrlenW(label), &sz);
+    RECT lr = { x + w + s_px(8), cy - s_px(12), x + w + s_px(8) + sz.cx + s_px(4), cy + s_px(12) };
+    SetTextColor(hdc, COL_G_WHITE);
+    DrawTextW(hdc, label, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, of);
+    return w + s_px(8) + sz.cx;
+}
+
+// A row's selection bar (client coordinates), at profile_dy
+static RECT nav_row_rect(int row) {
+    const int dy = profile_dy(), cx = s_px(48), card = s_px(90);
+    int top = 0, bottom = 0, right = cx + s_px(334);
+    switch (row) {
+    case NAV_GAMERTAG: top = 78; bottom = 120; right = cx + s_px(368); break;
+    case NAV_RANK: top = 122; bottom = 152; break;
+    case NAV_SKILL: top = 158; bottom = 188; break;
+    case NAV_PLATE: top = 194; bottom = 224; break;
+    case NAV_MENU: top = 230; bottom = 260; break;
+    case NAV_SKIP: top = 266; bottom = 296; right = cx + s_px(372); break;
+    }
+    RECT r = { cx - s_px(10), card + s_px(top) + dy, right, card + s_px(bottom) + dy };
+    return r;
+}
+
+// A value row's box (its value between a left and a right mark), and its marks
+static RECT nav_value_rect(int row) {
+    RECT r = nav_row_rect(row);
+    const int cx = s_px(48);
+    RECT v = { cx + s_px(80), r.top + s_px(3), cx + s_px(324), r.bottom - s_px(3) };
+    return v;
+}
+
+static HWND nav_combo(int row) {
+    switch (row) {
+    case NAV_RANK: return g_ui.combo_rank;
+    case NAV_SKILL: return g_ui.combo_skill;
+    case NAV_PLATE: return g_ui.combo_plate;
+    case NAV_MENU: return g_ui.combo_menu;
+    }
+    return NULL;
+}
+
+static int nav_combo_id(int row) {
+    switch (row) {
+    case NAV_RANK: return IDC_COMBO_RANK;
+    case NAV_SKILL: return IDC_COMBO_SKILL;
+    case NAV_PLATE: return IDC_COMBO_PLATE;
+    case NAV_MENU: return IDC_COMBO_MENU;
+    }
+    return 0;
+}
+
+static int nav_rows_shown(void) { return !g_ui.busy; }
+
+// The bottom row's buttons that can be chosen now, left to right; returns how many
+static int nav_buttons(HWND out[8]) {
+    HWND all[] = { g_ui.btn_play, g_ui.btn_iso, g_ui.btn_odst, g_ui.btn_folder, g_ui.btn_import, g_ui.btn_cancel };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+        if (all[i] && IsWindowVisible(all[i]) && IsWindowEnabled(all[i])) out[n++] = all[i];
+    for (int i = 1; i < n; ++i) { // by their place
+        HWND h = out[i];
+        RECT hr; GetWindowRect(h, &hr);
+        int j = i;
+        for (; j > 0; --j) {
+            RECT pr; GetWindowRect(out[j - 1], &pr);
+            if (pr.left <= hr.left) break;
+            out[j] = out[j - 1];
+        }
+        out[j] = h;
+    }
+    return n;
+}
+
+static void nav_invalidate(void) {
+    if (!g_ui.hwnd) return;
+    if (g_nav == NAV_BUTTONS) {
+        if (g_nav_button) InvalidateRect(g_nav_button, NULL, FALSE);
+    } else {
+        RECT r = nav_row_rect(g_nav);
+        InvalidateRect(g_ui.hwnd, &r, FALSE);
+        if (g_nav == NAV_GAMERTAG && g_ui.edit_profile) InvalidateRect(g_ui.edit_profile, NULL, FALSE);
+    }
+}
+
+// Selects `row` (and `button`, NAV_BUTTONS); a change restarts the pulse at its peak
+static void nav_select(int row, HWND button) {
+    if (row != NAV_BUTTONS) button = NULL;
+    if (row == g_nav && button == g_nav_button) return;
+    nav_invalidate();
+    g_nav = row;
+    g_nav_button = button;
+    g_nav_since = GetTickCount();
+    nav_invalidate();
+    if (g_ui.hwnd) {
+        RECT cr; GetClientRect(g_ui.hwnd, &cr);
+        RECT footer = { 0, s_px(448), cr.right, cr.bottom };
+        InvalidateRect(g_ui.hwnd, &footer, FALSE);
+    }
+}
+
+// The button the bottom row selects first: Play Halo 3, else its first
+static HWND nav_default_button(void) {
+    HWND buttons[8];
+    const int n = nav_buttons(buttons);
+    if (g_ui.btn_play && IsWindowVisible(g_ui.btn_play) && IsWindowEnabled(g_ui.btn_play)) return g_ui.btn_play;
+    return n > 0 ? buttons[0] : NULL;
+}
+
+// The selection kept on something that can be chosen (the rows hidden while busy, a button gone)
+static void nav_validate(void) {
+    HWND buttons[8];
+    const int n = nav_buttons(buttons);
+    if (g_nav != NAV_BUTTONS && !nav_rows_shown()) g_nav = NAV_BUTTONS;
+    if (g_nav == NAV_MENU && g_ui.combo_menu && !IsWindowEnabled(g_ui.combo_menu)) g_nav = NAV_PLATE;
+    if (g_nav == NAV_BUTTONS) {
+        int found = 0;
+        for (int i = 0; i < n; ++i) found |= buttons[i] == g_nav_button;
+        if (!found) {
+            g_nav_button = nav_default_button();
+            g_nav_since = GetTickCount();
+        }
+    }
+}
+
+static void gamerpic_cycle(int step);
+static void refresh_rank_combo(void);
+
+// Left / right on a row: a value's step, the gamertag row's profile, the bottom row's button
+static void nav_step(int step) {
+    nav_validate();
+    if (g_nav == NAV_BUTTONS) {
+        HWND buttons[8];
+        const int n = nav_buttons(buttons);
+        int at = 0;
+        for (int i = 0; i < n; ++i) if (buttons[i] == g_nav_button) at = i;
+        if (n > 0) nav_select(NAV_BUTTONS, buttons[(at + step + n) % n]);
+        return;
+    }
+    if (g_nav == NAV_SKIP) {
+        g_cfg.skip_launcher = !g_cfg.skip_launcher;
+        save_launcher_prefs();
+        nav_invalidate();
+        return;
+    }
+    if (g_nav == NAV_GAMERTAG) { // the profiles in this data folder, in the order the menu lists them
+        if (g_cfg.profile_count < 1) return;
+        int at = -1;
+        for (int i = 0; i < g_cfg.profile_count; ++i)
+            if (gamertag_ieq(g_cfg.profiles[i], g_cfg.profile_name)) at = i;
+        at = at < 0 ? 0 : (at + step + g_cfg.profile_count) % g_cfg.profile_count;
+        SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(IDM_PROF_BASE + at, 0), 0);
+        return;
+    }
+    HWND combo = nav_combo(g_nav);
+    if (!combo || !IsWindowEnabled(combo)) return;
+    const int count = (int)SendMessageW(combo, CB_GETCOUNT, 0, 0);
+    int cur = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (count <= 0) return;
+    cur = cur < 0 ? 0 : (cur + step + count) % count;
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)cur, 0);
+    SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(nav_combo_id(g_nav), CBN_SELCHANGE), (LPARAM)combo);
+    RECT r = nav_row_rect(g_nav);
+    InvalidateRect(g_ui.hwnd, &r, FALSE);
+}
+
+// Up / down: the rows, then the bottom row
+static void nav_move(int step) {
+    nav_validate();
+    if (!nav_rows_shown()) return;
+    int row = g_nav;
+    for (int k = 0; k < NAV_ROWS; ++k) {
+        row = (row + step + NAV_ROWS) % NAV_ROWS;
+        if (row == NAV_MENU && g_ui.combo_menu && !IsWindowEnabled(g_ui.combo_menu)) continue;
+        break;
+    }
+    if (row == NAV_BUTTONS) {
+        nav_select(NAV_BUTTONS, nav_default_button());
+    } else {
+        if (GetFocus() == g_ui.edit_profile) SetFocus(g_ui.hwnd); // the arrows leave the text field
+        nav_select(row, NULL);
+    }
+}
+
+// A / Enter / Space: the selected button, the checkbox, the gamertag's text field
+static void nav_choose(void) {
+    nav_validate();
+    if (g_nav == NAV_BUTTONS) {
+        if (g_nav_button && IsWindowEnabled(g_nav_button))
+            SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(g_nav_button), BN_CLICKED), (LPARAM)g_nav_button);
+    } else if (g_nav == NAV_SKIP) {
+        nav_step(1);
+    } else if (g_nav == NAV_GAMERTAG) {
+        if (g_ui.edit_profile) { SetFocus(g_ui.edit_profile); SendMessageW(g_ui.edit_profile, EM_SETSEL, 0, -1); }
+    } else {
+        nav_step(1);
+    }
+}
+
+// The row under the pointer (a hovered row takes the selection), -1 none
+static int nav_row_at(POINT pt) {
+    if (!nav_rows_shown()) return -1;
+    for (int row = 0; row < NAV_BUTTONS; ++row) {
+        RECT r = nav_row_rect(row);
+        if (PtInRect(&r, pt)) {
+            if (row == NAV_MENU && g_ui.combo_menu && !IsWindowEnabled(g_ui.combo_menu)) return -1;
+            return row;
+        }
+    }
+    return -1;
+}
+
+// ---- a controller (XInput, loaded at run time): its D-pad and left stick repeat as Halo 3's menus do ----
+typedef struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } nav_pad_state;
+typedef DWORD(WINAPI *nav_get_state_fn)(DWORD, nav_pad_state *);
+static nav_get_state_fn g_nav_get_state;
+static WORD  g_nav_pad_prev[4];
+static int   g_nav_dir = -1;          // the direction held (0 up, 1 down, 2 left, 3 right), -1 none
+static DWORD g_nav_dir_next;          // ... repeats at
+
+static void nav_pad_init(void) {
+    HMODULE x = LoadLibraryW(L"xinput1_4.dll");
+    if (!x) x = LoadLibraryW(L"xinput9_1_0.dll");
+    if (x) g_nav_get_state = (nav_get_state_fn)(void *)GetProcAddress(x, "XInputGetState");
+}
+
+static void nav_direction(int dir) {
+    if (dir == 0 || dir == 1) nav_move(dir == 0 ? -1 : 1);
+    else nav_step(dir == 2 ? -1 : 1);
+}
+
+static void nav_pad_poll(void) {
+    if (!g_nav_get_state || GetForegroundWindow() != g_ui.hwnd) return;
+    int held = -1;
+    for (DWORD user = 0; user < 4; ++user) {
+        nav_pad_state st;
+        if (g_nav_get_state(user, &st) != ERROR_SUCCESS) { g_nav_pad_prev[user] = 0; continue; }
+        WORD b = st.buttons;
+        if (st.ly > 15000) b |= 0x0001; else if (st.ly < -15000) b |= 0x0002;
+        if (st.lx < -15000) b |= 0x0004; else if (st.lx > 15000) b |= 0x0008;
+        const WORD pressed = (WORD)(b & ~g_nav_pad_prev[user]);
+        g_nav_pad_prev[user] = b;
+        if (b && !g_nav_pad) {
+            g_nav_pad = 1;
+            InvalidateRect(g_ui.hwnd, NULL, FALSE);
+        }
+        if (held < 0) held = (b & 0x0001) ? 0 : (b & 0x0002) ? 1 : (b & 0x0004) ? 2 : (b & 0x0008) ? 3 : -1;
+        if (pressed & 0x1000) nav_choose();                                       // A
+        if (pressed & 0x2000) PostMessageW(g_ui.hwnd, WM_CLOSE, 0, 0);            // B
+        if ((pressed & 0x0010) && !g_ui.busy && g_ui.ready_to_play)               // Start
+            SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(IDC_BTN_PLAY, 0), 0);
+        if ((pressed & 0x0100) && !g_ui.busy) gamerpic_cycle(-1);                 // LB
+        if ((pressed & 0x0200) && !g_ui.busy) gamerpic_cycle(1);                  // RB
+    }
+    const DWORD now = GetTickCount();
+    if (held != g_nav_dir) {
+        g_nav_dir = held;
+        if (held >= 0) { nav_direction(held); g_nav_dir_next = now + 400; }
+    } else if (held >= 0 && (LONG)(now - g_nav_dir_next) >= 0) {
+        nav_direction(held);
+        g_nav_dir_next = now + 120;
+    }
+}
+
 static void draw_round_rect(HDC hdc, RECT rc, int radius, COLORREF fill, COLORREF border) {
     HBRUSH br = CreateSolidBrush(fill);
     HPEN pen = CreatePen(PS_SOLID, 1, border);
@@ -1660,34 +2073,28 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     int id = (int)dis->CtlID;
-    int primary = id == IDC_BTN_PLAY; // the two disc buttons look alike
     int disabled = (dis->itemState & ODS_DISABLED) != 0;
     int pressed = (dis->itemState & ODS_SELECTED) != 0;
-    int hovered = (dis->hwndItem == g_ui.hover_btn);
+    int selected = !disabled && g_nav == NAV_BUTTONS && g_nav_button == dis->hwndItem;
 
-    COLORREF bg, border, fg;
-    if (disabled) {
-        bg = COL_BTN_DIS;
-        border = RGB(30, 44, 62);
-        fg = COL_TEXT_DIS;
-    } else if (primary) {
-        bg = pressed ? COL_ACCENT_DN : (hovered ? COL_ACCENT_HI : COL_ACCENT);
-        border = COL_ACCENT_HI;
-        fg = RGB(255, 255, 255);
-    } else {
-        bg = pressed ? COL_BTN_DN : (hovered ? COL_BTN_HI : COL_BTN);
-        border = hovered ? COL_ACCENT : COL_CARD_BORDER;
-        fg = COL_TEXT;
-    }
-
-    // Fill behind rounded corners with card/window background
-    HBRUSH bg_br = CreateSolidBrush(id == IDC_BTN_PROF_MENU ? COL_CARD : COL_BG);
-    FillRect(hdc, &rc, bg_br);
-    DeleteObject(bg_br);
-
-    draw_round_rect(hdc, rc, s_px(6), bg, border);
-
-    if (id == IDC_BTN_PROF_MENU) {
+    if (id == IDC_BTN_PROF_MENU) { // the gamertag's profiles: a mark beside its field
+        RECT row = nav_row_rect(NAV_GAMERTAG);
+        if (g_nav == NAV_GAMERTAG) { // the row's selection bar runs on under it
+            RECT bar = row;
+            POINT o = { 0, 0 };
+            MapWindowPoints(dis->hwndItem, g_ui.hwnd, &o, 1);
+            OffsetRect(&bar, -o.x, -o.y);
+            int saved = SaveDC(hdc);
+            IntersectClipRect(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            draw_focus_bar(hdc, bar);
+            RestoreDC(hdc, saved);
+        } else {
+            fill_col(hdc, rc, COL_G_CARD_TOP);
+        }
+        RECT box = { rc.left + s_px(2), rc.top + s_px(2), rc.right - s_px(2), rc.bottom - s_px(2) };
+        fill_col(hdc, box, disabled ? COL_G_CARD_BOT : (pressed ? COL_G_PANE_BOT : COL_G_PANE));
+        frame_col(hdc, box, disabled ? COL_G_CARD_BOT : COL_G_BORDER);
+        const COLORREF fg = disabled ? COL_G_DIM : (dis->hwndItem == g_ui.hover_btn ? COL_G_WHITE : COL_G_ICE);
         int cx = (rc.left + rc.right) / 2;
         int cy = (rc.top + rc.bottom) / 2;
         int hw = s_px(5);
@@ -1709,8 +2116,35 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
         return;
     }
 
+    // as the Guide's list: a dark pane, the selected one Halo 3's pulsing bar; the labels in capitals
+    fill_col(hdc, rc, COL_G_BACK_BOT);
+    COLORREF fg;
+    if (disabled) {
+        fill_col(hdc, rc, COL_G_CARD_BOT);
+        frame_col(hdc, rc, RGB(30, 42, 60));
+        fg = COL_G_DIM;
+    } else if (selected) {
+        draw_focus_bar(hdc, rc);
+        fg = COL_G_WHITE;
+    } else {
+        fill_vgrad(hdc, rc, pressed ? COL_G_PANE_BOT : COL_G_PANE, COL_G_PANE_BOT);
+        frame_col(hdc, rc, id == IDC_BTN_PLAY ? COL_G_AMBER : COL_G_BORDER);
+        fg = COL_G_ICE;
+    }
+    if (selected) { // its marker, as a Guide row's
+        const int cy = (rc.top + rc.bottom) / 2, mx = rc.left + s_px(9), hs = s_px(4);
+        POINT tri[3] = { { mx - hs / 2, cy - hs }, { mx - hs / 2, cy + hs }, { mx + hs, cy } };
+        HBRUSH tbr = CreateSolidBrush(COL_G_WHITE);
+        HPEN tpen = CreatePen(PS_SOLID, 1, COL_G_WHITE);
+        HGDIOBJ ob = SelectObject(hdc, tbr), op = SelectObject(hdc, tpen);
+        Polygon(hdc, tri, 3);
+        SelectObject(hdc, ob); SelectObject(hdc, op);
+        DeleteObject(tbr); DeleteObject(tpen);
+    }
+
     wchar_t text[128] = {0};
     GetWindowTextW(dis->hwndItem, text, 127);
+    CharUpperW(text);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, fg);
     HGDIOBJ old_font = SelectObject(hdc, g_ui.font_body);
@@ -1872,6 +2306,50 @@ static void gamerpic_paint(HDC hdc) {
     g_gp.delete_graphics(graphics);
 }
 
+// A value row (as the Guide's settings): its label, then its value between a left and a right mark
+static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
+    const RECT r = nav_row_rect(row);
+    const int selected = g_nav == row, cx = s_px(48);
+    HWND combo = nav_combo(row);
+    const int enabled = combo && IsWindowEnabled(combo);
+    RECT lbl = { cx, r.top, cx + s_px(80), r.bottom };
+    wchar_t caps[64];
+    lstrcpynW(caps, label, 64);
+    CharUpperW(caps);
+    SetTextColor(hdc, !enabled ? COL_G_DIM : selected ? COL_G_WHITE : COL_G_ICE);
+    SelectObject(hdc, g_ui.font_body);
+    DrawTextW(hdc, caps, -1, &lbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT v = nav_value_rect(row);
+    if (!selected) {
+        fill_col(hdc, v, COL_G_FIELD);
+        frame_col(hdc, v, COL_G_BORDER);
+    }
+    wchar_t value[128] = L"";
+    if (combo) {
+        const int cur = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (cur >= 0 && SendMessageW(combo, CB_GETLBTEXTLEN, (WPARAM)cur, 0) < 127)
+            SendMessageW(combo, CB_GETLBTEXT, (WPARAM)cur, (LPARAM)value);
+    }
+    CharUpperW(value);
+    const COLORREF fg = !enabled ? COL_G_DIM : selected ? COL_G_WHITE : COL_G_HILITE;
+    SetTextColor(hdc, fg);
+    RECT vt = { v.left + s_px(18), v.top, v.right - s_px(18), v.bottom };
+    DrawTextW(hdc, value, -1, &vt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (!enabled) return;
+    // the marks: < and >, brighter on the selected row
+    const COLORREF mark = selected ? COL_G_WHITE : COL_G_ICE;
+    HBRUSH br = CreateSolidBrush(mark);
+    HPEN pen = CreatePen(PS_SOLID, 1, mark);
+    HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+    const int cy = (v.top + v.bottom) / 2, hs = s_px(4);
+    POINT left[3] = { { v.left + s_px(7) + hs, cy - hs }, { v.left + s_px(7) + hs, cy + hs }, { v.left + s_px(7), cy } };
+    POINT right[3] = { { v.right - s_px(7) - hs, cy - hs }, { v.right - s_px(7) - hs, cy + hs }, { v.right - s_px(7), cy } };
+    Polygon(hdc, left, 3);
+    Polygon(hdc, right, 3);
+    SelectObject(hdc, ob); SelectObject(hdc, op);
+    DeleteObject(br); DeleteObject(pen);
+}
+
 static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC real_dc = BeginPaint(hwnd, &ps);
@@ -1881,35 +2359,36 @@ static void paint_window(HWND hwnd) {
     HDC hdc = CreateCompatibleDC(real_dc);
     HBITMAP bmp = CreateCompatibleBitmap(real_dc, cr.right, cr.bottom);
     HGDIOBJ old_bmp = SelectObject(hdc, bmp);
+    nav_validate();
 
-    // Background
-    HBRUSH bg_br = CreateSolidBrush(COL_BG);
-    FillRect(hdc, &cr, bg_br);
-    DeleteObject(bg_br);
+    // Background: the Guide's backdrop
+    fill_vgrad(hdc, cr, COL_G_BACK_TOP, COL_G_BACK_BOT);
 
-    // Top accent bar
-    RECT top_bar = { 0, 0, cr.right, s_px(4) };
-    HBRUSH acc_br = CreateSolidBrush(COL_ACCENT);
-    FillRect(hdc, &top_bar, acc_br);
-    DeleteObject(acc_br);
-
-    // Header: 48x48 Halo 3 icon at y=23..71 (center y=47), title+subtitle centered on y=47
+    // Header: the Guide card's header band and rule; the Halo 3 icon, the title in capitals
+    RECT head = { 0, 0, cr.right, s_px(84) };
+    fill_vgrad(hdc, head, COL_G_HEAD_TOP, COL_G_HEAD_BOT);
+    RECT head_rule = { 0, s_px(84), cr.right, s_px(85) };
+    fill_col(hdc, head_rule, COL_G_RULE);
+    RECT top_bar = { 0, 0, cr.right, s_px(3) };
+    fill_hgrad(hdc, top_bar, COL_G_AMBER, mix_col(COL_G_AMBER, COL_G_HEAD_TOP, 0.85f));
     int pad = s_px(28);
     int icon_sz = s_px(48);
     if (g_ui.icon_big) {
-        DrawIconEx(hdc, pad, s_px(23), g_ui.icon_big, icon_sz, icon_sz, 0, NULL, DI_NORMAL);
+        DrawIconEx(hdc, pad, s_px(18), g_ui.icon_big, icon_sz, icon_sz, 0, NULL, DI_NORMAL);
     }
 
     SetBkMode(hdc, TRANSPARENT);
     int tx = pad + icon_sz + s_px(16);
-    RECT title_rc = { tx, s_px(23), cr.right - pad, s_px(71) };
-    SetTextColor(hdc, COL_TEXT);
+    RECT title_rc = { tx, s_px(18), cr.right - pad, s_px(66) };
+    SetTextColor(hdc, COL_G_HILITE);
     HGDIOBJ old_font = SelectObject(hdc, g_ui.font_title);
-    DrawTextW(hdc, L"Account", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"ACCOUNT", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    // Info / Progress card (expanded to house Profile input + Skip launcher checkbox)
+    // Info / Progress card: the Guide's card, its gradient, border and corner brackets
     RECT card = { pad, s_px(90), cr.right - pad, s_px(384) };
-    draw_round_rect(hdc, card, s_px(10), COL_CARD, COL_CARD_BORDER);
+    fill_vgrad(hdc, card, COL_G_CARD_TOP, COL_G_CARD_BOT);
+    frame_col(hdc, card, COL_G_BORDER);
+    draw_brackets(hdc, card, s_px(26));
 
     int cx = card.left + s_px(20);
     int cw = card.right - s_px(20);
@@ -1927,12 +2406,12 @@ static void paint_window(HWND hwnd) {
     const int dy = profile_dy(); // nonzero: nothing to report, the fields centred in the card
     if (dy == 0) {
         RECT stage_rc = { cx, card.top + s_px(18), cw, card.top + s_px(42) };
-        SetTextColor(hdc, err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_TEXT));
+        SetTextColor(hdc, err ? COL_ERR : (pct == 100 && !busy ? COL_OK : COL_G_HILITE));
         SelectObject(hdc, g_ui.font_bold);
         DrawTextW(hdc, stage, -1, &stage_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         RECT detail_rc = { cx, card.top + s_px(46), cw, card.top + s_px(76) };
-        SetTextColor(hdc, err ? COL_ERR : COL_TEXT_DIM);
+        SetTextColor(hdc, err ? COL_ERR : COL_G_ICE);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, detail, -1, &detail_rc, DT_LEFT | DT_WORDBREAK);
     }
@@ -1940,35 +2419,40 @@ static void paint_window(HWND hwnd) {
     // Progress bar (shown while busy or finished at 100%)
     if (busy || pct > 0) {
         RECT bar_bg = { cx, card.top + s_px(116), cw, card.top + s_px(138) };
-        draw_round_rect(hdc, bar_bg, s_px(6), COL_BAR_BG, COL_CARD_BORDER);
+        fill_col(hdc, bar_bg, COL_G_FIELD);
+        frame_col(hdc, bar_bg, COL_G_BORDER);
         if (pct > 0) {
             int fill_w = ((bar_bg.right - bar_bg.left - 2) * pct) / 100;
             if (fill_w < s_px(8)) fill_w = s_px(8);
             if (bar_bg.left + 1 + fill_w > bar_bg.right - 1) fill_w = (bar_bg.right - bar_bg.left) - 2;
             RECT bar_fill = { bar_bg.left + 1, bar_bg.top + 1, bar_bg.left + 1 + fill_w, bar_bg.bottom - 1 };
-            COLORREF fill_col = (pct >= 100) ? COL_OK : COL_ACCENT;
-            draw_round_rect(hdc, bar_fill, s_px(5), fill_col, fill_col);
+            if (pct >= 100) fill_col(hdc, bar_fill, COL_OK);
+            else draw_focus_bar(hdc, bar_fill);
         }
         wchar_t pct_buf[32];
         format_wide(pct_buf, 32, L"%d%%", pct);
         RECT pct_rc = { cx, card.top + s_px(144), cw, card.top + s_px(164) };
-        SetTextColor(hdc, COL_TEXT_DIM);
+        SetTextColor(hdc, COL_G_ICE);
         SelectObject(hdc, g_ui.font_small);
         DrawTextW(hdc, pct_buf, -1, &pct_rc, DT_RIGHT | DT_SINGLELINE);
     } else {
+        if (g_nav != NAV_BUTTONS) // the selected row's bar, under its label and field
+            draw_focus_bar(hdc, nav_row_rect(g_nav));
+
         // Gamertag label + input border + validation error
         RECT plbl = { cx, card.top + s_px(82) + dy, cx + s_px(76), card.top + s_px(100) + dy };
-        SetTextColor(hdc, COL_TEXT_DIM);
+        SetTextColor(hdc, g_nav == NAV_GAMERTAG ? COL_G_WHITE : COL_G_ICE);
         SelectObject(hdc, g_ui.font_body);
-        DrawTextW(hdc, L"Gamertag", -1, &plbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"GAMERTAG", -1, &plbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         RECT psub = { cx, card.top + s_px(100) + dy, cx + s_px(76), card.top + s_px(116) + dy };
-        SetTextColor(hdc, RGB(104, 134, 162));
+        SetTextColor(hdc, g_nav == NAV_GAMERTAG ? COL_G_HILITE : COL_G_DIM);
         SelectObject(hdc, g_ui.font_small);
         DrawTextW(hdc, L"1-15 chars", -1, &psub, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         RECT ibox = { cx + s_px(80), card.top + s_px(82) + dy, cx + s_px(324), card.top + s_px(116) + dy };
-        draw_round_rect(hdc, ibox, s_px(6), COL_BAR_BG, g_ui.profile_err[0] ? COL_ERR : COL_CARD_BORDER);
+        fill_col(hdc, ibox, COL_BAR_BG);
+        frame_col(hdc, ibox, g_ui.profile_err[0] ? COL_ERR : COL_G_BORDER);
 
         if (g_ui.profile_err[0]) {
             RECT perr = { cx + s_px(372), card.top + s_px(82) + dy, cw, card.top + s_px(116) + dy };
@@ -1978,24 +2462,16 @@ static void paint_window(HWND hwnd) {
             DrawTextW(hdc, g_ui.profile_err, -1, &perr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
-        // Rank (the combo box sits beside it)
-        RECT rlbl = { cx, card.top + s_px(124) + dy, cx + s_px(76), card.top + s_px(150) + dy };
-        SetTextColor(hdc, COL_TEXT_DIM);
-        SelectObject(hdc, g_ui.font_body);
-        DrawTextW(hdc, L"Rank", -1, &rlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT slbl = { cx, card.top + s_px(160) + dy, cx + s_px(80), card.top + s_px(186) + dy };
-        DrawTextW(hdc, L"Playlist Rank", -1, &slbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT nlbl = { cx, card.top + s_px(196) + dy, cx + s_px(78), card.top + s_px(222) + dy };
-        DrawTextW(hdc, L"Nameplate", -1, &nlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT mlbl = { cx, card.top + s_px(232) + dy, cx + s_px(78), card.top + s_px(258) + dy };
-        DrawTextW(hdc, L"Main Menu", -1, &mlbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        paint_value_row(hdc, NAV_RANK, L"Rank");
+        paint_value_row(hdc, NAV_SKILL, L"Playlist Rank");
+        paint_value_row(hdc, NAV_PLATE, L"Nameplate");
+        paint_value_row(hdc, NAV_MENU, L"Main Menu");
 
         // Skip launcher checkbox
         int cbx = cx, cby = card.top + s_px(272) + dy, cbsz = s_px(18);
         RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
-        draw_round_rect(hdc, cb_rc, s_px(4),
-                        g_cfg.skip_launcher ? COL_ACCENT : COL_BAR_BG,
-                        (g_cfg.skip_launcher || g_ui.chk_hover) ? COL_ACCENT_HI : COL_CARD_BORDER);
+        fill_col(hdc, cb_rc, g_cfg.skip_launcher ? COL_G_AMBER : COL_G_FIELD);
+        frame_col(hdc, cb_rc, (g_cfg.skip_launcher || g_ui.chk_hover || g_nav == NAV_SKIP) ? COL_G_HILITE : COL_G_BORDER);
         if (g_cfg.skip_launcher) {
             HPEN cpen = CreatePen(PS_SOLID, s_px(2) > 1 ? s_px(2) : 2, RGB(255, 255, 255));
             HGDIOBJ op = SelectObject(hdc, cpen);
@@ -2006,11 +2482,30 @@ static void paint_window(HWND hwnd) {
             DeleteObject(cpen);
         }
         RECT clbl = { cbx + cbsz + s_px(8), cby - s_px(2), cw, cby + cbsz + s_px(2) };
-        SetTextColor(hdc, g_ui.chk_hover ? COL_TEXT : COL_TEXT_DIM);
+        SetTextColor(hdc, (g_ui.chk_hover || g_nav == NAV_SKIP) ? COL_G_WHITE : COL_G_ICE);
         SelectObject(hdc, g_ui.font_body);
         DrawTextW(hdc, L"Skip launcher (hold Shift on launch to re-open)", -1, &clbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         gamerpic_paint(hdc);
+    }
+
+    // Footer: the Guide's, its prompts for the controller or the keys, whichever was used last
+    RECT foot = { 0, s_px(448), cr.right, cr.bottom };
+    fill_col(hdc, foot, COL_G_FOOTER);
+    RECT foot_rule = { 0, s_px(448), cr.right, s_px(449) };
+    fill_col(hdc, foot_rule, COL_G_RULE);
+    {
+        const int fy = (s_px(449) + cr.bottom) / 2;
+        int fx = pad;
+        const int value_row = g_nav >= NAV_RANK && g_nav <= NAV_MENU;
+        fx += draw_prompt(hdc, fx, fy, L"A", RGB(84, 160, 56), L"ENTER",
+                          g_nav == NAV_SKIP ? L"Toggle" : value_row ? L"Next" : L"Select") + s_px(22);
+        fx += draw_prompt(hdc, fx, fy, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") + s_px(22);
+        if (!busy && (value_row || g_nav == NAV_GAMERTAG))
+            fx += draw_prompt(hdc, fx, fy, L"< >", RGB(72, 84, 104), L"< >",
+                              g_nav == NAV_GAMERTAG ? L"Profile" : L"Change") + s_px(22);
+        if (!busy && g_gp.ok && g_gp.count > 1)
+            fx += draw_prompt(hdc, fx, fy, L"LB RB", RGB(72, 84, 104), L"WHEEL", L"Picture") + s_px(22);
     }
 
     SelectObject(hdc, old_font);
@@ -2271,8 +2766,23 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         draw_owner_button((const DRAWITEMSTRUCT *)lp);
         return TRUE;
 
+    case WM_TIMER:
+        if (wp == 7) {
+            nav_pad_poll();
+            nav_invalidate(); // the selection's pulse
+            return 0;
+        }
+        break;
+
     case WM_MOUSEMOVE: {
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+        static LPARAM last_move = -1;
+        if (lp != last_move) { // a real move: the keys' prompts, the row under the pointer selected
+            last_move = lp;
+            if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(hwnd, NULL, FALSE); }
+            const int row = nav_row_at(pt);
+            if (row >= 0 && row != g_nav) nav_select(row, NULL);
+        }
         RECT cbr = skip_checkbox_rect();
         int ch = (!g_ui.busy && PtInRect(&cbr, pt)) ? 1 : 0;
         if (ch != g_ui.chk_hover) {
@@ -2317,6 +2827,18 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 gamerpic_cycle(arrow == 0 ? -1 : 1);
                 return 0;
             }
+            const int row = nav_row_at(pt);
+            if (row >= NAV_RANK && row <= NAV_MENU) { // a value: its left half steps back, its right half on
+                nav_select(row, NULL);
+                RECT v = nav_value_rect(row);
+                if (PtInRect(&v, pt)) nav_step(pt.x < (v.left + v.right) / 2 ? -1 : 1);
+                return 0;
+            }
+            if (row >= 0) {
+                nav_select(row, NULL);
+                if (row != NAV_GAMERTAG && GetFocus() == g_ui.edit_profile) SetFocus(hwnd);
+                return 0;
+            }
         }
         break;
     }
@@ -2327,6 +2849,12 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         RECT pr = gamerpic_rect();
         if (!g_ui.busy && g_gp.ok && PtInRect(&pr, pt)) {
             gamerpic_cycle(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
+            return 0;
+        }
+        const int row = nav_row_at(pt);
+        if (row >= NAV_RANK && row <= NAV_MENU) { // the wheel over a value steps it
+            nav_select(row, NULL);
+            nav_step(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
             return 0;
         }
         break;
@@ -2386,6 +2914,10 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 
     case WM_COMMAND: {
         int id = LOWORD(wp);
+        if (id == IDC_EDIT_PROFILE && HIWORD(wp) == EN_SETFOCUS) {
+            nav_select(NAV_GAMERTAG, NULL);
+            return 0;
+        }
         if (id == IDC_EDIT_PROFILE && HIWORD(wp) == EN_CHANGE) {
             refresh_rank_combo();
             if (g_ui.profile_err[0]) {
@@ -2404,6 +2936,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             save_launcher_prefs();
             refresh_rank_combo();
             InvalidateRect(hwnd, NULL, FALSE);
+            if (g_ui.edit_profile) InvalidateRect(g_ui.edit_profile, NULL, TRUE);
             return 0;
         }
         if (id == IDC_COMBO_MENU && HIWORD(wp) == CBN_SELCHANGE) {
@@ -2514,6 +3047,9 @@ static WNDPROC g_orig_btn_proc = NULL;
 
 static LRESULT CALLBACK btn_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEMOVE) {
+        if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(g_ui.hwnd, NULL, FALSE); }
+        if (hwnd != g_ui.btn_prof_menu && IsWindowEnabled(hwnd) && !(g_nav == NAV_BUTTONS && g_nav_button == hwnd))
+            nav_select(NAV_BUTTONS, hwnd); // hovering selects, as in the Guide
         if (g_ui.hover_btn != hwnd) {
             HWND prev = g_ui.hover_btn;
             g_ui.hover_btn = hwnd;
@@ -2596,8 +3132,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
-    int cw = s_px(660), ch = s_px(464);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    int cw = s_px(660), ch = s_px(496); // 464, and the Guide's footer of prompts
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT wr = { 0, 0, cw, ch };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     int ww = wr.right - wr.left;
@@ -2641,7 +3177,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         EnableWindow(g_ui.btn_prof_menu, g_cfg.profile_count > 1);
     }
     // Rank: the profile's service record rank
-    g_ui.combo_rank = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+    g_ui.combo_rank = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                       cx + s_px(80), s_px(216), s_px(244), s_px(320),
                                       hwnd, (HMENU)IDC_COMBO_RANK, hInst, NULL);
     if (g_ui.combo_rank) {
@@ -2651,7 +3187,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         refresh_rank_combo();
     }
     // Playlist Rank: the profile's 1-50 skill, beside its rank in lobbies and on its service record
-    g_ui.combo_skill = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+    g_ui.combo_skill = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                        cx + s_px(80), s_px(252), s_px(244), s_px(320),
                                        hwnd, (HMENU)IDC_COMBO_SKILL, hInst, NULL);
     if (g_ui.combo_skill) {
@@ -2664,7 +3200,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         refresh_rank_combo();
     }
     // Nameplate: the profile's Bungie.net nameplate
-    g_ui.combo_plate = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+    g_ui.combo_plate = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                        cx + s_px(80), s_px(288), s_px(244), s_px(160),
                                        hwnd, (HMENU)IDC_COMBO_PLATE, hInst, NULL);
     if (g_ui.combo_plate) {
@@ -2674,7 +3210,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         refresh_rank_combo();
     }
     // Main Menu: which mainmenu.map the game loads
-    g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_DROPDOWNLIST,
+    g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                       cx + s_px(80), s_px(324), s_px(244), s_px(120),
                                       hwnd, (HMENU)IDC_COMBO_MENU, hInst, NULL);
     if (g_ui.combo_menu) {
@@ -2708,6 +3244,11 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Close",           c3, y1, bw, bh);
 
     update_button_states();
+    g_nav = NAV_BUTTONS;
+    g_nav_button = NULL;
+    nav_validate(); // Play Halo 3 selected, else the first button
+    nav_pad_init();
+    SetTimer(hwnd, 7, 33, NULL);
 
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
@@ -2718,9 +3259,38 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
-        if (m.message == WM_KEYDOWN && m.wParam == VK_RETURN && !g_ui.busy && g_ui.ready_to_play) {
-            SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_BTN_PLAY, 0), 0);
-            continue;
+        if (m.message == WM_KEYDOWN) {
+            // the keys as a controller's: the arrows move the selection (left / right type in the gamertag's field),
+            // Enter and Space choose, Escape closes (or leaves the field)
+            const int in_edit = GetFocus() == g_ui.edit_profile;
+            int used = 1;
+            if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(hwnd, NULL, FALSE); }
+            switch (m.wParam) {
+            case VK_UP: nav_move(-1); break;
+            case VK_DOWN: nav_move(1); break;
+            case VK_LEFT: case VK_RIGHT:
+                if (in_edit) used = 0;
+                else nav_step(m.wParam == VK_LEFT ? -1 : 1);
+                break;
+            case VK_RETURN:
+                if (in_edit && !g_ui.busy && g_ui.ready_to_play)
+                    SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_BTN_PLAY, 0), 0);
+                else if (in_edit)
+                    SetFocus(hwnd);
+                else
+                    nav_choose();
+                break;
+            case VK_SPACE:
+                if (in_edit) used = 0;
+                else nav_choose();
+                break;
+            case VK_ESCAPE:
+                if (in_edit) SetFocus(hwnd);
+                else PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                break;
+            default: used = 0; break;
+            }
+            if (used) continue;
         }
         TranslateMessage(&m);
         DispatchMessageW(&m);
