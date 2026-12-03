@@ -2858,7 +2858,6 @@ static void print_help(void) {
         "  --lan-slots N           Local console slots for multi-instance LAN\n"
         "  --lan-peer IP[:PORT]    Additional broadcast peer(s) for System Link\n"
 #endif
-        "  --live URL              Connect to an Xbox Live server URL\n"
 #ifndef HALO3_RELEASE_BUILD
         "  --map NAME              Quick-boot directly into a map (e.g. 010_jungle)\n"
         "  --frame-stats N         Print frame timing stats every N frames\n"

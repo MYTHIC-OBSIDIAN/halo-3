@@ -1,8 +1,8 @@
-// port/sdk/online: clean Xbox Live client for halo-3-server (slopboxlive.com / zboxlive.com).
+// port/sdk/online: clean Xbox Live client for halo-3-server.
 // Plain C types only: included by both host C code (xam.c, xnet.c, lan.c) and game-ABI C++ code
 // (xlive_offline.cpp, winsock_offline.cpp).
 //
-// Activated when HALO3_LIVE_SERVER is set (e.g. "http://127.0.0.1:4000" or "http://slopboxlive.com").
+// Activated when HALO3_LIVE_SERVER is set (e.g. "http://127.0.0.1:4000").
 // Optional environment variables:
 //   HALO3_GAMERTAG     - desired gamertag (default: the signed-in local profile's name)
 //   HALO3_LIVE_ACCOUNT - legacy account JSON to migrate (default live_account.json under HALO3_DATA)

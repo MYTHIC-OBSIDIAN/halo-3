@@ -1,4 +1,4 @@
-// port/sdk/online (both hosts): clean Xbox Live client for halo-3-server (slopboxlive.com / zboxlive.com).
+// port/sdk/online (both hosts): clean Xbox Live client for halo-3-server.
 // HTTP/1.1 JSON over host TCP or hostname-verified TLS (live_host.h).
 #include "lan.h"
 #include "live.h"
@@ -40,8 +40,9 @@ extern double strtod(const char *, char **);
 #define LIVE_DRAIN_MS 3000u
 #define LIVE_ACCOUNT_PATH_MAX 1020u
 #define LIVE_ORIGIN_MAX 144u
-#define LIVE_LEGACY_ORIGIN "http://slopboxlive.com"
-#define LIVE_SECURE_ORIGIN "https://slopboxlive.com"
+// No built-in Live service: this build never signs in (live_configure), so no server address is shipped.
+#define LIVE_LEGACY_ORIGIN ""
+#define LIVE_SECURE_ORIGIN ""
 #define LIVE_DEFAULT_RELAY_PORT 3075
 #define LIVE_RELAY_TICKET_CAPACITY 129
 #define LIVE_RELAY_RETRY_SECONDS 60u
@@ -686,6 +687,8 @@ static int parse_origin(const char *url, char host[128], u16 *port, int *use_tls
 
 static int legacy_service(void)
 {
+    if (!LIVE_LEGACY_ORIGIN[0] || !g_live.server_origin[0])
+        return 0;
     return same_text_ci(g_live.server_origin, LIVE_LEGACY_ORIGIN) || same_text_ci(g_live.server_origin, LIVE_SECURE_ORIGIN);
 }
 
@@ -693,7 +696,7 @@ static int account_server_matches(const char *json)
 {
     char server[LIVE_ORIGIN_MAX] = { 0 };
     if (!json_find_key(json, "server")) {
-        // Before origin metadata, the shipped service was slopboxlive.com.
+        // Before origin metadata, accounts belonged to the built-in service (none in this build).
         return legacy_service();
     }
     char host[128], origin[LIVE_ORIGIN_MAX];
@@ -702,7 +705,7 @@ static int account_server_matches(const char *json)
     return account_json_string(json, "server", server, sizeof(server)) &&
            parse_origin(server, host, &port, &use_tls, origin) &&
            (same_text_ci(origin, g_live.server_origin) ||
-               (same_text_ci(origin, LIVE_LEGACY_ORIGIN) && same_text_ci(g_live.server_origin, LIVE_SECURE_ORIGIN)));
+               (LIVE_LEGACY_ORIGIN[0] && same_text_ci(origin, LIVE_LEGACY_ORIGIN) && same_text_ci(g_live.server_origin, LIVE_SECURE_ORIGIN)));
 }
 
 static void account_path_begin(sbuf *path, char *out)
@@ -952,7 +955,7 @@ int port_live_user_auth_result(unsigned int user_index, u32 generation, port_liv
 // a new one: over the Internet a new connection costs a round trip (the TCP handshake) before the request's own. A
 // connection is kept when its response was read whole by its length (Content-Length or chunked), the response is
 // HTTP/1.1 and neither side said "Connection: close"; it is reused while it is younger than LIVE_HTTP_IDLE_REUSE_MS (well
-// inside the servers' keep-alive timeouts: nginx's on slopboxlive.com is 20 s) and the server has not closed it (its FIN
+// inside servers' usual keep-alive timeouts) and the server has not closed it (its FIN
 // reads as readable). The request is the same bytes either way but for the "Connection: close" header it no longer sends.
 //
 // A request that a reused connection carried but that got no response byte back is sent once more on a new connection
@@ -1672,7 +1675,7 @@ static void sign_in_account(const char *path, const char *profile, const char *r
     }
     const char *name = requested;
     int resumed = read_account(path, account);
-    if (!resumed && scoped && same_text_ci(g_live.server_origin, LIVE_SECURE_ORIGIN)) {
+    if (!resumed && scoped && LIVE_SECURE_ORIGIN[0] && same_text_ci(g_live.server_origin, LIVE_SECURE_ORIGIN)) {
         // Per-profile filenames also included the old HTTP origin in their hash.
         char old_path[LIVE_ACCOUNT_PATH_MAX];
         profile_account_path_for_origin(profile, LIVE_LEGACY_ORIGIN, old_path);
