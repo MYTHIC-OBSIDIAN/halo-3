@@ -55,6 +55,8 @@
 #include "interface/user_interface_text_render.h"
 #include "text/draw_string.h"
 #include "text/font_package_types.h"
+#include "text/font_cache_types.h"
+#include "text/draw_string_types.h"
 #include "../../port/probe/extra/hd_text_atlas.h"
 #endif
 // @address 0x81da20 g_rasterizer_last_rectangles
@@ -176,9 +178,43 @@ real_rectangle2d *c_gui_bitmap_widget::get_current_bounds(real_rectangle2d *boun
 }
 
 // @address 0x4e6760 ?update_render_state@c_gui_bitmap_widget@@UAAXK@Z
+#if !defined(_XBOX) || defined(__clang__)
+// PC, HD Text: the rank numbers (the roster's lvl_sm_ui and the Service Record's font_number_hack_ui: one sequence of
+// 51 sprites, frame n the number n) drawn as the number in the HD menu font, in the sprite's place, size and tint.
+// Known by the sheet's shape (retail tags carry no names).
+static bool hd_rank_number_sheet(long bitmap_definition_index)
+{
+    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_definition_index);
+    if (!group || group->sequences.count != 1 || group->bitmaps.count < 1)
+        return false;
+    const bitmap_sequence *sequence = (const bitmap_sequence *)group->sequences.address;
+    if (sequence->sprites.count != 51)
+        return false;
+    const bitmap_data *image = (const bitmap_data *)group->bitmaps.address;
+    return (image->width == 250 && image->height == 122) || (image->width == 152 && image->height == 120);
+}
+
+// The HD menu font's digits in the font cache, as a text widget's text is (c_sized_user_interface_text::update): the
+// renderer draws only glyphs the main thread has cached.
+static volatile long g_hd_rank_digits_cached; // the last precache succeeded: else the sprites draw as before
+
+static void hd_rank_number_precache()
+{
+    c_user_interface_draw_string draw;
+    c_font_cache cache;
+    const bool cached = draw.precache_wchar_string_for_font(&cache, L"0123456789", (e_font_id)2);
+    __atomic_store_n(&g_hd_rank_digits_cached, cached ? 1 : 0, __ATOMIC_RELEASE);
+}
+#endif
+
 void c_gui_bitmap_widget::update_render_state(unsigned long current_milliseconds)
 {
     this->c_gui_widget::update_render_state(current_milliseconds);
+#if !defined(_XBOX) || defined(__clang__)
+    if (port_ui_hd_text_enabled() && m_definition.bitmap_definition_index != NONE &&
+        hd_rank_number_sheet(m_definition.bitmap_definition_index))
+        hd_rank_number_precache();
+#endif
     unsigned int flags = get_core_definition()->flags;
     bool bitmap_from_data = (flags >> 6) & 1;
     bool sequence_from_data = (flags >> 7) & 1;
@@ -486,26 +522,12 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
 }
 
 #if !defined(_XBOX) || defined(__clang__)
-// PC, HD Text: the rank numbers (the roster's lvl_sm_ui and the Service Record's font_number_hack_ui: one sequence of
-// 51 sprites, frame n the number n) drawn as the number in the HD menu font, in the sprite's place, size and tint.
-// Known by the sheet's shape (retail tags carry no names).
-static bool hd_rank_number_sheet(long bitmap_definition_index)
-{
-    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_definition_index);
-    if (!group || group->sequences.count != 1 || group->bitmaps.count < 1)
-        return false;
-    const bitmap_sequence *sequence = (const bitmap_sequence *)group->sequences.address;
-    if (sequence->sprites.count != 51)
-        return false;
-    const bitmap_data *image = (const bitmap_data *)group->bitmaps.address;
-    return (image->width == 250 && image->height == 122) || (image->width == 152 && image->height == 120);
-}
-
 static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_data,
     const gui_real_rectangle2d *quad, const rectangle2d *window_bounds)
 {
     const long number = render_data->sprite.frame_index;
     if (number < 1 || number > 50 || render_data->sprite.sequence_index == NONE ||
+        !__atomic_load_n(&g_hd_rank_digits_cached, __ATOMIC_ACQUIRE) ||
         !hd_rank_number_sheet(render_data->bitmap_definition_index))
         return false;
     const long k_font = 2; // conduit-32: drawn by HD Text's vector font
