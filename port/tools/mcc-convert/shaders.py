@@ -166,6 +166,8 @@ class ShaderMapper:
             spp = None
             if sample is not None:
                 spp = next(p for p in sample[0]['ShaderProperties'] if p['Template'] == ht)
+            mcc_reals = {n: pp['RealConstants'][i]['Values'] for i, n in enumerate(names(mtree, 'RealParameterNames'))
+                         if i < len(pp['RealConstants'])}
             for block, key in (('TextureConstants', 'TextureParameterNames'), ('RealConstants', 'RealParameterNames'),
                                ('IntegerConstants', 'IntegerParameterNames')):
                 mnames, hnames = names(mtree, key), names(htree, key)
@@ -184,6 +186,7 @@ class ShaderMapper:
                     else:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
+            self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             # booleans: a bit per name
             mb, hb = names(mtree, 'BooleanParameterNames'), names(htree, 'BooleanParameterNames')
             bits = 0
@@ -204,6 +207,33 @@ class ShaderMapper:
             opts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
             t['Options'] = [{'OptionIndex': o} for o in opts]
         return t
+
+    def chameleon_as_colour(self, ref, mt, ht, htree, pp, mcc_reals, note):
+        """MCC's (Halo Online's) chameleon albedo: the colour comes from chameleon_color0..3 (blended by the view angle),
+        the base map's colour does not show (Lockup's dust floors: a near-black noise texture, mid grey in ElDewrito).
+        The 360 has no such albedo; drawn with the default albedo, the base map is a neutral 50% grey and albedo_color
+        the four colours' mean, doubled (gray_50_percent at half). Opaque shaders only (an alpha-tested one's shape is
+        its alpha_test_map)."""
+        mopts = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hopts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if ref[0] != 'rmsh' or not mopts or mopts[0] != 11 or hopts[0] != 0:
+            return
+        if len(mopts) > 7 and mopts[7] != 0:
+            # blended (Waterfall's ice cracks): the base map's alpha is the pattern, kept as it is
+            note('chameleon albedo of a blended shader left to its base map', ref[1])
+            return
+        colours = [mcc_reals.get('chameleon_color%d' % i) for i in range(4)]
+        if any(c is None for c in colours):
+            return
+        tex = [x['Name'] for x in htree['TextureParameterNames']]
+        real = [x['Name'] for x in htree['RealParameterNames']]
+        if 'base_map' not in tex or 'albedo_color' not in real:
+            return
+        mean = [sum(c[i] for c in colours) / 4.0 for i in range(3)]
+        v = pp['TextureConstants'][tex.index('base_map')]
+        v['Bitmap'] = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\gray_50_percent')
+        pp['RealConstants'][real.index('albedo_color')]['Values'] = [2.0 * x for x in mean] + [1.0]
+        note('chameleon albedo as its colours (50% grey base, albedo_color the mean)', (ref[1], tuple(round(x, 3) for x in mean)))
 
     def empty(self, block):
         if block == 'TextureConstants':
