@@ -1365,6 +1365,27 @@ extern "C" void gui_screen_pregame_selection_update_pending_tasks(c_gui_screen_p
 }
 
 // @address 0x4c9aa8 ?handle_controller_input_message@c_gui_screen_pregame_selection@@UAA_NPBVc_controller_input_message@@@Z
+#if !defined(_XBOX) || defined(__clang__)
+// PC: the map list's tabs' row (gui_selected_items_map.h): whether `element_handle` of the map list is it ...
+static bool gui_screen_pregame_selection_is_tab_row(long selection_type, c_gui_data *data, long element_handle)
+{
+    long status = -1;
+    return selection_type == 2 && data && element_handle != -1 &&
+           data->get_integer_value(element_handle, _string_id_special_status, &status) && status == k_map_category_entry_tabs;
+}
+
+// ... and the next or previous tab: the map list rebuilt for it, the row kept selected
+static void gui_screen_pregame_selection_step_tab(c_gui_list_widget *category_list, long step)
+{
+    c_gui_data *data = category_list->get_data();
+    const long element_handle = category_list->get_focused_element_handle();
+    gui_map_category_tab_step(step);
+    data->initialize(0xfe);
+    category_list->set_focused_item_index(element_handle, false);
+    user_interface_play_sound(_ui_sound_horizontal_navigation, -1);
+}
+#endif
+
 bool c_gui_screen_pregame_selection::handle_controller_input_message(const c_controller_input_message *message)
 {
     bool handled = false;
@@ -1373,6 +1394,14 @@ bool c_gui_screen_pregame_selection::handle_controller_input_message(const c_con
     c_gui_widget *focused = get_focused_widget();
     bool category_focused = focused && focused->get_type() == 5 &&
         gui_widget_get_parent_list_widget(focused) == (c_gui_widget *)category_list;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: left / right on the map list's tabs' row change the tab
+    if (category_focused && category_list && (message->get_event_type() == 2 || message->get_event_type() == 4) &&
+        gui_screen_pregame_selection_is_tab_row(m_selection_type, category_list->get_data(), category_list->get_focused_element_handle())) {
+        gui_screen_pregame_selection_step_tab(category_list, message->get_event_type() == 2 ? -1 : 1);
+        return true;
+    }
+#endif
     if (message->get_event_type() == 13) {
         switch (message->get_component()) {
         case 1:
@@ -1494,6 +1523,14 @@ bool c_gui_screen_pregame_selection::handle_list_item_chosen(
     const c_controller_input_message *message, long p2, c_gui_list_item_widget *list_item_widget, c_gui_data *gui_data)
 {
     bool handled = false;
+#if !defined(_XBOX) || defined(__clang__)
+    if (p2 == _string_id_category && gui_screen_pregame_selection_is_tab_row(m_selection_type, gui_data, list_item_widget->get_element_handle())) {
+        c_gui_list_widget *category_list = (c_gui_list_widget *)get_child_widget(_gui_list_widget, _string_id_category);
+        if (category_list)
+            gui_screen_pregame_selection_step_tab(category_list, 1); // A: the next tab
+        return true;
+    }
+#endif
     if (p2 == _string_id_category) {
         long category = get_current_category_element_handle();
         long chosen = list_item_widget->get_element_handle();

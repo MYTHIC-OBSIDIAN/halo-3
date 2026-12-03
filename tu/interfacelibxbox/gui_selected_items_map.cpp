@@ -150,6 +150,37 @@ bool c_gui_map_selected_item::get_file_path(char *buffer, long size) const
     return true;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static long g_gui_map_category_tab = k_map_tab_standard;
+
+long gui_map_category_tab() { return g_gui_map_category_tab; }
+
+void gui_map_category_tab_step(long step)
+{
+    g_gui_map_category_tab = ((g_gui_map_category_tab + step) % k_map_tab_count + k_map_tab_count) % k_map_tab_count;
+}
+
+// The Halo Online maps (port/tools/mcc-convert/maps/maps.json: Icebox, Reactor, Edge, Diamondback, Waterfall,
+// Skybridge, Lockup), the Anvil tab's; every other map is Standard's
+static bool gui_map_category_is_anvil(long map_id)
+{
+    switch (map_id) {
+    case 31: case 700: case 703: case 705: case 706: case 709: case 711:
+        return true;
+    }
+    return false;
+}
+
+static bool gui_map_category_in_tab(long map_id)
+{
+    switch (g_gui_map_category_tab) {
+    case k_map_tab_anvil: return gui_map_category_is_anvil(map_id);
+    case k_map_tab_digsite: return false;
+    default: return !gui_map_category_is_anvil(map_id);
+    }
+}
+#endif
+
 // 0x4ebd48
 // match: 0x4ebd48: restrict-qualified this preserves the flag-load scheduling.
 bool c_gui_map_category_datasource::initialize(long mode) __restrict
@@ -177,6 +208,10 @@ bool c_gui_map_category_datasource::initialize(long mode) __restrict
     long count = unique_id_count;
     for (long i = 0; i < count; i++) {
         long id = unique_ids[i];
+#if !defined(_XBOX) || defined(__clang__)
+        if (!gui_map_category_in_tab(id))
+            continue;
+#endif
         if (levels_is_map_type_allowed(id) && levels_try_and_get_datum(g_level_globals.multiplayer_levels, id, &level)) {
             this->m_items[this->m_item_count].type = 2;
             this->m_items[this->m_item_count].id = id;
@@ -187,6 +222,29 @@ bool c_gui_map_category_datasource::initialize(long mode) __restrict
         }
     }
     qsort(this->m_items, this->m_item_count, sizeof(s_gui_selected_items_map_category_entry), game_variant_category_sort_proc);
+#if !defined(_XBOX) || defined(__clang__)
+    // the tabs' row, under Recent Maps and File Share
+    if (this->m_item_count < 50) {
+        long at = 0;
+        while (at < this->m_item_count && this->m_items[at].type < 2)
+            at++;
+        for (long i = this->m_item_count; i > at; i--)
+            this->m_items[i] = this->m_items[i - 1];
+        static const wchar_t *const k_names[k_map_tab_count] = { L"< Standard >", L"< Anvil >", L"< Digsite >" };
+        static const wchar_t *const k_texts[k_map_tab_count] = {
+            L"Halo 3's own maps, and those of its map packs.\r\n\r\nPress left or right to change the tab.",
+            L"The Halo Online maps.\r\n\r\nPress left or right to change the tab.",
+            L"No maps here yet.\r\n\r\nPress left or right to change the tab.",
+        };
+        s_gui_selected_items_map_category_entry *tab = &this->m_items[at];
+        tab->type = k_map_category_entry_tabs;
+        tab->id = -1;
+        tab->name.set(k_names[g_gui_map_category_tab]);
+        tab->text.set(k_texts[g_gui_map_category_tab]);
+        tab->value = -1;
+        this->m_item_count++;
+    }
+#endif
     return 1;
 }
 
@@ -659,6 +717,10 @@ bool c_gui_map_category_datasource::get_integer_value(long element_handle, long 
     bool result = false;
     *value = -1;
     if (element_handle >= 0 && element_handle < m_item_count) {
+#if !defined(_XBOX) || defined(__clang__)
+        if (m_items[element_handle].type == k_map_category_entry_tabs) // the tabs' row: no category, no map
+            return value_name == _string_id_special_status ? (*value = k_map_category_entry_tabs, true) : false;
+#endif
         switch (value_name) {
         case _string_id_category:
         case _string_id_map_id:
