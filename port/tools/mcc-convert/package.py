@@ -208,11 +208,22 @@ def package(out_dir, map_file, scenario_file, map_id, name, description, picture
         f.write(mapinfo(map_id, name, description, scenario_file, scenario_file, sort_order, *players))
     # every image the stock one's size and style; the main and small ones (a banner, the same image) carry the Bungie
     # watermark, the variant, film and clip ones do not
-    for suffix, data in map_images(picture).items():
-        blf = image_blf(data)
-        assert len(blf) < IMAGE_FILE_LIMIT, (suffix, len(blf))
-        with open(os.path.join(out_dir, scenario_file + suffix), 'wb') as f:
-            f.write(blf)
+    # Made from the picture when it is there (and kept in maps/images/<scenario>), else those kept images; else none
+    # (the zip then leaves a folder's existing images as they are)
+    kept = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'maps', 'images', scenario_file)
+    if os.path.exists(picture):
+        os.makedirs(kept, exist_ok=True)
+        for suffix, data in map_images(picture).items():
+            blf = image_blf(data)
+            assert len(blf) < IMAGE_FILE_LIMIT, (suffix, len(blf))
+            for d in (out_dir, kept):
+                with open(os.path.join(d, scenario_file + suffix), 'wb') as f:
+                    f.write(blf)
+    elif os.path.isdir(kept):
+        for fn in sorted(os.listdir(kept)):
+            shutil.copyfile(os.path.join(kept, fn), os.path.join(out_dir, fn))
+    else:
+        print('package.py: no picture (%s) and no kept images: none packaged' % picture, file=sys.stderr)
 
 
 if __name__ == '__main__':

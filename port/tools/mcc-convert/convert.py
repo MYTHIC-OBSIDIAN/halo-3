@@ -702,13 +702,13 @@ class Converter:
                                                                 root, seg),)
 
     # Running rain on glass: shaders whose rain (a bump map) scrolls along the texture's V (an animated translation_y).
-    # Sky Bridge has faces of these laid the other way from the rest of their model, so the rain ran up them, in Halo
-    # Online too: the top sections of the distant helipad towers (the sky model: 71 of sbr_window_glass_01's 223 faces
-    # against 152), the windows of sbr_build_part_05 (16 of 30) and a world mesh by the bridge (32 of 52). Each model's faces of a rain material are made to run the way most of them do (in the BSP the way
-    # the shader's scroll falls; in the sky model the other way, as the towers' lower sections showed it falling, 2026-12-04).
-    # Asked for (2026-12-04), a change from Halo Online: those faces' texture is mirrored in V (binormal negated).
-    # (sbr_window_glass_01 alone: the other window materials' faces split no clearer, and none was seen wrong)
-    RAIN_SCROLL_MATERIALS = {'s3d_sky_bridgenew': ('sbr_window_glass_01',)}
+    # Sky Bridge's BSP has faces of these laid the other way from the rest, so the rain ran up them, in Halo Online too:
+    # the top sections of the helipad skyscraper below the map (turf_skyscraper_094/096/097/098, one mesh placed four
+    # times: 48 of its 72 sbr_farplane_02_c faces, at its top) and of turf_skyscraper_0104 (45 of 639), and 55 of
+    # sbr_window_glass_01's 4531 faces (sbr_build_part_05, a world mesh by the bridge). Each material's faces are made to
+    # run the way most of the BSP's do. Asked for (2026-12-04), a change from Halo Online: those faces' texture is
+    # mirrored in V (binormal negated). (The sky model's towers were tried on 2026-12-04 and are left as they are.)
+    RAIN_SCROLL_MATERIALS = {'s3d_sky_bridgenew': ('sbr_window_glass_01', 'sbr_farplane_02_c')}
 
     def rain_map(self):
         return any(k in self.mcc_path for k in self.RAIN_SCROLL_MATERIALS)
@@ -831,8 +831,8 @@ class Converter:
             di = inst['DefinitionIndex']
             if not 0 <= di < len(igs): continue
             mi, ci = igs[di]['MeshIndex'], igs[di]['CompressionIndex']
-            M, s = inst['Matrix'], inst['Scale'] or 1.0
-            z = (round(M[2] / s, 3), round(M[5] / s, 3), round(M[8] / s, 3))
+            M = inst['Matrix']                 # its axes are unit vectors (Scale apart): only their direction counts
+            z = (round(M[2], 3), round(M[5], 3), round(M[8], 3))
             if mi in out and out[mi][1] != z: z = None
             if mi not in out or out[mi][1] is not None:
                 out[mi] = (ci, z)
@@ -877,7 +877,7 @@ class Converter:
         return order
 
     def mcc_mode(self, ref, t):
-        self.geometry(ref, t['Geometry'], rain=(t.get('Materials', []),) if self.rain_map() else None)
+        self.geometry(ref, t['Geometry'])
         return t
 
     def mcc_skya(self, ref, t):
@@ -886,6 +886,29 @@ class Converter:
             for s in t.get('AtmosphereSettings', []):
                 s['Flags'] &= ~4
             note('DEBUG patchy fog off', ref[1])
+        return t
+
+    # effects given a second copy of one of their particle systems, drawn with a copy of its particle converted for
+    # the 360: (map, effect) -> (particle, the copy). Diamondback's dripping pipe: its falling drops as MCC has them
+    # (EMBEDDED_RENDER_METHOD_KEEP, as on 2026-12-03) and, besides them, as converted (both asked for, 2026-12-04)
+    EFFECT_PARTICLE_TWINS = {
+        ('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright')):
+            (('prt3', 'fx\\particles\\weather\\waterdrops_falling'),
+             ('prt3', 'fx\\particles\\weather\\waterdrops_falling_converted')),
+    }
+
+    def mcc_effe(self, ref, t):
+        for (mp, eref), (pref, twin) in self.EFFECT_PARTICLE_TWINS.items():
+            if mp not in self.mcc_path or eref != ref: continue
+            self.alias[twin] = pref
+            for ev in t.get('Events', []):
+                for ps in list(ev.get('ParticleSystems', [])):
+                    if ps.get('Particle') is not None and tuple(ps['Particle']) == pref:
+                        q = copy.deepcopy(ps)
+                        q['Particle'] = twin
+                        ev['ParticleSystems'].append(q)
+                        note('particle system given a converted twin', (ref[1], twin[1]))
+        self.drop_mcc_resources(ref, t)
         return t
 
     def mcc_decs(self, ref, t):
