@@ -169,6 +169,12 @@ class ShaderMapper:
                 c = self.conv.mcc
                 self.mcc_templates[ref] = c.read_tag(c.index[ref])
             return self.mcc_templates[ref]
+        if origin == 'ho':                       # a Halo Online tag's template (ElDewrito's tags.dat)
+            key = ('ho',) + tuple(ref)
+            if key not in self.mcc_templates:
+                c = self.conv.ho
+                self.mcc_templates[key] = c.read_tag(c.index[ref])
+            return self.mcc_templates[key]
         path = self.conv.S.where[ref]
         c = self.conv.S.cache(path)
         return c.read_tag(c.index[ref])
@@ -192,7 +198,7 @@ class ShaderMapper:
         self.samples[key] = found
         return found
 
-    def convert(self, ref, t):
+    def convert(self, ref, t, origin='mcc'):
         note = _note()
         for pp in t['ShaderProperties']:
             mt = pp['Template']
@@ -209,7 +215,7 @@ class ShaderMapper:
             if ht is None:
                 note('render method left without template', ref)
                 continue
-            mtree = self.template_tree(mt, 'mcc')
+            mtree = self.template_tree(mt, origin)
             htree = self.template_tree(ht, '360')
             names = lambda tr, k: [x['Name'] for x in tr[k]]
             sample = self.sample(ref[0], ht)

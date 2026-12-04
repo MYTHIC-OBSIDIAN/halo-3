@@ -71,6 +71,17 @@ class Converter:
         self.bump_detail_scale = {}  # bump detail bitmap variant -> the MCC shader's bump_detail_coefficient
         self.sounds = sounds.SoundMerger(self)
         self.glow = terrainglow.TerrainGlow(self, note, map_refs)  # Halo Online's self-illuminated terrain
+        self.ho = self.ho_scenario = None
+        if os.environ.get('MCC_HO_TAGS'):
+            # Halo Online's own tags (ElDewrito's tags.dat): the map's effect scenery is taken from them (ho_effects)
+            import hocache
+            self.ho = hocache.HoCache(os.environ['MCC_HO_TAGS'], os.environ['MCC_HO_NAMES'],
+                                      os.environ.get('MCC_HO_STRINGS'))
+            scen = [k for k in self.mcc.index if k[0] == 'scnr'][0]
+            if scen in self.ho.index:
+                self.ho_scenario = self.ho.read_tag(self.ho.index[scen])
+            else:
+                note('Halo Online tags without this map', scen)
         print('loaded in %.1fs' % (time.time() - t0))
 
     def source(self, path):
@@ -100,6 +111,13 @@ class Converter:
             if ref not in self.origin: self.add(ref, 'derived')
             return ref
         g, n = ref
+        if from_origin == 'ho':
+            if g in ('rmt2', 'pixl', 'vtsh'):
+                return self.shaders.template_for(ref)
+            if g in ('snd!', 'lsnd') and ref not in self.S.where:
+                note('Halo Online sound not converted (reference dropped)', ref); return None
+            if g == 'bitm' and ref not in self.S.where and ref not in self.mcc.index:
+                note('Halo Online bitmap only Halo Online has (reference dropped)', ref); return None
         if from_origin == 'mcc':
             if g == 'rmhg' and ref in self.mcc.index:
                 # an MCC halogram the 360 can only draw with a shader template (shaders.halogram_as_shader)
@@ -131,6 +149,7 @@ class Converter:
                 p = self.S.where.get(ref)
                 if p is not None: self.add(ref, '360:' + p)
                 elif ref in self.mcc.index or ref in self.alias: self.add(ref, 'mcc')
+                elif self.ho is not None and ref in self.ho.index: self.add(ref, 'ho')
                 else: note('missing MCC tag', ref); return None
         return ref
 
@@ -295,6 +314,8 @@ class Converter:
             return self.derived_tag(ref)
         if origin == 'glow':
             return self.glow.shader(ref)
+        if origin == 'ho':
+            return self.ho_tag(ref)
         if origin.startswith('360:'):
             path = origin[4:]
             c = self.S.cache(path)
@@ -328,6 +349,54 @@ class Converter:
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
+
+    def ho_tag(self, ref):
+        """a Halo Online tag (ElDewrito's tags.dat), read by TagTool's HaloOnlineED layouts and written as the 360's by
+        field name: the effects, particles and light volumes of Halo Online's effect scenery (ho_effects). Its render
+        methods convert as MCC's do when the 360 lacks their template; references go to the 360's tag of the name,
+        else MCC's, else Halo Online's."""
+        tree = self.ho.read_tag(self.ho.index[ref])
+        if tree is None:
+            note('Halo Online group without layout', ref[0]); return None
+        self.clear_undefined_blocks(ref, tree)
+        self.ho_object_types(tree)
+        for rm in shaders.render_methods_in(tree):
+            if any(pp['Template'] and pp['Template'] not in self.S.where and pp['Template'] in self.ho.index
+                   for pp in rm['ShaderProperties']):
+                self.shaders.convert(ref, rm, origin='ho')
+        map_refs(tree, lambda r: self.want(r, 'ho'))
+        note('Halo Online tag', ref)
+        return tree
+
+    @staticmethod
+    def ho_object_types(tree):
+        """Halo Online's object type fields are ODST's enum (AlternateRealityDevice after Equipment): as Halo 3's"""
+        st = [tree]
+        while st:
+            v = st.pop()
+            if isinstance(v, dict):
+                if set(v) == {'Halo3ODST'}:
+                    x = v.pop('Halo3ODST')
+                    v['Halo3Retail'] = x - 1 if x >= 5 else x
+                    continue
+                st.extend(x for x in v.values() if isinstance(x, (dict, list)))
+            elif isinstance(v, list):
+                st.extend(x for x in v if isinstance(x, (dict, list)))
+
+    def ho_effects(self, t):
+        """the scenario's effect scenery as Halo Online has it: MCC's Diamondback replaced every one of Halo Online's
+        (drips, steam, sparks, the man cannons' trails) with other effects, some Halo Online never had (the bright
+        dripping pipe). Palette and placements come from Halo Online's scenario, names and editor folders unset."""
+        hs = self.ho_scenario
+        if not hs or not hs.get('EffectSceneryPalette'): return
+        t['EffectSceneryPalette'] = copy.deepcopy(hs['EffectSceneryPalette'])
+        placed = copy.deepcopy(hs.get('EffectScenery', []))
+        for e in placed:
+            e['NameIndex'] = -1
+            e['EditorFolder'] = -1
+        self.ho_object_types(placed)
+        t['EffectScenery'] = placed
+        note('effect scenery from Halo Online', (len(t['EffectSceneryPalette']), len(placed)))
 
     def derived_tag(self, ref):
         """a DERIVED tag: its 360 base tag, with every value MCC's copy of `ref` has different from MCC's copy of the
@@ -847,6 +916,8 @@ class Converter:
     }
 
     def mcc_scnr(self, ref, t):
+        if self.ho_scenario is not None:
+            self.ho_effects(t)
         for pal in ('EffectSceneryPalette', 'MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
             for e in t.get(pal, []):
                 # DIAGNOSTIC ONLY (MCC_DEBUG_UNPLACE=name,name): leave these objects unplaced
@@ -855,6 +926,14 @@ class Converter:
                 if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
                     note('palette entry left empty (not in Halo Online)', e['Object'][1])
                     e['Object'] = None
+        # DIAGNOSTIC ONLY (MCC_DEBUG_SWAP_EFSC=a:b,c:d): effect scenery a and b trade places (position and rotation), so
+        # objects created in another order stand where the others stood
+        for pair in [x for x in os.environ.get('MCC_DEBUG_SWAP_EFSC', '').split(',') if x]:
+            a, b = (int(x) for x in pair.split(':'))
+            es = t.get('EffectScenery', [])
+            for key in ('Position', 'Rotation'):
+                es[a][key], es[b][key] = es[b][key], es[a][key]
+            note('DEBUG effect scenery swapped', (a, b))
         fmap, fname, gmap = self.hs_tables()
         self.late = []
         E = t['ScriptExpressions']
