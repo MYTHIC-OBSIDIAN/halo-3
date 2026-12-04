@@ -141,6 +141,7 @@ class Converter:
         scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
         self.scenario = scn
         self.sky_bitmaps = self.find_sky_bitmaps(scn)
+        self.sky_methods()     # before any conversion rewrites the trees it reads
         # per-bitmap caps above 512 that fit this map's memory budget (texbudget.py)
         caps = '/home/claude/mcc/texcaps/%s.json' % scn[1].split('\\')[-1]
         self.texture_caps = json.load(open(caps)) if os.path.exists(caps) else {}
@@ -664,7 +665,7 @@ class Converter:
                     mode = self.mcc.read_tag(self.mcc.index[hlmt['RenderModel']])
                 except (KeyError, TypeError):
                     continue
-                out |= {m['RenderMethod'] for m in mode.get('Materials', []) if m.get('RenderMethod')}
+                out |= {tuple(m['RenderMethod']) for m in mode.get('Materials', []) if m.get('RenderMethod')}
             self._sky_methods = out
         return self._sky_methods
 
@@ -835,7 +836,19 @@ class Converter:
         if not (flags & 1) or (flags & 4): return 4
         return self.WIDTHS[vt] if vt < len(self.WIDTHS) else 4
 
+    # objects MCC's scenario places that Halo Online's (ElDewrito's) own scenario for the map has no palette entry for
+    NOT_IN_HALO_ONLINE = {
+        # the core's lightning arcs (a machine with bolt meshes, a light and a crackle loop): ElDewrito's Reactor has
+        # the machine tag but never places it, so no arcs jump from the broken pipes to the core's rim there
+        ('mach', 'objects\\levels\\multi\\s3d_reactor\\reactor_lightnings\\reactor_lightnings'),
+    }
+
     def mcc_scnr(self, ref, t):
+        for pal in ('MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
+            for e in t.get(pal, []):
+                if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
+                    note('palette entry left empty (Halo Online never places it)', e['Object'][1])
+                    e['Object'] = None
         fmap, fname, gmap = self.hs_tables()
         self.late = []
         E = t['ScriptExpressions']

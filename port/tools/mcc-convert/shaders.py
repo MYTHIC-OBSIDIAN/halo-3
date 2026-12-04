@@ -363,7 +363,7 @@ class ShaderMapper:
             on = float(mcc_reals['use_soft_z'][0]) != 0.0
         if not on or 'soft_z_range' not in mcc_reals:
             return
-        if ref in self.conv.sky_methods():
+        if ref[1] in {r[1] for r in self.conv.sky_methods()}:   # halograms come here as rmsh
             # a soft-faded card of the sky model draws nothing in Halo Online (ElDewrito): Sky Bridge's cloud walls and
             # fog bowl and Lockup's smoke sheets, faded by the scene depth behind them, never show there. Faded by the
             # sky's own depth here they stacked into an opaque slab with straight rims across the horizon.
