@@ -2,13 +2,13 @@
 // options at all (a double-click) as for a scripted one (port_config.c).
 //
 // Each setting has a key in halo3.ini and a HALO3_* environment variable, and its value comes from, in order:
-//   1. the variable, when the launch set it (a launch option: it always wins, and the Guide cannot change it);
+//   1. the variable, when the launch set it (a launch option: it always wins, and the menu cannot change it);
 //   2. halo3.ini, when one is in use (below);
-//   3. the compiled default (the same as before halo3.ini existed, but System Link, which a player's launch turns on).
+//   3. the compiled default. A new desktop INI starts with the detected display resolution and refresh rate.
 // port_config_init runs first thing in the process (entry_linux.c, entry_windows.c), before any subsystem reads its
 // variables: it sets each variable the launch left unset from halo3.ini, so every subsystem reads its settings as it
 // always has (getenv); the settings that apply at once (port_config_live) are read through port_config_* below
-// instead, and follow the Guide's Settings page (port/sdk/xam/guide.c) as it changes them. HD text, draw distance
+// instead, and follow the Start Menu's Settings page (port/sdk/xam/guide.c) as it changes them. HD text, draw distance
 // and the keyboard and mouse settings are only read that way: halo3.ini sets no variable for them (a launch's
 // variable still wins and locks the row), and the [bindings] have no variable at all.
 //
@@ -19,8 +19,8 @@
 //     (~/.local/share/halo3) on Linux; on Windows both in the "data" folder beside the launcher (Halo3.exe), or
 //     HALO3_DATA when the launch sets it.
 // halo3.ini is used (and written with every setting and what it does when it does not exist) by a player's launch:
-// one in a desktop session that leaves the window to the game (HALO3_WINDOW unset; HALO3_VULKAN unset or 1), as a
-// double-click does. Such a launch also opens the window and the renderer (HALO3_WINDOW=1, HALO3_VULKAN=1; [display]
+// one in a desktop session that leaves the window to the game (HALO3_HEADLESS != 1, HALO3_WINDOW unset,
+// HALO3_VULKAN unset or 1). Such a launch also opens the window and the renderer (HALO3_WINDOW=1, HALO3_VULKAN=1; [display]
 // renderer picks its graphics API), turns System Link on and finds the shader pack (next to the executable, in the
 // game folder or the data folder) by itself. Any other launch (a script or harness that sets HALO3_WINDOW, 0 or 1; no
 // display) reads no halo3.ini and sets nothing unless HALO3_CONFIG names one, so scripted and test runs never depend
@@ -100,7 +100,7 @@ int port_config_live(int setting);
 // The launch set the setting's variable: its value is the variable's for this run, and it cannot be changed.
 int port_config_locked(int setting);
 // The setting's value as the player chose it (the variable's when locked), normalized ("windowed", "3", "auto", "1"):
-// what the Guide shows. Returns its length.
+// what the menu shows. Returns its length.
 unsigned long port_config_value(int setting, char *out, unsigned long capacity);
 // The setting's compiled default (a player's launch's, for System Link).
 const char *port_config_default(int setting);
@@ -148,10 +148,10 @@ int port_config_crouch_hold(void);          // 1 hold to crouch, 0 a press toggl
 int port_config_kbm_preset(void);           // port_kbm_preset: what the bindings started from
 // [bindings]: every action's inputs as they are now (a binding halo3.ini leaves out has kbm_preset's).
 void port_config_kbm_bindings(port_kbm_bindings *out);
-// Sets the bindings that differ from `bindings` (the Guide's capture: port_kbm_assign on port_config_kbm_bindings).
+// Sets the bindings that differ from `bindings` (the menu's capture: port_kbm_assign on port_config_kbm_bindings).
 // Returns how many changed. halo3.ini is written by port_config_save.
 int port_config_set_kbm_bindings(const port_kbm_bindings *bindings);
-// Applies a preset: kbm_preset set to it and every binding to its (the Guide's Preset row, and Reset to MCC Defaults
+// Applies a preset: kbm_preset set to it and every binding to its (the Preset row in Keyboard & Mouse, and Reset to MCC Defaults
 // with the preset chosen). Returns 1 when anything changed. A locked kbm_preset (HALO3_KBM_PRESET) still has its
 // bindings applied.
 int port_config_apply_kbm_preset(int preset);

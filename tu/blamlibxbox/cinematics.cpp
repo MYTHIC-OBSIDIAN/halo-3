@@ -1967,20 +1967,10 @@ static __forceinline void cinematics_fix_degenerate_title_bounds(rectangle2d *bo
     {
         rectangle2d screen_bounds;
         cinematic_fullscreen_pixel_bounds(&screen_bounds);
-#if !defined(_XBOX) || defined(__clang__)
-        // PC: the console's margins are pixels of its 1152x640 frame; at another render size they scale with it (at
-        // 2160 lines, 75 and 25 left the strip below the safe area's bottom, pinned there to no height: no title)
-        const float sx = (float)screen_bounds.x1 / 1152.0f, sy = (float)screen_bounds.y1 / 640.0f;
-        bounds->x0 = (short)(40.0f * sx + 0.5f);
-        bounds->x1 = (short)((float)screen_bounds.x1 - 40.0f * sx + 0.5f);
-        bounds->y0 = (short)((float)screen_bounds.y1 - 75.0f * sy + 0.5f);
-        bounds->y1 = (short)((float)screen_bounds.y1 - 25.0f * sy + 0.5f);
-#else
         bounds->x0 = 40;
         bounds->x1 = screen_bounds.x1 - 40;
         bounds->y0 = screen_bounds.y1 - 75;
         bounds->y1 = screen_bounds.y1 - 25;
-#endif
         cinematics_pin_title_bounds(bounds, safe_bounds);
     }
 }
@@ -2021,13 +2011,28 @@ extern "C" void cinematic_render(bool unused, bool render_titles)
                             rectangle2d safe_bounds;
                             cinematic_fullscreen_pixel_bounds(&safe_bounds);
 #if !defined(_XBOX) || defined(__clang__)
-                            // PC: a title's bounds are pixels of the console's 1152x640 frame: scaled to the render size
-                            if (bounds.x1 != bounds.x0 && bounds.y1 != bounds.y0 && safe_bounds.y1 != 480) {
-                                const float sx = (float)safe_bounds.x1 / 1152.0f, sy = (float)safe_bounds.y1 / 640.0f;
-                                bounds.x0 = (short)((float)bounds.x0 * sx + 0.5f);
-                                bounds.x1 = (short)((float)bounds.x1 * sx + 0.5f);
-                                bounds.y0 = (short)((float)bounds.y0 * sy + 0.5f);
-                                bounds.y1 = (short)((float)bounds.y1 * sy + 0.5f);
+                            // c_draw_string already scales glyphs by m_display_scale (render_height / 640), so keep
+                            // m_scale at 1.0 and scale the 1152x640 layout bounds into target pixel coordinates.
+                            if (rasterizer_main_get_video_mode()->fIsWideScreen && safe_bounds.y1 > 0 && safe_bounds.x1 > 0)
+                            {
+                                const float title_scale = (float)safe_bounds.y1 / 640.0f;
+                                const float frame_w = 1152.0f * title_scale;
+                                const float frame_x0 = ((float)safe_bounds.x1 - frame_w) * 0.5f;
+                                const float scale_x = frame_w / 1152.0f;
+                                if (bounds.x1 != bounds.x0 && bounds.y1 != bounds.y0)
+                                {
+                                    bounds.x0 = (short)(long)(frame_x0 + (float)bounds.x0 * scale_x);
+                                    bounds.x1 = (short)(long)(frame_x0 + (float)bounds.x1 * scale_x + 0.5f);
+                                    bounds.y0 = (short)(long)((float)bounds.y0 * title_scale);
+                                    bounds.y1 = (short)(long)((float)bounds.y1 * title_scale + 0.5f);
+                                }
+                                else
+                                {
+                                    bounds.x0 = (short)(long)(frame_x0 + 40.0f * scale_x);
+                                    bounds.x1 = (short)(long)(frame_x0 + (1152.0f - 40.0f) * scale_x + 0.5f);
+                                    bounds.y0 = (short)(long)((640.0f - 75.0f) * title_scale);
+                                    bounds.y1 = (short)(long)((640.0f - 25.0f) * title_scale + 0.5f);
+                                }
                             }
 #endif
                             cinematics_inset_rectangle(&safe_bounds,

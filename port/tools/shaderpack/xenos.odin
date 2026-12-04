@@ -36,6 +36,8 @@ XENOS_FLAG_DEPTH :: 4
 XENOS_FLAG_LABELS :: 8
 XENOS_FLAG_POINT_SIZE :: 16
 XENOS_FLAG_BDA :: 32
+XENOS_FLAG_GUEST_GRID_MASK :: 64
+XENOS_FLAG_DISPLAY_GRID_MASK :: 128
 
 Xenos_Result :: struct {
 	words:  []u32,
@@ -58,7 +60,7 @@ xenos_worker :: proc(pool: ^Xenos_Pool) {
 		i := sync.atomic_add(&pool.next, 1)
 		if i >= total {return}
 		s := &pool.set.shaders[i]
-		r := xenos.translate_shader(s.object, s.ucode, s.stage == .PS ? .Pixel : .Vertex, abi = opts.xenos_abi)
+		r := xenos.translate_shader(s.object, s.ucode, s.stage == .PS ? .Pixel : .Vertex, abi = opts.xenos_abi, guest_grid = guest_grid(s))
 		pool.results[i] = Xenos_Result{words = r.words, meta = r.meta, error = r.error}
 		if opts.progress && total > 0 {
 			done := sync.atomic_add(&pool.done, 1) + 1
@@ -352,6 +354,7 @@ xenos_build :: proc(mc: ^Microcode_Set, maps: int) {
 		if m.labels {flags |= XENOS_FLAG_LABELS}
 		if m.point_size {flags |= XENOS_FLAG_POINT_SIZE}
 		if m.uses_bda {flags |= XENOS_FLAG_BDA}
+		if s.stage == .PS {flags |= XENOS_FLAG_GUEST_GRID_MASK | XENOS_FLAG_DISPLAY_GRID_MASK}
 		put32(&xtable, u32(s.hash)); put32(&xtable, u32(s.hash >> 32))
 		put32(&xtable, u32(r.module))
 		append(&xtable, u8(s.stage), u8(m.model), m.param_gen < 0 ? 0xff : u8(m.param_gen), u8(m.color_outputs))

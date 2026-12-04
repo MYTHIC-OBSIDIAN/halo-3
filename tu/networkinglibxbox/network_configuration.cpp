@@ -1378,6 +1378,22 @@ static void network_configuration_byte_swap(s_network_configuration &configurati
 // clobbering PC broadband limits with 2007 Xbox 360 constraints.
 static void apply_pc_broadband_network_configuration(s_network_configuration *config)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    // Allow six seconds of silence plus time for a heartbeat and scheduler jitter.
+    const long receive_grace_msec = 10000;
+    if (config->observer.stream_receive_timeout < receive_grace_msec)
+        config->observer.stream_receive_timeout = receive_grace_msec;
+    if (config->observer.receive_timeout < receive_grace_msec)
+        config->observer.receive_timeout = receive_grace_msec;
+    if (config->election_peer_timeout < receive_grace_msec)
+        config->election_peer_timeout = receive_grace_msec;
+    if (config->qos_timeout < receive_grace_msec)
+        config->qos_timeout = receive_grace_msec;
+    if (config->peer_join_secure_connection_timeout < receive_grace_msec)
+        config->peer_join_secure_connection_timeout = receive_grace_msec;
+    if (config->channel_configuration.establishment_timeout < receive_grace_msec)
+        config->channel_configuration.establishment_timeout = receive_grace_msec;
+#endif
     config->observer.simulation_packet_rate = 30.0f;
     config->observer.stream_minimum_bandwidth_bps = 0x10000;
     config->observer.stream_minimum_game_bps = 0x20000;

@@ -4,7 +4,7 @@
 // controller signs its own user in), any other request the pane of the controller that opened it. A pane is a stack of
 // pages (the first is the request's; the menu leads to others), each a list of items with one selected, built from the
 // state it shows (the profiles, the request) whenever it is drawn or acted on. Pages:
-//   menu           Resume Game, Profiles, Achievements, Friends, Recent Players, Messages, Settings, Copy
+//   menu           Resume Game, Profiles, Achievements, Friends, Recent Players, Messages, Copy
 //                  Lobby Code, Join by Lobby Code, Sign Out
 //   sign-in        each profile (one signed in on another controller cannot be chosen), Sign in to Xbox Live (when a Live
 //                  server is configured and this slot is offline), Create Profile, Sign in as Guest (when XShowSigninUI
@@ -15,8 +15,7 @@
 //   blades         achievements (the title's, earned or not, with gamerscore), friends (Live's, each a page that
 //                  invites them), recent players, messages (the game invites received, each a page to accept or
 //                  decline), message compose, game invite (Copy Lobby Code and the friends), friend request, gamercard,
-//                  player review, settings (the game's own: halo3.ini, port/sdk/runtime/port_config.h; each a value
-//                  that left / right and A change, saved as it changes, and Reset to Defaults)
+//                  player review
 //   lobby code     the lobby's code (port/sdk/online/invite.h), copied to the clipboard as the page opens
 //   join code      a text field for a lobby code (typed, or pasted: Ctrl+V), and Join Lobby: the invite accepted
 //   invite         a game invite received: Accept (the invite accepted), Decline
@@ -88,61 +87,6 @@ char *getenv(const char *name);
 #define GUIDE_STACK 4
 #define GUIDE_PAGE_STEP 8 // Page Up / Page Down when the rows shown are not known (no in-game layout yet)
 
-enum guide_page {
-    PAGE_MENU,
-    PAGE_SIGNIN_GRID,
-    PAGE_SIGNIN,
-    PAGE_CREATE,
-    PAGE_LIVE_CONNECT,
-    PAGE_MESSAGE_BOX,
-    PAGE_DEVICES,
-    PAGE_BLADE,
-    PAGE_LOBBY_CODE, // the lobby's code
-    PAGE_JOIN_CODE,  // a lobby code to join
-    PAGE_INVITE,     // a game invite received
-    PAGE_FRIEND,     // a Live friend
-    PAGE_KBM,        // Settings > Keyboard & Mouse
-    PAGE_KEYBOARD,   // XShowKeyboardUI: in-game virtual keyboard
-};
-
-enum guide_item_id {
-    ITEM_INFO,       // shown, nothing to choose (an achievement)
-    ITEM_RESUME,
-    ITEM_PROFILES,
-    ITEM_SIGNIN_SLOT, // arg: player slot 0..3 on PAGE_SIGNIN_GRID
-    ITEM_BLADE,      // arg: guide_blade
-    ITEM_SIGN_OUT,
-    ITEM_CLOSE_GAME,
-    ITEM_ACCOUNT,
-    ITEM_PROFILE,    // arg: catalog index
-    ITEM_CONNECT_LIVE,
-    ITEM_CONNECT_LIVE_CONFIRM,
-    ITEM_GUEST,
-    ITEM_CREATE,
-    ITEM_CREATE_CONFIRM,
-    ITEM_CREATE_OFFLINE,
-    ITEM_BUTTON,     // arg: button index
-    ITEM_DEVICE,     // arg: device index
-    ITEM_REVIEW,     // arg: k_review_choices index
-    ITEM_LOBBY_CODE, // the lobby code page
-    ITEM_JOIN_CODE,  // the join code page
-    ITEM_COPY,       // the lobby code to the clipboard again
-    ITEM_PASTE,      // the clipboard into the field
-    ITEM_JOIN,       // the field's code accepted
-    ITEM_INVITE,     // arg: an inbox index (port_invite_inbox, newest first)
-    ITEM_ACCEPT,     // the invite page's invite accepted
-    ITEM_DECLINE,    // ... declined
-    ITEM_FRIEND,     // arg: a friends list index
-    ITEM_SEND_INVITE, // the friend page's friend invited
-    ITEM_SETTING,    // arg: port_setting (the Settings page)
-    ITEM_RESET,      // the Settings page's settings back to their defaults
-    ITEM_KBM_PAGE,   // the Settings page's Keyboard & Mouse row: its page
-    ITEM_BINDING,    // arg: port_kbm_action (the Keyboard & Mouse page): choosing it captures the next input
-    ITEM_KBM_RESET,  // the Keyboard & Mouse page's bindings back to the preset's
-    ITEM_KEYBOARD_OK,     // XShowKeyboardUI: accept entered text
-    ITEM_KEYBOARD_CANCEL, // XShowKeyboardUI: cancel
-};
-
 typedef struct {
     int id;
     unsigned long arg;
@@ -150,12 +94,11 @@ typedef struct {
     char text[GUIDE_LABEL], detail[GUIDE_LABEL];
     int enabled, checked;
     const char *why; // a disabled item: why it cannot be chosen
-    int setting;     // guide_setting_state (the Settings page's rows)
     char about[GUIDE_LABEL * 2]; // an enabled item: what choosing it does (the hint), "" for nothing to add
 } guide_item;
 
 typedef struct {
-    int page, blade, selected;
+    int page, arg, selected; // arg is the blade or category index
 } guide_level;
 
 // Hold-to-repeat, as Halo 3's menus (event_manager_tab, user_interface_controller.cpp; see guide.h): one per controller
@@ -201,9 +144,7 @@ typedef struct {
     guide_dpad dpad;                           // the controller's D-pad
     unsigned long stale;                       // D-pad directions held since before the first poll (ignored)
     guide_repeat repeat;                       // ... and its left stick and D-pad's repeat
-    int kbm_slot;                              // the Keyboard & Mouse page: the selected binding's input shown and
-                                               // captured, 0 the primary, 1 the alternate (left / right)
-    int signin_user;                           // player slot (0..3) being edited by PAGE_SIGNIN/CREATE/LIVE_CONNECT, -1 own
+    int signin_user;                           // player slot (0..3) being edited by GUIDE_PAGE_SIGNIN/CREATE/LIVE_CONNECT, -1 own
     int achievement_filter;                    // the Achievements page shows (Y): k_achievement_filters
     int achievement_sort;                      // ... in the order (D-pad left / right): k_achievement_sorts
 } guide_pane;
@@ -218,12 +159,12 @@ enum { k_friends_none, k_friends_reading, k_friends_read, k_friends_unsupported,
 
 static const char *const k_blade_titles[GUIDE_BLADE_COUNT] = {
     "Achievements", "Friends", "Recent Players", "Messages", "Compose Message", "Invite to Game", "Friend Request",
-    "Gamer Card", "Player Review", "Settings",
+    "Gamer Card", "Player Review",
 };
-// ... as LB / RB's tabs name them: five fit a one-pane card whole
+// ... as LB / RB's tabs name them: the four social tabs fit a single card
 static const char *const k_blade_tabs[GUIDE_BLADE_COUNT] = {
     "Achievements", "Friends", "Players", "Messages", "Compose Message", "Invite to Game", "Friend Request",
-    "Gamer Card", "Player Review", "Settings",
+    "Gamer Card", "Player Review",
 };
 
 static struct {
@@ -253,11 +194,6 @@ static struct {
     // the window's arrow keys: the focused pane's D-pad (guide_key_action), and their repeat
     guide_dpad keys;
     guide_repeat key_repeat;
-    // the Keyboard & Mouse page waiting for an input to bind (guide_capture): its pane, the action and its slot
-    struct { int active, pane, action, slot; } capture;
-    // host microphones enumerated on the worker when the Settings page opens
-    xhv_voice_device mic_devices[XHV_VOICE_MAX_DEVICES];
-    unsigned mic_device_count;
     // XShowKeyboardUI (GUIDE_KIND_KEYBOARD) options
     unsigned int keyboard_max_length;
     int keyboard_password;
@@ -272,6 +208,8 @@ static guide_item g_items[GUIDE_ITEMS];
 // make it open another.
 static port_invite g_inbox[PORT_INVITE_INBOX];
 static unsigned long g_inbox_count;
+static int g_keyboard_has_field;
+static int focus_has_field(void);
 
 static void guide_lock(void)
 {
@@ -296,13 +234,10 @@ typedef struct {
     int copy_pane;          // >= 0: copy that pane's lobby code to the clipboard
     int paste_pane;         // >= 0: the clipboard into that pane's field
     int load_friends;       // Live's friends list
-    int load_mics;          // host microphones (Settings page opened)
-    int apply_mic;          // re-apply the selected microphone live (xhv_voice_refresh)
     int invite_pane;        // >= 0: invite that pane's friend (Live)
     int accept_pane;        // >= 0: check `accept` for that pane's user, then accept it once the guide has closed
     port_invite accept;
     char decline_id[PORT_INVITE_ID]; // a Live invite declined ("" none)
-    int save_settings;      // write halo3.ini (the Settings page changed a setting)
     unsigned long session;  // the session that asked for any of the above
     int ended, result;
     unsigned long value;
@@ -335,60 +270,7 @@ static int achievements_current(long user)
 
 // ---- text ----
 
-static unsigned long text_length(const char *text)
-{
-    unsigned long n = 0;
-    while (text[n] != 0)
-        n++;
-    return n;
-}
-
-// Appends `text` to `to` (`capacity` bytes, NUL-terminated), never cutting a UTF-8 sequence.
-static int same_text(const char *a, const char *b)
-{
-    while (*a != 0 && *a == *b) {
-        a++;
-        b++;
-    }
-    return *a == *b;
-}
-
-static void append(char *to, unsigned long capacity, const char *text)
-{
-    unsigned long n = text_length(to);
-    for (; *text != 0 && n + 1 < capacity; text++) {
-        const unsigned char c = (unsigned char)*text;
-        const unsigned long size = c < 0x80 ? 1 : c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
-        if (n + size >= capacity)
-            break;
-        to[n++] = *text;
-        for (unsigned long k = 1; k < size && text[1] != 0; k++)
-            to[n++] = *++text;
-    }
-    to[n] = 0;
-}
-
-static void copy(char *to, unsigned long capacity, const char *text)
-{
-    to[0] = 0;
-    append(to, capacity, text);
-}
-
-static void append_number(char *to, unsigned long capacity, unsigned long value)
-{
-    char digits[24];
-    unsigned long n = 0;
-    do {
-        digits[n++] = (char)('0' + value % 10);
-        value /= 10;
-    } while (value != 0);
-    char text[24];
-    unsigned long at = 0;
-    while (n != 0)
-        text[at++] = digits[--n];
-    text[at] = 0;
-    append(to, capacity, text);
-}
+#include "../runtime/menu_text.h"
 
 static void append_hex(char *to, unsigned long capacity, unsigned long long value)
 {
@@ -756,8 +638,8 @@ static guide_level *pane_level(guide_pane *pane) { return &pane->stack[pane->dep
 static unsigned long pane_user(int pane_index)
 {
     const guide_pane *pane = &g_guide.panes[pane_index];
-    const int page = pane->depth > 0 ? pane->stack[pane->depth - 1].page : PAGE_MENU;
-    if ((page == PAGE_SIGNIN || page == PAGE_CREATE || page == PAGE_LIVE_CONNECT) &&
+    const int page = pane->depth > 0 ? pane->stack[pane->depth - 1].page : GUIDE_PAGE_MENU;
+    if ((page == GUIDE_PAGE_SIGNIN || page == GUIDE_PAGE_CREATE || page == GUIDE_PAGE_LIVE_CONNECT) &&
         pane->signin_user >= 0 && pane->signin_user < GUIDE_PANES)
         return (unsigned long)pane->signin_user;
     return (unsigned long)pane_index;
@@ -768,10 +650,10 @@ enum { OSK_COLUMNS = 10, OSK_ROWS = 4 };
 static const char *osk_grid(const guide_pane *pane)
 {
     const int page = pane->stack[pane->depth - 1].page;
-    if (page == PAGE_CREATE || page == PAGE_LIVE_CONNECT || page == PAGE_KEYBOARD)
+    if (page == GUIDE_PAGE_CREATE || page == GUIDE_PAGE_LIVE_CONNECT || page == GUIDE_PAGE_KEYBOARD)
         return pane->osk_shift ? "1234567890" "QWERTYUIOP" "ASDFGHJKL^" "ZXCVBNM \b\r"
                                : "1234567890" "qwertyuiop" "asdfghjkl^" "zxcvbnm \b\r";
-    if (page == PAGE_JOIN_CODE)
+    if (page == GUIDE_PAGE_JOIN_CODE)
         return pane->osk_shift ? "1234567890" "QWERTYUIOP" "ASDFGHJKL-" "ZXCVBNM\t\b\r"
                                : "1234567890" "qwertyuiop" "asdfghjkl-" "zxcvbnm\t\b\r";
     return 0;
@@ -820,7 +702,7 @@ static void add_live_signin(unsigned long user, const port_profile_user_info *in
     if (!port_live_enabled() || info->kind != PORT_SIGNIN_PROFILE || user_on_live(user, info))
         return;
     guide_item *item = &items[(*count)++];
-    item->id = ITEM_CONNECT_LIVE;
+    item->id = GUIDE_ITEM_CONNECT_LIVE;
     copy(item->text, GUIDE_LABEL, "Sign in to Xbox Live");
     item->enabled = !port_live_user_connecting((unsigned int)user);
     copy(item->detail, GUIDE_LABEL, item->enabled ? "Play online with this profile" : "Signing in...");
@@ -840,7 +722,7 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
     const unsigned long profiles = port_profile_count();
     for (unsigned long i = 0; i < profiles && *count < GUIDE_ITEMS - 4 && !guest_only; i++) {
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_PROFILE;
+        item->id = GUIDE_ITEM_PROFILE;
         item->arg = i;
         port_profile_get(i, item->text, 0);
         const long on = port_profile_signed_in_on(i);
@@ -868,14 +750,14 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
     }
     if (!guest_only && (!online_only || port_live_enabled())) {
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_CREATE;
+        item->id = GUIDE_ITEM_CREATE;
         copy(item->text, GUIDE_LABEL, "Create Profile");
         item->enabled = port_profile_count() < PORT_PROFILE_CATALOG_MAX;
         item->why = "There is no room for another profile.";
     }
     if (guests_offered()) {
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_GUEST;
+        item->id = GUIDE_ITEM_GUEST;
         copy(item->text, GUIDE_LABEL, "Sign in as Guest");
         const long sponsor = port_profile_guest_sponsor(user);
         item->enabled = sponsor >= 0;
@@ -904,10 +786,33 @@ static void signin_items(unsigned long user, guide_item *items, int *count)
     }
     if (info.kind != PORT_SIGNIN_NONE) {
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_SIGN_OUT;
+        item->id = GUIDE_ITEM_SIGN_OUT;
         copy(item->text, GUIDE_LABEL, "Sign Out");
         item->enabled = 1;
     }
+}
+
+// The menu's lobby items: Copy Lobby Code (while the players are in a lobby another console can join), Join by Lobby
+// Code (a profile signed in to join with).
+__attribute__((unused)) static void lobby_items(const port_profile_user_info *info, guide_item *items, int *count)
+{
+    const char *why = "";
+    guide_item *item = &items[(*count)++];
+    item->id = GUIDE_ITEM_LOBBY_CODE;
+    copy(item->text, GUIDE_LABEL, "Copy Lobby Code");
+    port_invite_lobby lobby;
+    item->enabled = port_invite_current_lobby(&lobby, &why);
+    item->why = why;
+    if (item->enabled) {
+        copy(item->detail, GUIDE_LABEL, lobby.session_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
+        copy(item->about, sizeof(item->about), "Copies a code that lets a friend join this lobby from their Guide.");
+    }
+    item = &items[(*count)++];
+    item->id = GUIDE_ITEM_JOIN_CODE;
+    copy(item->text, GUIDE_LABEL, "Join by Lobby Code");
+    item->enabled = info->kind != PORT_SIGNIN_NONE;
+    item->why = "Sign in to a profile first.";
+    copy(item->about, sizeof(item->about), "Joins a friend's lobby with the code they copied from their Guide.");
 }
 
 // The friends list (Live) as items: Copy Lobby Code first on the Invite to Game page.
@@ -916,7 +821,7 @@ static void friend_items(int blade, guide_item *items, int *count)
     if (blade == GUIDE_BLADE_INVITE) {
         const char *why = "";
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_LOBBY_CODE;
+        item->id = GUIDE_ITEM_LOBBY_CODE;
         copy(item->text, GUIDE_LABEL, "Copy Lobby Code");
         item->enabled = port_invite_current_lobby(0, &why);
         item->why = why;
@@ -925,7 +830,7 @@ static void friend_items(int blade, guide_item *items, int *count)
         return;
     for (unsigned long i = 0; i < g_guide.friend_count && *count < GUIDE_ITEMS; i++) {
         guide_item *item = &items[(*count)++];
-        item->id = ITEM_FRIEND;
+        item->id = GUIDE_ITEM_FRIEND;
         item->arg = i;
         copy(item->text, GUIDE_LABEL, g_guide.friends[i].gamertag);
         copy(item->detail, GUIDE_LABEL, g_guide.friends[i].online ? "Online" : "Offline");
@@ -933,419 +838,8 @@ static void friend_items(int blade, guide_item *items, int *count)
     }
 }
 
-// The items of level `level` of pane `pane_index` (its top: build_items).
-// ---- the Settings page (under the lock; port/sdk/runtime/port_config.h keeps the values and writes halo3.ini) ----
-//
-// Each row a setting with the values left / right and A step through, in order (wrapping round, as the guide's lists
-// do), and the names the page shows them by (the in-game guide shows both in capitals).
-
-#define GUIDE_SETTING_VALUES 8
-
-typedef struct {
-    int setting;   // port_setting
-    const char *label;
-    const char *about;  // the hint: what it does
-    const char *values[GUIDE_SETTING_VALUES + 1]; // as halo3.ini has them; 0 ends
-    const char *names[GUIDE_SETTING_VALUES];
-} guide_setting_row;
-
-static const guide_setting_row k_setting_rows[] = {
-    { PORT_SETTING_WINDOW_MODE, "Window Mode", "Windowed, borderless (no frame, over the work area) or fullscreen.",
-      { "windowed", "borderless", "fullscreen" }, { "Windowed", "Borderless", "Fullscreen" } },
-    { PORT_SETTING_RESOLUTION, "Resolution", "The size the game renders at. 21:9 widens the view; menus and HUD stay 16:9.",
-      { "display", "native", "1280x720", "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440" },
-      { "Display", "Native (1152x640)", "720p (1280x720)", "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)",
-        "21:9 (2560x1080)", "21:9 (3440x1440)" } },
-#ifndef HALO3_RELEASE_BUILD
-    { PORT_SETTING_RES_SCALE, "Resolution Scale", "Draws the game at 1, 2 or 3 times its own resolution.",
-      { "1", "2", "3" }, { "1x (Native)", "2x (1440p)", "3x (4K)" } },
-#endif
-    { PORT_SETTING_FPS_CAP, "FPS Cap", "Frames a second. Above 30 the frames between the game's ticks are blended.",
-      { "30", "60", "120", "144", "240", "0" }, { "30", "60", "120", "144", "240", "Uncapped" } },
-    { PORT_SETTING_VSYNC, "VSync", "Waits for the display's refresh. Auto: on at 30 FPS, off above.",
-      { "auto", "1", "0" }, { "Auto", "On", "Off" } },
-    { PORT_SETTING_HD_TEXT, "HD Text", "Use high-resolution fonts in menus and the Guide when available.",
-      { "0", "1" }, { "Off", "On" } },
-    { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
-      { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },
-    { PORT_SETTING_ANISOTROPY, "Anisotropic Filtering", "Sharpens textures viewed at oblique angles.",
-      { "0", "4", "8", "16" }, { "Original", "4x", "8x", "16x" } },
-    { PORT_SETTING_SHADOW_RES, "Shadow Resolution", "Increases dynamic shadow map resolution.",
-      { "512", "1024", "2048" }, { "Original (512)", "High (1024)", "Ultra (2048)" } },
-    { PORT_SETTING_SPLITSCREEN_QUALITY, "Split-Screen Quality", "Keeps full single-player graphics detail in split-screen instead of console reductions.",
-      { "0", "1" }, { "Original", "Full" } },
-    { PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, "Split-Screen HUD Margins", "Symmetric gives each player equal margins. Retail TV uses the outer edges of the display.",
-      { "0", "1" }, { "Retail TV", "Symmetric" } },
-    { PORT_SETTING_MIC_DEVICE, "Microphone", "Voice chat input device for multiplayer and co-op.",
-      { "off", "default" }, { "Off", "System Default" } },
-#ifndef HALO3_RELEASE_BUILD
-    { PORT_SETTING_LAN, "System Link (LAN)", "System Link games with other PCs on this network.",
-      { "1", "0" }, { "On", "Off" } },
-    { PORT_SETTING_COOP_4P, "4-Player Campaign Co-op", "Allows up to 4 players in local and System Link campaign co-op.",
-      { "0", "1" }, { "Off", "On" } },
-#endif
-};
-#define GUIDE_SETTING_ROWS (sizeof(k_setting_rows) / sizeof(k_setting_rows[0]))
-
-// The Keyboard & Mouse page's settings ([input]): what the mouse does, the crouch key's mode and the preset the
-// bindings start from. The mouse decimal rows have no list: they step by tenths (decimal_setting_step).
-static const guide_setting_row k_kbm_rows[] = {
-    { PORT_SETTING_KBM_PRESET, "Preset",
-      "Modern, or Classic (grenade on the right mouse button, zoom on the middle one). Sets every binding.",
-      { "modern", "classic" }, { "Modern", "Classic" } },
-    { PORT_SETTING_MOUSE_SENSITIVITY, "Mouse Sensitivity",
-      "How far the view turns for the mouse's motion: 0.1 to 10.0 (raw mouse: 1.0 is 0.022 degrees a count).",
-      { 0 }, { 0 } },
-    { PORT_SETTING_MOUSE_ACCELERATION, "Mouse Acceleration",
-      "Scales mouse look speed up with faster movement: Off (0.0) to 2.0.",
-      { 0 }, { 0 } },
-    { PORT_SETTING_MOUSE_ZOOM_SENSITIVITY, "Zoom Sensitivity",
-      "Mouse look sensitivity multiplier while zoomed or scoped: 0.1x to 3.0x (1.0x: unchanged).",
-      { 0 }, { 0 } },
-    { PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY, "Vehicle Sensitivity",
-      "Mouse look sensitivity multiplier while in a vehicle seat: 0.1x to 3.0x (1.0x: unchanged).",
-      { 0 }, { 0 } },
-#ifndef HALO3_RELEASE_BUILD
-    { PORT_SETTING_RAW_MOUSE, "Raw Mouse",
-      "On: the mouse turns the view by its own motion, with no acceleration or dead zone. Off: it moves a right stick.",
-      { "1", "0" }, { "On", "Off" } },
-#endif
-    { PORT_SETTING_INVERT_MOUSE_Y, "Invert Mouse Y",
-      "On: moving the mouse forward looks down. A controller keeps its profile's own setting.", { "0", "1" },
-      { "Off", "On" } },
-    { PORT_SETTING_CROUCH_HOLD, "Crouch Mode",
-      "Hold: crouch while the key is down. Toggle: a press crouches and the next stands (so does a jump).",
-      { "1", "0" }, { "Hold", "Toggle" } },
-};
-#define GUIDE_KBM_ROWS (sizeof(k_kbm_rows) / sizeof(k_kbm_rows[0]))
-#define GUIDE_SENSITIVITY_STEP 10 // hundredths: mouse decimal settings step by 0.1
-
-static const guide_setting_row *setting_row(int setting)
-{
-    for (unsigned i = 0; i < GUIDE_SETTING_ROWS; i++)
-        if (k_setting_rows[i].setting == setting)
-            return &k_setting_rows[i];
-    for (unsigned i = 0; i < GUIDE_KBM_ROWS; i++)
-        if (k_kbm_rows[i].setting == setting)
-            return &k_kbm_rows[i];
-    return 0;
-}
-
-static int setting_value_count(const guide_setting_row *row)
-{
-    int count = 0;
-    while (count < GUIDE_SETTING_VALUES && row->values[count] != 0)
-        count++;
-    return count;
-}
-
-// The index of `value` among the row's values, -1 when it is none of them (halo3.ini may hold another: fps_cap 75).
-static int setting_index(const guide_setting_row *row, const char *value)
-{
-    for (int i = 0; i < setting_value_count(row); i++)
-        if (same_text(row->values[i], value))
-            return i;
-    return -1;
-}
-
-static int is_decimal_setting(int setting)
-{
-    return setting == PORT_SETTING_MOUSE_SENSITIVITY || setting == PORT_SETTING_MOUSE_ACCELERATION ||
-           setting == PORT_SETTING_MOUSE_ZOOM_SENSITIVITY || setting == PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY;
-}
-
-static int mic_voice_disabled(void)
-{
-    const char *v = getenv("HALO3_VOICE");
-    return v != 0 && same_text(v, "0");
-}
-
-static int mic_test_tone_active(void)
-{
-    const char *v = getenv("HALO3_VOICE_TEST_TONE");
-    return v != 0 && same_text(v, "1");
-}
-
-static void mic_setting_detail(const char *value, char *out, unsigned long capacity)
-{
-    if (value[0] == 0 || same_text(value, "off")) {
-        copy(out, capacity, "Off");
-        return;
-    }
-    if (same_text(value, "default")) {
-        copy(out, capacity, "System Default");
-        return;
-    }
-    for (unsigned i = 0; i < g_guide.mic_device_count; i++) {
-        if (same_text(g_guide.mic_devices[i].id, value)) {
-            copy(out, capacity, g_guide.mic_devices[i].name);
-            return;
-        }
-    }
-    copy(out, capacity, value);
-}
-
-static int mic_setting_step(int step)
-{
-    char value[PORT_CONFIG_VALUE];
-    port_config_value(PORT_SETTING_MIC_DEVICE, value, sizeof(value));
-    const int count = 2 + (int)g_guide.mic_device_count;
-    int index = -1;
-    if (value[0] == 0 || same_text(value, "off"))
-        index = 0;
-    else if (same_text(value, "default"))
-        index = 1;
-    else {
-        for (unsigned i = 0; i < g_guide.mic_device_count; i++) {
-            if (same_text(g_guide.mic_devices[i].id, value)) {
-                index = 2 + (int)i;
-                break;
-            }
-        }
-    }
-    const int next = index < 0 ? (step > 0 ? 0 : count - 1) : ((index + step) % count + count) % count;
-    const char *target = next == 0 ? "off" : next == 1 ? "default" : g_guide.mic_devices[next - 2].id;
-    return port_config_set(PORT_SETTING_MIC_DEVICE, target) > 0;
-}
-
-// A mouse decimal setting in hundredths, as the game uses it now.
-static unsigned long decimal_setting_now(int setting)
-{
-    switch (setting) {
-    case PORT_SETTING_MOUSE_ACCELERATION:
-        return (unsigned long)(port_config_mouse_acceleration() * 100.0f + 0.5f);
-    case PORT_SETTING_MOUSE_ZOOM_SENSITIVITY:
-        return (unsigned long)(port_config_mouse_zoom_sensitivity() * 100.0f + 0.5f);
-    case PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY:
-        return (unsigned long)(port_config_mouse_vehicle_sensitivity() * 100.0f + 0.5f);
-    default:
-        return (unsigned long)(port_config_mouse_sensitivity() * 100.0f + 0.5f);
-    }
-}
-
-// Hundredths as halo3.ini takes them: "1.0", "2.5", "0.75".
-static void sensitivity_text(unsigned long hundredths, char *out, unsigned long capacity)
-{
-    out[0] = 0;
-    append_number(out, capacity, hundredths / 100ul);
-    append(out, capacity, ".");
-    append_number(out, capacity, hundredths / 10ul % 10ul);
-    if (hundredths % 10ul != 0)
-        append_number(out, capacity, hundredths % 10ul);
-}
-
-// How a mouse decimal setting shows on the Keyboard & Mouse page.
-static void decimal_setting_detail(int setting, char *out, unsigned long capacity)
-{
-    const unsigned long hundredths = decimal_setting_now(setting);
-    if (setting == PORT_SETTING_MOUSE_ACCELERATION && hundredths == 0ul) {
-        copy(out, capacity, "Off");
-        return;
-    }
-    sensitivity_text(hundredths, out, capacity);
-    if (setting == PORT_SETTING_MOUSE_ZOOM_SENSITIVITY || setting == PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY)
-        append(out, capacity, "x");
-}
-
-// A mouse decimal setting a tenth up (`step` 1) or down (-1), within its bounds (no wrap: a scale, not a list; a value
-// between tenths goes to the next tenth). Returns whether it changed.
-static int decimal_setting_step(int setting, int step)
-{
-    unsigned long min_v = 10ul, max_v = 1000ul;
-    if (setting == PORT_SETTING_MOUSE_ACCELERATION) {
-        min_v = 0ul;
-        max_v = 200ul;
-    } else if (setting == PORT_SETTING_MOUSE_ZOOM_SENSITIVITY || setting == PORT_SETTING_MOUSE_VEHICLE_SENSITIVITY) {
-        min_v = 10ul;
-        max_v = 300ul;
-    }
-    const unsigned long now = decimal_setting_now(setting);
-    unsigned long next;
-    if (step > 0) {
-        next = now / GUIDE_SENSITIVITY_STEP * GUIDE_SENSITIVITY_STEP + GUIDE_SENSITIVITY_STEP;
-        if (next > max_v)
-            next = max_v;
-    } else {
-        const unsigned long snapped =
-            (now + GUIDE_SENSITIVITY_STEP - 1) / GUIDE_SENSITIVITY_STEP * GUIDE_SENSITIVITY_STEP;
-        next = snapped > GUIDE_SENSITIVITY_STEP ? snapped - GUIDE_SENSITIVITY_STEP : 0ul;
-        if (next < min_v)
-            next = min_v;
-    }
-    char text[16];
-    sensitivity_text(next, text, sizeof(text));
-    return port_config_set(setting, text) > 0;
-}
-
-// Steps setting `setting` to the next (`step` 1) or previous (-1) of its row's values (one it has not: to the first,
-// or the last). The keyboard preset applies its bindings with it. Returns whether it changed.
-static int setting_step(int setting, int step)
-{
-    const guide_setting_row *row = setting_row(setting);
-    if (row == 0 || port_config_locked(setting))
-        return 0;
-    if (setting == PORT_SETTING_MIC_DEVICE) {
-        if (mic_voice_disabled() || mic_test_tone_active())
-            return 0;
-        return mic_setting_step(step);
-    }
-    if (is_decimal_setting(setting))
-        return decimal_setting_step(setting, step);
-    char value[PORT_CONFIG_VALUE];
-    port_config_value(setting, value, sizeof(value));
-    const int count = setting_value_count(row), index = setting_index(row, value);
-    const int next = index < 0 ? (step > 0 ? 0 : count - 1) : ((index + step) % count + count) % count;
-    if (setting == PORT_SETTING_KBM_PRESET)
-        return port_config_apply_kbm_preset(port_kbm_preset_of(row->values[next], text_length(row->values[next])));
-    return port_config_set(setting, row->values[next]) > 0;
-}
-
-// A setting's row: its value, whether it can change and why not, what it does.
-static void setting_item(const guide_setting_row *row, guide_item *item, char *locked_why, unsigned long why_capacity)
-{
-    item->id = ITEM_SETTING;
-    item->arg = (unsigned long)row->setting;
-    copy(item->text, GUIDE_LABEL, row->label);
-    char value[PORT_CONFIG_VALUE];
-    port_config_value(row->setting, value, sizeof(value));
-    const int index = setting_index(row, value);
-    if (is_decimal_setting(row->setting))
-        decimal_setting_detail(row->setting, item->detail, GUIDE_LABEL);
-    else if (row->setting == PORT_SETTING_MIC_DEVICE)
-        mic_setting_detail(value, item->detail, GUIDE_LABEL);
-    else
-        copy(item->detail, GUIDE_LABEL, index >= 0 ? row->names[index] : value);
-    const int restart = port_config_restart_pending(row->setting);
-    item->setting = restart ? GUIDE_SETTING_RESTART : GUIDE_SETTING_VALUE;
-    item->enabled = !port_config_locked(row->setting);
-    copy(locked_why, why_capacity, "Set for this launch by ");
-    append(locked_why, why_capacity, port_config_variable(row->setting));
-    append(locked_why, why_capacity, ": a launch option wins over the settings.");
-    item->why = locked_why;
-    if (row->setting == PORT_SETTING_MIC_DEVICE) {
-        if (mic_voice_disabled()) {
-            copy(item->detail, GUIDE_LABEL, "Off");
-            item->enabled = 0;
-            copy(locked_why, why_capacity, "Disabled for this launch by HALO3_VOICE=0.");
-        } else if (mic_test_tone_active()) {
-            copy(item->detail, GUIDE_LABEL, "Test Voice");
-            item->enabled = 0;
-            copy(locked_why, why_capacity, "Set for this launch by HALO3_VOICE_TEST_TONE=1.");
-        }
-    }
-    copy(item->about, sizeof(item->about), row->about);
-    append(item->about, sizeof(item->about), port_config_live(row->setting) ? " Applies now."
-                                             : restart ? " Restart Halo 3 to apply the change."
-                                                       : " Applies when Halo 3 starts.");
-}
-
-static void settings_items(guide_item *items, int *count)
-{
-    // why a setting the launch set cannot change (kept here: an item's why points at it)
-    static char locked_why[GUIDE_SETTING_ROWS][GUIDE_LABEL * 2];
-    for (unsigned i = 0; i < GUIDE_SETTING_ROWS && *count < GUIDE_ITEMS; i++) {
-        const guide_setting_row *row = &k_setting_rows[i];
-        guide_item *item = &items[(*count)++];
-        setting_item(row, item, locked_why[i], sizeof(locked_why[i]));
-#ifndef HALO3_RELEASE_BUILD
-        // a custom resolution renders at 1x (port_config.h): the scale multiplies the native 1152x640 only
-        char resolution[PORT_CONFIG_VALUE];
-        port_config_value(PORT_SETTING_RESOLUTION, resolution, sizeof(resolution));
-        if (row->setting == PORT_SETTING_RES_SCALE && !same_text(resolution, "native")) {
-            copy(item->detail, GUIDE_LABEL, "1x (Custom Resolution)");
-            item->setting = GUIDE_SETTING_VALUE;
-            item->enabled = 0;
-            item->why = "A custom resolution renders at 1x: the scale applies to the Native resolution.";
-        }
-#endif
-    }
-    if (*count < GUIDE_ITEMS) { // one row for the keyboard and mouse: their page has the rest
-        guide_item *item = &items[(*count)++];
-        item->id = ITEM_KBM_PAGE;
-        copy(item->text, GUIDE_LABEL, "Keyboard & Mouse");
-        copy(item->detail, GUIDE_LABEL, port_kbm_preset_label(port_config_kbm_preset()));
-        item->enabled = 1;
-        copy(item->about, sizeof(item->about),
-             "Mouse look, the crouch key and the key bindings. A controller keeps its own button layout.");
-    }
-    if (*count < GUIDE_ITEMS) {
-        guide_item *item = &items[(*count)++];
-        item->id = ITEM_RESET;
-        copy(item->text, GUIDE_LABEL, "Reset to Defaults");
-        item->enabled = 1;
-        copy(item->about, sizeof(item->about), "Puts the settings on this page back to their defaults.");
-    }
-}
-
-// The Keyboard & Mouse page: its settings, then a row per binding (`selected`: the row selected, whose input
-// `slot` shows bracketed), then Reset to MCC Defaults.
-static void kbm_items(int pane_index, int selected, guide_item *items, int *count)
-{
-    static char locked_why[GUIDE_KBM_ROWS][GUIDE_LABEL * 2];
-    const guide_pane *pane = &g_guide.panes[pane_index];
-    for (unsigned i = 0; i < GUIDE_KBM_ROWS && *count < GUIDE_ITEMS; i++)
-        setting_item(&k_kbm_rows[i], &items[(*count)++], locked_why[i], sizeof(locked_why[i]));
-    if (*count < GUIDE_ITEMS) {
-        guide_item *item = &items[(*count)++];
-        item->id = ITEM_INFO;
-        copy(item->text, GUIDE_LABEL, "Bindings");
-        copy(item->detail, GUIDE_LABEL, "Key / Alternate");
-        item->enabled = 1;
-        copy(item->about, sizeof(item->about),
-             "In play these keys drive Halo 3's actions directly: no controller button layout (Default, Bumper "
-             "Jumper) changes them.");
-    }
-    port_kbm_bindings bindings;
-    port_config_kbm_bindings(&bindings);
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT && *count < GUIDE_ITEMS; a++) {
-        if (a == PORT_KBM_FORGE_GRAB && *count + 1 < GUIDE_ITEMS) { // the Forge editor mode's own bindings below
-            guide_item *header = &items[(*count)++];
-            header->id = ITEM_INFO;
-            copy(header->text, GUIDE_LABEL, "Forge Editor Mode");
-            copy(header->detail, GUIDE_LABEL, "Key / Alternate");
-            header->enabled = 1;
-            copy(header->about, sizeof(header->about),
-                 "These apply only while you are the Forge monitor, in place of the bindings above (movement, looking, "
-                 "the D-pad, scoreboard and pause stay the same), so they can share keys with them.");
-        }
-        const int index = *count;
-        guide_item *item = &items[(*count)++];
-        item->id = ITEM_BINDING;
-        item->arg = (unsigned long)a;
-        copy(item->text, GUIDE_LABEL, port_kbm_action_label(a));
-        item->setting = GUIDE_SETTING_VALUE;
-        item->enabled = !port_kbm_action_fixed(a);
-        item->why = "The pause menu stays on Escape, which also cancels a rebinding.";
-        const unsigned char *codes = bindings.codes[a];
-        if (g_guide.capture.active && g_guide.capture.pane == pane_index && g_guide.capture.action == a) {
-            copy(item->detail, GUIDE_LABEL, "Press a key...");
-        } else if (index == selected && item->enabled) { // both inputs, the one left / right and Enter act on bracketed
-            for (int slot = 0; slot < PORT_KBM_BINDS; slot++) {
-                append(item->detail, GUIDE_LABEL, slot > 0 ? " / " : "");
-                append(item->detail, GUIDE_LABEL, slot == pane->kbm_slot ? "[" : "");
-                append(item->detail, GUIDE_LABEL, codes[slot] != PORT_KBM_NONE ? port_kbm_code_label(codes[slot]) : "-");
-                append(item->detail, GUIDE_LABEL, slot == pane->kbm_slot ? "]" : "");
-            }
-        } else {
-            port_kbm_format_label(codes, item->detail, GUIDE_LABEL);
-        }
-        copy(item->about, sizeof(item->about), "Enter: press the new key or mouse button for ");
-        append(item->about, sizeof(item->about), pane->kbm_slot ? "the alternate" : "this action");
-        append(item->about, sizeof(item->about), ". Left / Right: the key or its alternate.");
-    }
-    if (*count < GUIDE_ITEMS) {
-        guide_item *item = &items[(*count)++];
-        item->id = ITEM_KBM_RESET;
-        copy(item->text, GUIDE_LABEL, "Reset to Defaults");
-        item->enabled = 1;
-        copy(item->about, sizeof(item->about), "Puts the mouse settings and every binding back to ");
-        append(item->about, sizeof(item->about), port_kbm_preset_label(port_config_kbm_preset()));
-        append(item->about, sizeof(item->about), "'s defaults.");
-    }
-}
-
 // Whether the game is on its main menu (no game under way): the menu's Account item shows then only. Set every frame
-// by the game's UI update (port/probe/tu/interfacelibxbox/user_interface.cpp).
+// by the game's UI update (tu/interfacelibxbox/user_interface.cpp).
 static volatile int g_guide_main_menu;
 
 void port_guide_set_main_menu(int main_menu)
@@ -1404,7 +898,7 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     guide_pane *pane = &g_guide.panes[pane_index];
     const guide_request *request = &g_guide.request;
     const unsigned long user =
-        (level->page == PAGE_SIGNIN || level->page == PAGE_CREATE || level->page == PAGE_LIVE_CONNECT) &&
+        (level->page == GUIDE_PAGE_SIGNIN || level->page == GUIDE_PAGE_CREATE || level->page == GUIDE_PAGE_LIVE_CONNECT) &&
         pane->signin_user >= 0 && pane->signin_user < GUIDE_PANES
             ? (unsigned long)pane->signin_user
             : (unsigned long)pane_index;
@@ -1412,38 +906,37 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
     port_profile_user_info info;
     port_profile_user(user, &info);
     switch (level->page) {
-    case PAGE_SIGNIN_GRID:
+    case GUIDE_PAGE_SIGNIN_GRID:
         for (int q = 0; q < GUIDE_PANES; q++) {
             guide_item *item = &items[count++];
-            item->id = ITEM_SIGNIN_SLOT;
+            item->id = GUIDE_ITEM_SIGNIN_SLOT;
             item->arg = (unsigned long)q;
             copy(item->text, GUIDE_LABEL, "Player ");
             append_number(item->text, GUIDE_LABEL, (unsigned long)q + 1);
             item->enabled = 1;
         }
         break;
-    case PAGE_MENU: {
+    case GUIDE_PAGE_MENU: {
         static const struct {
             int id, blade;
             const char *text;
         } k_menu[] = {
-            { ITEM_PROFILES, 0, "Profiles" },
-            { ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
-            { ITEM_BLADE, GUIDE_BLADE_SETTINGS, "Settings" },
+            { GUIDE_ITEM_PROFILES, 0, "Profiles" },
+            { GUIDE_ITEM_BLADE, GUIDE_BLADE_ACHIEVEMENTS, "Achievements" },
         };
-        // the menu is these three, then Sign Out (when signed in) and, on the main menu, Account (back to the
-        // launcher): no Resume Game (the guide button closes it), Live, friends, players, messages, lobby codes (System
-        // Link and splitscreen only) or Close Game (QUIT on the main menu closes the game)
+        // the menu is these, then Sign Out (when signed in) and, on the main menu, Account (back to the launcher): no
+        // Resume Game (the guide button closes it), Live, friends, players, messages, lobby codes (System Link and
+        // splitscreen only) or Close Game (QUIT on the main menu closes the game)
         for (unsigned i = 0; i < sizeof(k_menu) / sizeof(k_menu[0]); i++) {
             guide_item *item = &items[count++];
             item->id = k_menu[i].id;
             item->arg = (unsigned long)k_menu[i].blade;
             copy(item->text, GUIDE_LABEL, k_menu[i].text);
             item->enabled = 1;
-            if (item->id == ITEM_BLADE && info.kind == PORT_SIGNIN_NONE && k_menu[i].blade != GUIDE_BLADE_SETTINGS) {
+            if (item->id == GUIDE_ITEM_BLADE && info.kind == PORT_SIGNIN_NONE) {
                 item->enabled = 0;
                 item->why = "Sign in to a profile first.";
-            } else if (item->id == ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_ACHIEVEMENTS &&
+            } else if (item->id == GUIDE_ITEM_BLADE && k_menu[i].blade == GUIDE_BLADE_ACHIEVEMENTS &&
                        info.kind == PORT_SIGNIN_GUEST) {
                 item->enabled = 0;
                 item->why = "Guests do not earn achievements.";
@@ -1451,29 +944,29 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         }
         if (info.kind != PORT_SIGNIN_NONE) {
             guide_item *item = &items[count++];
-            item->id = ITEM_SIGN_OUT;
+            item->id = GUIDE_ITEM_SIGN_OUT;
             copy(item->text, GUIDE_LABEL, "Sign Out");
             user_name(user, item->detail);
             item->enabled = 1;
         }
         if (g_guide_main_menu) {
             guide_item *item = &items[count++];
-            item->id = ITEM_ACCOUNT;
+            item->id = GUIDE_ITEM_ACCOUNT;
             copy(item->text, GUIDE_LABEL, "Account");
             copy(item->about, sizeof(item->about), "Closes Halo 3 and opens the launcher.");
             item->enabled = 1;
         }
         break;
     }
-    case PAGE_SIGNIN:
+    case GUIDE_PAGE_SIGNIN:
         signin_items(user, items, &count);
         break;
-    case PAGE_CREATE:
-    case PAGE_LIVE_CONNECT: {
-        const int create = level->page == PAGE_CREATE;
+    case GUIDE_PAGE_CREATE:
+    case GUIDE_PAGE_LIVE_CONNECT: {
+        const int create = level->page == GUIDE_PAGE_CREATE;
         const int online = port_live_enabled();
         guide_item *item = &items[count++];
-        item->id = create ? ITEM_CREATE_CONFIRM : ITEM_CONNECT_LIVE_CONFIRM;
+        item->id = create ? GUIDE_ITEM_CREATE_CONFIRM : GUIDE_ITEM_CONNECT_LIVE_CONFIRM;
         copy(item->text, GUIDE_LABEL, create ? "Create and Sign In" : "Sign in to Xbox Live");
         if (create && online)
             copy(item->detail, GUIDE_LABEL, "Xbox Live");
@@ -1482,7 +975,7 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         item->why = "Use 1 to 15 letters, digits or spaces. Start with a letter.";
         if (create && online && !signin_online_only()) {
             guide_item *offline = &items[count++];
-            offline->id = ITEM_CREATE_OFFLINE;
+            offline->id = GUIDE_ITEM_CREATE_OFFLINE;
             copy(offline->text, GUIDE_LABEL, "Offline Only");
             copy(offline->detail, GUIDE_LABEL, "Create on this device");
             offline->enabled = item->enabled;
@@ -1490,19 +983,19 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
         }
         break;
     }
-    case PAGE_MESSAGE_BOX:
+    case GUIDE_PAGE_MESSAGE_BOX:
         for (unsigned long i = 0; i < request->button_count && i < GUIDE_BUTTONS; i++) {
             guide_item *item = &items[count++];
-            item->id = ITEM_BUTTON;
+            item->id = GUIDE_ITEM_BUTTON;
             item->arg = i;
             copy(item->text, GUIDE_LABEL, request->buttons[i]);
             item->enabled = 1;
         }
         break;
-    case PAGE_DEVICES:
+    case GUIDE_PAGE_DEVICES:
         for (unsigned long i = 0; i < request->device_count && i < GUIDE_DEVICES; i++) {
             guide_item *item = &items[count++];
-            item->id = ITEM_DEVICE;
+            item->id = GUIDE_ITEM_DEVICE;
             item->arg = i;
             copy(item->text, GUIDE_LABEL, request->devices[i].name);
             append_size(item->detail, GUIDE_LABEL, request->devices[i].free_bytes);
@@ -1511,14 +1004,14 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
             item->why = "That device does not have enough free space.";
         }
         break;
-    case PAGE_BLADE:
-        if (level->blade == GUIDE_BLADE_ACHIEVEMENTS && achievements_current(pane_index)) {
+    case GUIDE_PAGE_BLADE:
+        if (level->arg == GUIDE_BLADE_ACHIEVEMENTS && achievements_current(pane_index)) {
             int order[GUIDE_ITEMS];
             const int shown = achievement_order(pane, order);
             for (int k = 0; k < shown && count < GUIDE_ITEMS; k++) {
                 const unsigned long i = (unsigned long)order[k];
                 guide_item *item = &items[count++];
-                item->id = ITEM_INFO;
+                item->id = GUIDE_ITEM_INFO;
                 item->arg = i;
                 item->image_id = g_guide.achievements[i].image_id;
                 copy(item->text, GUIDE_LABEL, g_guide.achievements[i].label);
@@ -1527,46 +1020,44 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                 item->checked = g_guide.achievements[i].earned;
                 item->enabled = 1;
             }
-        } else if (level->blade == GUIDE_BLADE_FRIENDS || level->blade == GUIDE_BLADE_INVITE) {
-            friend_items(level->blade, items, &count);
-        } else if (level->blade == GUIDE_BLADE_MESSAGES) {
+        } else if (level->arg == GUIDE_BLADE_FRIENDS || level->arg == GUIDE_BLADE_INVITE) {
+            friend_items(level->arg, items, &count);
+        } else if (level->arg == GUIDE_BLADE_MESSAGES) {
             g_inbox_count = port_invite_inbox(g_inbox, PORT_INVITE_INBOX);
             const port_invite *inbox = g_inbox;
             for (unsigned long i = 0; i < g_inbox_count; i++) {
                 guide_item *item = &items[count++];
-                item->id = ITEM_INVITE;
+                item->id = GUIDE_ITEM_INVITE;
                 item->arg = i;
                 copy(item->text, GUIDE_LABEL, inbox[i].inviter[0] != 0 ? inbox[i].inviter : "A friend");
                 copy(item->detail, GUIDE_LABEL, "Game Invite");
                 item->enabled = 1;
                 copy(item->about, sizeof(item->about), "Opens the invite to accept or decline it.");
             }
-        } else if (level->blade == GUIDE_BLADE_SETTINGS) {
-            settings_items(items, &count);
-        } else if (level->blade == GUIDE_BLADE_REVIEW) {
+        } else if (level->arg == GUIDE_BLADE_REVIEW) {
             for (unsigned long i = 0; i < GUIDE_REVIEW_CHOICES; i++) {
                 guide_item *item = &items[count++];
-                item->id = ITEM_REVIEW;
+                item->id = GUIDE_ITEM_REVIEW;
                 item->arg = i;
                 copy(item->text, GUIDE_LABEL, k_review_choices[i]);
                 item->enabled = 1;
             }
         }
         break;
-    case PAGE_LOBBY_CODE: {
+    case GUIDE_PAGE_LOBBY_CODE: {
         guide_item *item = &items[count++];
-        item->id = ITEM_COPY;
+        item->id = GUIDE_ITEM_COPY;
         copy(item->text, GUIDE_LABEL, "Copy to Clipboard");
         item->enabled = pane->code[0] != 0;
         item->why = "The lobby code is being made.";
         break;
     }
-    case PAGE_JOIN_CODE: {
+    case GUIDE_PAGE_JOIN_CODE: {
         // Join only with a code that reads (whether this user can join it is checked on Join: that may need Live)
         port_invite invite;
         const int result = port_invite_code_decode(pane->field, &invite);
         guide_item *item = &items[count++];
-        item->id = ITEM_JOIN;
+        item->id = GUIDE_ITEM_JOIN;
         copy(item->text, GUIDE_LABEL, "Join Lobby");
         item->enabled = result == PORT_INVITE_CODE_OK;
         item->why = port_invite_code_message(result);
@@ -1577,44 +1068,41 @@ static int build_level_items(int pane_index, const guide_level *level, guide_ite
                    invite.session_class == PORT_INVITE_CLASS_LIVE ? "Live lobby." : "System Link lobby.");
         }
         item = &items[count++];
-        item->id = ITEM_PASTE;
+        item->id = GUIDE_ITEM_PASTE;
         copy(item->text, GUIDE_LABEL, "Paste");
         copy(item->detail, GUIDE_LABEL, "Ctrl+V");
         item->enabled = 1;
         copy(item->about, sizeof(item->about), "Puts the clipboard's text in the field.");
         break;
     }
-    case PAGE_INVITE: {
+    case GUIDE_PAGE_INVITE: {
         guide_item *item = &items[count++];
-        item->id = ITEM_ACCEPT;
+        item->id = GUIDE_ITEM_ACCEPT;
         copy(item->text, GUIDE_LABEL, "Accept");
         item->enabled = 1;
         copy(item->about, sizeof(item->about), "Joins their lobby.");
         item = &items[count++];
-        item->id = ITEM_DECLINE;
+        item->id = GUIDE_ITEM_DECLINE;
         copy(item->text, GUIDE_LABEL, "Decline");
         item->enabled = 1;
         break;
     }
-    case PAGE_FRIEND: {
+    case GUIDE_PAGE_FRIEND: {
         const char *why = "";
         guide_item *item = &items[count++];
-        item->id = ITEM_SEND_INVITE;
+        item->id = GUIDE_ITEM_SEND_INVITE;
         copy(item->text, GUIDE_LABEL, "Invite to Game");
         item->enabled = port_invite_current_lobby(0, &why);
         item->why = why;
         break;
     }
-    case PAGE_KBM:
-        kbm_items(pane_index, level->selected, items, &count);
-        break;
-    case PAGE_KEYBOARD: {
+    case GUIDE_PAGE_KEYBOARD: {
         guide_item *ok = &items[count++];
-        ok->id = ITEM_KEYBOARD_OK;
+        ok->id = GUIDE_ITEM_KEYBOARD_OK;
         copy(ok->text, GUIDE_LABEL, "Done");
         ok->enabled = 1;
         guide_item *cancel = &items[count++];
-        cancel->id = ITEM_KEYBOARD_CANCEL;
+        cancel->id = GUIDE_ITEM_KEYBOARD_CANCEL;
         copy(cancel->text, GUIDE_LABEL, "Cancel");
         cancel->enabled = 1;
         break;
@@ -1630,7 +1118,7 @@ static int build_items(int pane_index, guide_item *items)
 
 // ---- LB / RB: the blades the menu leads to (under the lock) ----
 //
-// On a blade the menu leads to (Achievements, Friends, Recent Players, Messages, Settings, opened from the menu), LB and
+// On a blade the menu leads to (Achievements, Friends, Recent Players, Messages, opened from the menu), LB and
 // RB go to the one before or after it in the menu's order, wrapping round as the menu's list does and passing over those
 // the menu cannot open now (no profile signed in, a guest's achievements), as the console's Guide moved between its
 // blades.
@@ -1639,25 +1127,22 @@ static int build_items(int pane_index, guide_item *items)
 static guide_item g_menu_items[GUIDE_ITEMS]; // the menu's items for tab_target (g_items holds the page's meanwhile)
 
 // The menu item index of the blade `step` (-1, 1) from pane `pane_index`'s page, -1 when LB / RB switch nothing there.
-// This build switches nothing: a blade (Achievements, Settings) is reached from the menu alone, and B goes back to it.
-static int switch_blades = 0;
-
 static int tab_target(int pane_index, int step)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
-    if (!switch_blades || pane->depth < 2 || pane_level(pane)->page != PAGE_BLADE || pane->stack[pane->depth - 2].page != PAGE_MENU)
+    if (pane->depth < 2 || pane_level(pane)->page != GUIDE_PAGE_BLADE || pane->stack[pane->depth - 2].page != GUIDE_PAGE_MENU)
         return -1;
-    const int blade = pane_level(pane)->blade;
+    const int blade = pane_level(pane)->arg;
     const int count = build_level_items(pane_index, &pane->stack[pane->depth - 2], g_menu_items);
     int current = -1;
     for (int i = 0; i < count && current < 0; i++)
-        if (g_menu_items[i].id == ITEM_BLADE && (int)g_menu_items[i].arg == blade)
+        if (g_menu_items[i].id == GUIDE_ITEM_BLADE && (int)g_menu_items[i].arg == blade)
             current = i;
     if (current < 0)
         return -1;
     for (int k = 1; k < count; k++) {
         const int i = ((current + step * k) % count + count) % count;
-        if (g_menu_items[i].id == ITEM_BLADE && g_menu_items[i].enabled)
+        if (g_menu_items[i].id == GUIDE_ITEM_BLADE && g_menu_items[i].enabled)
             return i;
     }
     return -1;
@@ -1670,10 +1155,10 @@ static void tab_list(int pane_index, guide_view_pane *view)
     view->tab_current = -1;
     if (tab_target(pane_index, 1) < 0)
         return; // (g_menu_items: the menu's items, built by tab_target)
-    const int blade = pane_level(&g_guide.panes[pane_index])->blade;
+    const int blade = pane_level(&g_guide.panes[pane_index])->arg;
     for (int i = 0; i < GUIDE_ITEMS && view->tab_count < GUIDE_TABS; i++) {
         const guide_item *item = &g_menu_items[i];
-        if (item->id != ITEM_BLADE || !(item->enabled || (int)item->arg == blade))
+        if (item->id != GUIDE_ITEM_BLADE || !(item->enabled || (int)item->arg == blade))
             continue;
         if ((int)item->arg == blade)
             view->tab_current = view->tab_count;
@@ -1777,15 +1262,6 @@ static void blade_text(int pane_index, int blade, guide_view_pane *view)
     case GUIDE_BLADE_PLAYERS:
         copy(view->body, GUIDE_TEXT, "No recent players.");
         break;
-    case GUIDE_BLADE_SETTINGS:
-        if (port_config_path()[0] != 0) {
-            copy(view->body, GUIDE_TEXT, "Saved as you change them, to ");
-            append(view->body, GUIDE_TEXT, port_config_path());
-        } else {
-            copy(view->body, GUIDE_TEXT, "This launch has no halo3.ini (a script set HALO3_WINDOW, or HALO3_CONFIG names "
-                                         "none): changes last until the game closes.");
-        }
-        break;
     case GUIDE_BLADE_COMPOSE:
         copy(view->body, GUIDE_TEXT, "Sending messages is not available.");
         break;
@@ -1833,42 +1309,45 @@ static void pane_view(int pane_index, guide_view_pane *view)
     guide_item *items = g_items;
     view->item_count = build_items(pane_index, items);
     for (int i = 0; i < view->item_count; i++) {
+        view->items[i].id = items[i].id;
+        view->items[i].arg = (int)items[i].arg;
         view->items[i].image_id = items[i].image_id;
         copy(view->items[i].text, GUIDE_LABEL, items[i].text);
         copy(view->items[i].detail, GUIDE_LABEL, items[i].detail);
         view->items[i].enabled = (unsigned char)items[i].enabled;
         view->items[i].checked = (unsigned char)items[i].checked;
         view->items[i].name =
-            (unsigned char)(items[i].id == ITEM_PROFILE || items[i].id == ITEM_FRIEND || items[i].id == ITEM_INVITE);
-        view->items[i].setting = (unsigned char)items[i].setting;
+            (unsigned char)(items[i].id == GUIDE_ITEM_PROFILE || items[i].id == GUIDE_ITEM_FRIEND || items[i].id == GUIDE_ITEM_INVITE);
     }
     view->selected = view->item_count > 0 ? level->selected : -1;
     view->focused = pane_index == g_guide.focus;
+    view->page = level->page;
+    view->page_arg = level->arg;
     view->depth = pane->depth - 1;
     tab_list(pane_index, view);
     switch (level->page) {
-    case PAGE_MENU:
+    case GUIDE_PAGE_MENU:
         copy(view->title, GUIDE_LABEL, "Guide");
         break;
-    case PAGE_SIGNIN:
+    case GUIDE_PAGE_SIGNIN:
         copy(view->title, GUIDE_LABEL, "Choose Profile");
         copy(view->body, GUIDE_TEXT, "Select a profile for Player ");
         append_number(view->body, GUIDE_TEXT, user + 1);
         append(view->body, GUIDE_TEXT, ".");
         break;
-    case PAGE_CREATE:
+    case GUIDE_PAGE_CREATE:
         copy(view->title, GUIDE_LABEL, "Create Profile");
         copy(view->body, GUIDE_TEXT, "Type a gamertag: letters, digits and spaces, starting with a letter.");
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
-    case PAGE_LIVE_CONNECT:
+    case GUIDE_PAGE_LIVE_CONNECT:
         copy(view->title, GUIDE_LABEL, "Choose an online gamertag");
         copy(view->body, GUIDE_TEXT, "This gamertag will be linked to your current profile.");
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
-    case PAGE_LOBBY_CODE:
+    case GUIDE_PAGE_LOBBY_CODE:
         copy(view->title, GUIDE_LABEL, "Lobby Code");
         if (pane->code[0] == 0) {
             copy(view->body, GUIDE_TEXT, "Making the lobby code...");
@@ -1880,37 +1359,37 @@ static void pane_view(int pane_index, guide_view_pane *view)
             view->has_field = view->field_readonly = 1;
         }
         break;
-    case PAGE_JOIN_CODE:
+    case GUIDE_PAGE_JOIN_CODE:
         copy(view->title, GUIDE_LABEL, "Join by Lobby Code");
         copy(view->body, GUIDE_TEXT, "Paste (Ctrl+V) or type the lobby code a friend copied from their Guide.");
         copy(view->field, GUIDE_FIELD, pane->field);
         view->has_field = 1;
         break;
-    case PAGE_INVITE:
+    case GUIDE_PAGE_INVITE:
         copy(view->title, GUIDE_LABEL, "Game Invite");
         copy(view->body, GUIDE_TEXT, pane->invite.inviter[0] != 0 ? pane->invite.inviter : "A friend");
         append(view->body, GUIDE_TEXT, " invited you to play Halo 3 in their ");
         append(view->body, GUIDE_TEXT, pane->invite.session_class == PORT_INVITE_CLASS_LIVE ? "Live" : "System Link");
         append(view->body, GUIDE_TEXT, " lobby.");
         break;
-    case PAGE_FRIEND:
+    case GUIDE_PAGE_FRIEND:
         copy(view->title, GUIDE_LABEL, pane->friend_.gamertag);
         copy(view->body, GUIDE_TEXT, pane->friend_.online ? "Online." : "Offline.");
         append(view->body, GUIDE_TEXT, " An invite takes them to the lobby you are in.");
         break;
-    case PAGE_MESSAGE_BOX:
+    case GUIDE_PAGE_MESSAGE_BOX:
         copy(view->title, GUIDE_LABEL, request->title);
         copy(view->body, GUIDE_TEXT, request->text);
         break;
-    case PAGE_DEVICES:
+    case GUIDE_PAGE_DEVICES:
         copy(view->title, GUIDE_LABEL, request->title[0] != 0 ? request->title : "Select Storage Device");
         copy(view->body, GUIDE_TEXT, "Choose where to save this game's data.");
         break;
-    case PAGE_BLADE:
-        copy(view->title, GUIDE_LABEL, k_blade_titles[level->blade]);
-        blade_text(pane_index, level->blade, view);
+    case GUIDE_PAGE_BLADE:
+        copy(view->title, GUIDE_LABEL, k_blade_titles[level->arg]);
+        blade_text(pane_index, level->arg, view);
         break;
-    case PAGE_KEYBOARD:
+    case GUIDE_PAGE_KEYBOARD:
         copy(view->title, GUIDE_LABEL, request->title[0] != 0 ? request->title : "Enter Text");
         copy(view->body, GUIDE_TEXT, request->text);
         if (g_guide.keyboard_password) {
@@ -1926,10 +1405,6 @@ static void pane_view(int pane_index, guide_view_pane *view)
         view->has_field = 1;
         break;
     }
-    if (level->page == PAGE_KBM) {
-        copy(view->title, GUIDE_LABEL, "Keyboard & Mouse");
-        blade_text(pane_index, GUIDE_BLADE_SETTINGS, view); // where they are saved (the Bindings row tells the rest)
-    }
     // the hint: the selected item's description or why it cannot be chosen, the last notice, the keys
     if (view->selected >= 0 && view->selected < view->item_count) {
         const guide_item *item = &items[view->selected];
@@ -1937,18 +1412,12 @@ static void pane_view(int pane_index, guide_view_pane *view)
             copy(view->hint, sizeof(view->hint), item->about);
         else if (!item->enabled && item->why != 0)
             copy(view->hint, sizeof(view->hint), item->why);
-        else if (level->page == PAGE_BLADE && level->blade == GUIDE_BLADE_ACHIEVEMENTS &&
+        else if (level->page == GUIDE_PAGE_BLADE && level->arg == GUIDE_BLADE_ACHIEVEMENTS &&
                  items[view->selected].arg < g_guide.achievement_count) {
             const guide_achievement *achievement = &g_guide.achievements[items[view->selected].arg];
             copy(view->hint, sizeof(view->hint), achievement->earned ? "Unlocked. " : "Locked. ");
             append(view->hint, sizeof(view->hint), achievement->description);
         }
-    }
-    if (g_guide.capture.active && g_guide.capture.pane == pane_index) { // the Keyboard & Mouse page waits for an input
-        copy(view->hint, sizeof(view->hint), "Press a key or mouse button for ");
-        append(view->hint, sizeof(view->hint), port_kbm_action_label(g_guide.capture.action));
-        append(view->hint, sizeof(view->hint), g_guide.capture.slot ? " (alternate)" : "");
-        append(view->hint, sizeof(view->hint), " (Esc to cancel, Delete to unbind)...");
     }
     if (pane->notice[0] != 0 && !same_text(view->hint, pane->notice)) { // (A on a disabled item: its why, once)
         if (view->hint[0] != 0)
@@ -1961,10 +1430,18 @@ static void pane_view(int pane_index, guide_view_pane *view)
         copy(help, sizeof(help), pane->notice[0] ? pane->notice : view->hint);
         if (help[0])
             append(help, sizeof(help), "\n");
+        if (port_input_last_source_is_kbm()) {
+            append(help, sizeof(help), port_input_guide_button_label(k_kbm_guide_text, GUIDE_PAD_A));
+            append(help, sizeof(help), ": Select   ");
+            append(help, sizeof(help), port_input_guide_button_label(k_kbm_guide_text, GUIDE_PAD_X));
+            append(help, sizeof(help), ": Delete");
+            copy(view->hint, sizeof(view->hint), help);
+            return;
+        }
         append(help, sizeof(help), "A: ");
         append(help, sizeof(help), guide_osk_label(grid[pane->osk_key], 0, literal));
-        append(help, sizeof(help), "   X: Delete   Y: Shift   Enter/Start: Done");
-        if (level->page == PAGE_CREATE && port_live_enabled() && !signin_online_only())
+        append(help, sizeof(help), "   X: Delete   Y: Shift   Start: Done");
+        if (level->page == GUIDE_PAGE_CREATE && port_live_enabled() && !signin_online_only())
             append(help, sizeof(help), "   RB: Offline Only");
         copy(view->hint, sizeof(view->hint), help);
     }
@@ -2012,6 +1489,9 @@ static void signin_grid_view(int pane_index, guide_view *view, const char **grid
         }
         vp->focused = q == focus_slot;
         vp->depth = pane->depth - 1;
+        vp->page = GUIDE_PAGE_SIGNIN_GRID;
+        vp->items[0].id = GUIDE_ITEM_SIGNIN_SLOT;
+        vp->items[0].arg = q;
         vp->item_count = 1;
         vp->selected = vp->focused ? 0 : -1;
         copy(vp->items[0].text, GUIDE_LABEL,
@@ -2045,7 +1525,7 @@ static void view_build(guide_view *view, const char **grids, int *selected)
     copy(view->caption, GUIDE_LABEL, "System Guide");
     if (g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES && g_guide.panes[g_guide.focus].active &&
         g_guide.panes[g_guide.focus].depth > 0 &&
-        pane_level(&g_guide.panes[g_guide.focus])->page == PAGE_SIGNIN_GRID) {
+        pane_level(&g_guide.panes[g_guide.focus])->page == GUIDE_PAGE_SIGNIN_GRID) {
         signin_grid_view(g_guide.focus, view, grids, selected);
         return;
     }
@@ -2084,6 +1564,8 @@ unsigned long guide_page_serial(void) { return __atomic_load_n(&g_guide.page_ser
 
 PORT_MS_ABI int guide_showing(void) { return __atomic_load_n(&g_guide.open, __ATOMIC_ACQUIRE); }
 
+int guide_keyboard_has_field(void) { return __atomic_load_n(&g_keyboard_has_field, __ATOMIC_ACQUIRE); }
+
 unsigned long guide_showing_session(void)
 {
     guide_lock();
@@ -2096,6 +1578,7 @@ unsigned long guide_showing_session(void)
 
 static void changed(guide_effects *fx)
 {
+    __atomic_store_n(&g_keyboard_has_field, focus_has_field(), __ATOMIC_RELEASE);
     __atomic_store_n(&g_guide.revision, g_guide.revision + 1, __ATOMIC_RELEASE);
     // a pane opened, closed or on another page: what a host drew of the old pages is no longer there
     int pages_changed = 0;
@@ -2103,7 +1586,7 @@ static void changed(guide_effects *fx)
         const guide_pane *pane = &g_guide.panes[i];
         const int active = g_guide.open && pane->active && pane->depth > 0;
         const guide_level *top = active ? &pane->stack[pane->depth - 1] : 0;
-        const int depth = active ? pane->depth : 0, page = top ? top->page : -1, blade = top ? top->blade : -1;
+        const int depth = active ? pane->depth : 0, page = top ? top->page : -1, blade = top ? top->arg : -1;
         if (g_guide.pages[i].active != active || g_guide.pages[i].depth != depth || g_guide.pages[i].page != page ||
             g_guide.pages[i].blade != blade) {
             g_guide.pages[i].active = active;
@@ -2122,7 +1605,6 @@ static void end_request(guide_effects *fx, int result, unsigned long value)
 {
     if (!g_guide.open)
         return;
-    g_guide.capture.active = 0;
     __atomic_store_n(&g_guide.open, 0, __ATOMIC_RELEASE);
     fx->ended = 1;
     fx->result = result;
@@ -2131,22 +1613,21 @@ static void end_request(guide_effects *fx, int result, unsigned long value)
     changed(fx);
 }
 
-static void push_page(int pane_index, int page, int blade, guide_effects *fx)
+static void push_page(int pane_index, int page, int arg, guide_effects *fx)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
     if (pane->depth == GUIDE_STACK)
         return;
     guide_level *level = &pane->stack[pane->depth++];
     level->page = page;
-    level->blade = blade;
+    level->arg = arg;
     level->selected = 0;
     pane->notice[0] = 0;
     pane->awaiting_live = 0;
-    pane->kbm_slot = 0;
     pane->osk_key = OSK_COLUMNS; // Q, at the start of the first letter row
-    pane->osk_shift = page == PAGE_JOIN_CODE;
+    pane->osk_shift = page == GUIDE_PAGE_JOIN_CODE;
     pane->osk_menu_focus = 0;
-    if (page == PAGE_SIGNIN) {
+    if (page == GUIDE_PAGE_SIGNIN) {
         // start on the profile the user has, else on the first that can be chosen
         const int count = build_items(pane_index, g_items);
         int chosen = -1, first_enabled = -1;
@@ -2163,32 +1644,28 @@ static void push_page(int pane_index, int page, int blade, guide_effects *fx)
             result.status == PORT_LIVE_AUTH_RENAMED_SUFFIX)
             copy(pane->notice, sizeof(pane->notice), result.detail);
     }
-    if (page == PAGE_CREATE)
+    if (page == GUIDE_PAGE_CREATE)
         port_profile_suggest_gamertag(pane->field);
-    if (page == PAGE_LIVE_CONNECT) {
+    if (page == GUIDE_PAGE_LIVE_CONNECT) {
         port_profile_user_info profile;
         port_profile_user((unsigned long)pane_index, &profile);
         copy(pane->field, sizeof(pane->field), profile.name);
     }
-    if (page == PAGE_JOIN_CODE)
+    if (page == GUIDE_PAGE_JOIN_CODE)
         pane->field[0] = 0;
-    if (page == PAGE_LOBBY_CODE) { // made (and copied) once the lock is released
+    if (page == GUIDE_PAGE_LOBBY_CODE) { // made (and copied) once the lock is released
         pane->code[0] = 0;
         fx->code_pane = pane_index;
         fx->session = g_guide.session;
     }
-    if (page == PAGE_BLADE && (blade == GUIDE_BLADE_FRIENDS || blade == GUIDE_BLADE_INVITE) && port_live_signed_in() &&
+    if (page == GUIDE_PAGE_BLADE && (arg == GUIDE_BLADE_FRIENDS || arg == GUIDE_BLADE_INVITE) && port_live_signed_in() &&
         (g_guide.friends_state == k_friends_none || g_guide.friends_state == k_friends_failed)) {
         g_guide.friends_state = k_friends_reading;
         fx->load_friends = 1;
         fx->session = g_guide.session;
     }
-    if (page == PAGE_BLADE && blade == GUIDE_BLADE_SETTINGS) {
-        fx->load_mics = 1;
-        fx->session = g_guide.session;
-    }
-    if ((page == PAGE_BLADE && (blade == GUIDE_BLADE_ACHIEVEMENTS || blade == GUIDE_BLADE_GAMERCARD))) {
-        const long user = blade == GUIDE_BLADE_ACHIEVEMENTS ? pane_index : local_user_of(g_guide.request.xuid);
+    if ((page == GUIDE_PAGE_BLADE && (arg == GUIDE_BLADE_ACHIEVEMENTS || arg == GUIDE_BLADE_GAMERCARD))) {
+        const long user = arg == GUIDE_BLADE_ACHIEVEMENTS ? pane_index : local_user_of(g_guide.request.xuid);
         if (user >= 0 && !achievements_current(user)) {
             fx->load_achievements = (int)user;
             fx->session = g_guide.session;
@@ -2235,20 +1712,20 @@ static void show_signed_in(int pane_index, guide_effects *fx)
     copy(pane->notice, sizeof(pane->notice), online ? "Signed in to Xbox Live as " : "Signed in as ");
     append(pane->notice, sizeof(pane->notice), name);
     append(pane->notice, sizeof(pane->notice), ".");
-    while (pane->depth > 1 && pane_level(pane)->page != PAGE_SIGNIN)
+    while (pane->depth > 1 && pane_level(pane)->page != GUIDE_PAGE_SIGNIN)
         pane->depth--; // back from the create page
     if (g_guide.request.kind == GUIDE_KIND_SIGNIN) {
         if (signin_complete()) {
             if (online)
                 guide_toast_post(GUIDE_TOAST_SIGNIN, "Signed in to Xbox Live as", name, "", "");
             end_request(fx, GUIDE_RESULT_CHOSEN, 0);
-        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == PAGE_SIGNIN_GRID) {
+        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == GUIDE_PAGE_SIGNIN_GRID) {
             pane->depth--; // return to the 2x2 grid for remaining players
             pane->signin_user = -1;
         }
     } else if (pane->depth > 1 && (!port_live_enabled() || online)) {
         pane->depth--; // from Choose Profile back to the 2x2 Sign-In grid
-        if (pane_level(pane)->page == PAGE_SIGNIN_GRID || pane_level(pane)->page == PAGE_MENU)
+        if (pane_level(pane)->page == GUIDE_PAGE_SIGNIN_GRID || pane_level(pane)->page == GUIDE_PAGE_MENU)
             pane->signin_user = -1;
     }
     changed(fx);
@@ -2282,35 +1759,6 @@ static void error_notice(guide_pane *pane, const char *what, unsigned long error
     }
 }
 
-// The settings changed (under the lock): halo3.ini is written once the lock is released (port_config_save, on the
-// worker: it flushes a file), and the page shows the new values.
-static void settings_changed(int pane_index, guide_effects *fx)
-{
-    g_guide.panes[pane_index].notice[0] = 0;
-    fx->save_settings = 1;
-    fx->session = g_guide.session;
-    changed(fx);
-}
-
-static void settings_reset(int pane_index, guide_effects *fx)
-{
-    int any = 0;
-    for (unsigned i = 0; i < GUIDE_SETTING_ROWS; i++) {
-        const int setting = k_setting_rows[i].setting;
-        if (!port_config_locked(setting)) {
-            const int did = port_config_set(setting, port_config_default(setting)) > 0;
-            any |= did;
-            if (did && setting == PORT_SETTING_MIC_DEVICE)
-                fx->apply_mic = 1;
-        }
-    }
-    if (any)
-        settings_changed(pane_index, fx);
-    copy(g_guide.panes[pane_index].notice, sizeof(g_guide.panes[pane_index].notice),
-         any ? "The settings are back to their defaults." : "The settings are at their defaults already.");
-    changed(fx);
-}
-
 static void back(int pane_index, guide_effects *fx);
 
 static void choose(int pane_index, guide_effects *fx)
@@ -2332,48 +1780,48 @@ static void choose(int pane_index, guide_effects *fx)
     const unsigned long user = pane_user(pane_index);
     unsigned long bits = 0, error = 0;
     switch (item->id) {
-    case ITEM_RESUME:
+    case GUIDE_ITEM_RESUME:
         end_request(fx, GUIDE_RESULT_CHOSEN, 0);
         break;
-    case ITEM_PROFILES:
+    case GUIDE_ITEM_PROFILES:
         pane->signin_user = -1;
-        push_page(pane_index, PAGE_SIGNIN_GRID, 0, fx);
+        push_page(pane_index, GUIDE_PAGE_SIGNIN_GRID, 0, fx);
         pane_level(pane)->selected = pane_index;
         changed(fx);
         break;
-    case ITEM_SIGNIN_SLOT:
+    case GUIDE_ITEM_SIGNIN_SLOT:
         pane->signin_user = (int)item->arg;
-        push_page(pane_index, PAGE_SIGNIN, 0, fx);
+        push_page(pane_index, GUIDE_PAGE_SIGNIN, 0, fx);
         break;
-    case ITEM_BLADE:
-        push_page(pane_index, PAGE_BLADE, (int)item->arg, fx);
+    case GUIDE_ITEM_BLADE:
+        push_page(pane_index, GUIDE_PAGE_BLADE, (int)item->arg, fx);
         break;
-    case ITEM_SIGN_OUT: {
+    case GUIDE_ITEM_SIGN_OUT: {
         char name[GUIDE_LABEL];
         user_name(user, name);
         error = port_profile_sign_out(user, &bits); // also clears Live and cancels this profile's connect
         signin_changed(bits);
         copy(pane->notice, sizeof(pane->notice), name);
         append(pane->notice, sizeof(pane->notice), " signed out.");
-        if (g_guide.request.kind == GUIDE_KIND_MENU && level->page == PAGE_MENU) {
+        if (g_guide.request.kind == GUIDE_KIND_MENU && level->page == GUIDE_PAGE_MENU) {
             end_request(fx, GUIDE_RESULT_CHOSEN, 0); // the console's guide closes once its player signs out from main menu
-        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == PAGE_SIGNIN_GRID) {
+        } else if (pane->depth > 1 && pane->stack[pane->depth - 2].page == GUIDE_PAGE_SIGNIN_GRID) {
             pane->depth--; // return to 2x2 grid showing the signed-out slot
             pane->signin_user = -1;
         }
         changed(fx);
         break;
     }
-    case ITEM_CLOSE_GAME:
-        port_exit_flush();
-        port_exit(0);
-        break;
-    case ITEM_ACCOUNT: // the launcher, then the game closes
+    case GUIDE_ITEM_ACCOUNT: // the launcher, then the game closes
         guide_host_open_launcher();
         port_exit_flush();
         port_exit(0);
         break;
-    case ITEM_PROFILE:
+    case GUIDE_ITEM_CLOSE_GAME:
+        port_exit_flush();
+        port_exit(0);
+        break;
+    case GUIDE_ITEM_PROFILE:
         error = port_profile_sign_in(user, item->arg, &bits);
         if (error == 0) {
             port_profile_user_info cur;
@@ -2398,8 +1846,8 @@ static void choose(int pane_index, guide_effects *fx)
         }
         changed(fx);
         break;
-    case ITEM_CONNECT_LIVE:
-    case ITEM_CONNECT_LIVE_CONFIRM: {
+    case GUIDE_ITEM_CONNECT_LIVE:
+    case GUIDE_ITEM_CONNECT_LIVE_CONFIRM: {
         port_profile_user_info cur;
         if (port_live_enabled() && port_profile_user(user, &cur) && cur.kind == PORT_SIGNIN_PROFILE &&
             !port_live_user_signed_in((unsigned int)user) && !port_live_user_connecting((unsigned int)user)) {
@@ -2407,7 +1855,7 @@ static void choose(int pane_index, guide_effects *fx)
             fx->connect_live_user = user;
             copy(fx->connect_live_profile, sizeof(fx->connect_live_profile), cur.name);
             copy(fx->connect_live_name, sizeof(fx->connect_live_name),
-                 item->id == ITEM_CONNECT_LIVE ? cur.name : pane->field);
+                 item->id == GUIDE_ITEM_CONNECT_LIVE ? cur.name : pane->field);
             fx->connect_live_generation = port_live_user_generation((unsigned int)user);
             fx->session = g_guide.session;
             pane->awaiting_live = 1;
@@ -2416,7 +1864,7 @@ static void choose(int pane_index, guide_effects *fx)
         }
         break;
     }
-    case ITEM_GUEST:
+    case GUIDE_ITEM_GUEST:
         error = port_profile_sign_in_guest(user, &bits);
         if (error == 0)
             signed_in(pane_index, bits, fx);
@@ -2424,12 +1872,12 @@ static void choose(int pane_index, guide_effects *fx)
             error_notice(pane, "Cannot sign in a guest", error);
         changed(fx);
         break;
-    case ITEM_CREATE:
-        push_page(pane_index, PAGE_CREATE, 0, fx);
+    case GUIDE_ITEM_CREATE:
+        push_page(pane_index, GUIDE_PAGE_CREATE, 0, fx);
         break;
-    case ITEM_CREATE_CONFIRM:
-    case ITEM_CREATE_OFFLINE:
-        fx->create_online = item->id == ITEM_CREATE_CONFIRM && port_live_enabled();
+    case GUIDE_ITEM_CREATE_CONFIRM:
+    case GUIDE_ITEM_CREATE_OFFLINE:
+        fx->create_online = item->id == GUIDE_ITEM_CREATE_CONFIRM && port_live_enabled();
         if (fx->create_online) {
             copy(pane->notice, sizeof(pane->notice), "Signing in to Xbox Live...");
             changed(fx);
@@ -2440,109 +1888,72 @@ static void choose(int pane_index, guide_effects *fx)
         fx->session = g_guide.session;
         g_guide.working = 1;
         break;
-    case ITEM_BUTTON:
+    case GUIDE_ITEM_BUTTON:
         end_request(fx, GUIDE_RESULT_CHOSEN, item->arg);
         break;
-    case ITEM_DEVICE:
+    case GUIDE_ITEM_DEVICE:
         end_request(fx, GUIDE_RESULT_CHOSEN, g_guide.request.devices[item->arg].id);
         break;
-    case ITEM_REVIEW:
+    case GUIDE_ITEM_REVIEW:
         // The review is Xbox Live's to keep; this console's Live service takes none, so it goes to the log only.
         port_write_error("port: guide: player review: ");
         port_write_error(k_review_choices[item->arg]);
         port_write_error(" (not sent: no review service)\n");
         end_request(fx, GUIDE_RESULT_CHOSEN, item->arg);
         break;
-    case ITEM_LOBBY_CODE:
-        push_page(pane_index, PAGE_LOBBY_CODE, 0, fx);
+    case GUIDE_ITEM_LOBBY_CODE:
+        push_page(pane_index, GUIDE_PAGE_LOBBY_CODE, 0, fx);
         break;
-    case ITEM_JOIN_CODE:
-        push_page(pane_index, PAGE_JOIN_CODE, 0, fx);
+    case GUIDE_ITEM_JOIN_CODE:
+        push_page(pane_index, GUIDE_PAGE_JOIN_CODE, 0, fx);
         break;
-    case ITEM_COPY:
+    case GUIDE_ITEM_COPY:
         fx->copy_pane = pane_index;
         fx->session = g_guide.session;
         break;
-    case ITEM_PASTE:
+    case GUIDE_ITEM_PASTE:
         fx->paste_pane = pane_index;
         fx->session = g_guide.session;
         g_guide.working = 1;
         break;
-    case ITEM_JOIN:
+    case GUIDE_ITEM_JOIN:
         if (port_invite_code_decode(pane->field, &fx->accept) == PORT_INVITE_CODE_OK) {
             fx->accept_pane = pane_index;
             fx->session = g_guide.session;
             g_guide.working = 1;
         }
         break;
-    case ITEM_INVITE: {
+    case GUIDE_ITEM_INVITE: {
         if (item->arg < g_inbox_count) { // the inbox build_items read just now
             pane->invite = g_inbox[item->arg];
-            push_page(pane_index, PAGE_INVITE, 0, fx);
+            push_page(pane_index, GUIDE_PAGE_INVITE, 0, fx);
         }
         break;
     }
-    case ITEM_ACCEPT:
+    case GUIDE_ITEM_ACCEPT:
         fx->accept = pane->invite;
         fx->accept_pane = pane_index;
         fx->session = g_guide.session;
         g_guide.working = 1;
         break;
-    case ITEM_DECLINE:
+    case GUIDE_ITEM_DECLINE:
         copy(fx->decline_id, sizeof(fx->decline_id), pane->invite.id);
         back(pane_index, fx);
         copy(pane->notice, sizeof(pane->notice), "Invite declined.");
         changed(fx);
         break;
-    case ITEM_FRIEND:
+    case GUIDE_ITEM_FRIEND:
         if (item->arg < g_guide.friend_count) {
             pane->friend_ = g_guide.friends[item->arg];
-            push_page(pane_index, PAGE_FRIEND, 0, fx);
+            push_page(pane_index, GUIDE_PAGE_FRIEND, 0, fx);
         }
         break;
-    case ITEM_SEND_INVITE:
+    case GUIDE_ITEM_SEND_INVITE:
         fx->invite_pane = pane_index;
         fx->session = g_guide.session;
         g_guide.working = 1;
         break;
-    case ITEM_SETTING: // A (Enter, a click): the next value
-        if (setting_step((int)item->arg, 1)) {
-            if ((int)item->arg == PORT_SETTING_MIC_DEVICE)
-                fx->apply_mic = 1;
-            settings_changed(pane_index, fx);
-        }
-        break;
-    case ITEM_RESET:
-        settings_reset(pane_index, fx);
-        break;
-    case ITEM_KBM_PAGE:
-        push_page(pane_index, PAGE_KBM, 0, fx);
-        break;
-    case ITEM_BINDING: // the next key or mouse button pressed is the binding's (guide_capture)
-        g_guide.capture.active = 1;
-        g_guide.capture.pane = pane_index;
-        g_guide.capture.action = (int)item->arg;
-        g_guide.capture.slot = pane->kbm_slot;
-        pane->notice[0] = 0;
-        changed(fx);
-        break;
-    case ITEM_KBM_RESET: {
-        const int preset = port_config_kbm_preset();
-        int any = port_config_apply_kbm_preset(preset);
-        for (unsigned i = 0; i < GUIDE_KBM_ROWS; i++) {
-            const int setting = k_kbm_rows[i].setting;
-            if (setting != PORT_SETTING_KBM_PRESET && !port_config_locked(setting))
-                any |= port_config_set(setting, port_config_default(setting)) > 0;
-        }
-        if (any)
-            settings_changed(pane_index, fx);
-        copy(pane->notice, sizeof(pane->notice), any ? "Every binding is back to " : "Every binding is ");
-        append(pane->notice, sizeof(pane->notice), port_kbm_preset_label(preset));
-        append(pane->notice, sizeof(pane->notice), any ? "'s." : "'s already.");
-        changed(fx);
-        break;
-    }
-    case ITEM_KEYBOARD_OK: {
+    case GUIDE_ITEM_KEYBOARD_OK: {
         keyboard_ui_host_request *kb = (keyboard_ui_host_request *)g_guide.request.context;
         if (kb != 0) {
             const unsigned long max_units = g_guide.keyboard_max_length < KEYBOARD_UI_HOST_TEXT_MAX
@@ -2566,46 +1977,12 @@ static void choose(int pane_index, guide_effects *fx)
         end_request(fx, GUIDE_RESULT_CHOSEN, 1);
         break;
     }
-    case ITEM_KEYBOARD_CANCEL:
+    case GUIDE_ITEM_KEYBOARD_CANCEL:
         end_request(fx, GUIDE_RESULT_CANCELLED, 0);
         break;
     default:
         break;
     }
-}
-
-// Left / right (`step` -1, 1) on the Settings or Keyboard & Mouse page with a setting selected: its value steps, with
-// the sound of a horizontal move (the error sound and why, for a setting the launch set); with a binding selected, its
-// key or its alternate is the one Enter rebinds. Returns the sound, or -2 when the selected item is neither (the keys
-// then do what they do on any page).
-static int setting_key(int pane_index, int step, guide_effects *fx)
-{
-    guide_pane *pane = &g_guide.panes[pane_index];
-    const guide_level *level = pane_level(pane);
-    if (!(level->page == PAGE_BLADE && level->blade == GUIDE_BLADE_SETTINGS) && level->page != PAGE_KBM)
-        return -2;
-    const int count = build_items(pane_index, g_items);
-    if (level->selected < 0 || level->selected >= count ||
-        (g_items[level->selected].id != ITEM_SETTING && g_items[level->selected].id != ITEM_BINDING))
-        return -2;
-    const guide_item *item = &g_items[level->selected];
-    if (item->id == ITEM_BINDING && item->enabled) {
-        pane->kbm_slot = (pane->kbm_slot + (step > 0 ? 1 : PORT_KBM_BINDS - 1)) % PORT_KBM_BINDS;
-        pane->notice[0] = 0;
-        changed(fx);
-        return GUIDE_SOUND_HORIZONTAL_NAVIGATION;
-    }
-    if (!item->enabled) {
-        copy(pane->notice, sizeof(pane->notice), item->why);
-        changed(fx);
-        return GUIDE_SOUND_ERROR;
-    }
-    if (!setting_step((int)item->arg, step))
-        return -1;
-    if ((int)item->arg == PORT_SETTING_MIC_DEVICE)
-        fx->apply_mic = 1;
-    settings_changed(pane_index, fx);
-    return GUIDE_SOUND_HORIZONTAL_NAVIGATION;
 }
 
 // Selects item `selected` of pane `pane_index`'s page (`count` items). Returns whether the selection changed.
@@ -2622,7 +1999,6 @@ static int select_item(int pane_index, int selected, int count, guide_effects *f
         return 0;
     level->selected = selected;
     pane->notice[0] = 0;
-    pane->kbm_slot = 0;
     changed(fx);
     return 1;
 }
@@ -2670,14 +2046,12 @@ static int page_selection(int pane_index, int down, guide_effects *fx)
 static void back(int pane_index, guide_effects *fx)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
-    if (g_guide.capture.pane == pane_index)
-        g_guide.capture.active = 0;
     if (pane->depth > 1) {
         pane->depth--;
         pane->awaiting_live = 0;
         pane->notice[0] = 0;
         const int page = pane_level(pane)->page;
-        if (page == PAGE_SIGNIN_GRID || page == PAGE_MENU)
+        if (page == GUIDE_PAGE_SIGNIN_GRID || page == GUIDE_PAGE_MENU)
             pane->signin_user = -1;
         changed(fx);
     } else {
@@ -2711,7 +2085,7 @@ static int switch_tab(int pane_index, int step, int keyboard, guide_effects *fx)
         const int blade = (int)g_menu_items[item].arg;
         pane->depth--;                        // the blade shown goes
         pane_level(pane)->selected = item;   // the menu's selection follows
-        push_page(pane_index, PAGE_BLADE, blade, fx);
+        push_page(pane_index, GUIDE_PAGE_BLADE, blade, fx);
         return 1;
     }
     return keyboard && next_pane(step, fx);
@@ -2720,7 +2094,7 @@ static int switch_tab(int pane_index, int step, int keyboard, guide_effects *fx)
 // Whether a page accepts text input.
 static int text_page(int page)
 {
-    return page == PAGE_CREATE || page == PAGE_LIVE_CONNECT || page == PAGE_JOIN_CODE || page == PAGE_KEYBOARD;
+    return page == GUIDE_PAGE_CREATE || page == GUIDE_PAGE_LIVE_CONNECT || page == GUIDE_PAGE_JOIN_CODE || page == GUIDE_PAGE_KEYBOARD;
 }
 
 // A character typed (or pasted) into the pane's field: a gamertag's letters, digits and spaces (at most 15), a lobby
@@ -2731,7 +2105,7 @@ static int type_character(int pane_index, unsigned long character, guide_effects
 {
     guide_pane *pane = &g_guide.panes[pane_index];
     const int page = pane_level(pane)->page;
-    if (page == PAGE_KEYBOARD) {
+    if (page == GUIDE_PAGE_KEYBOARD) {
         if (character < 0x20 || character >= 0x7f)
             return 0;
         if (g_guide.keyboard_highlight) {
@@ -2752,7 +2126,7 @@ static int type_character(int pane_index, unsigned long character, guide_effects
         changed(fx);
         return 1;
     }
-    const int code = page == PAGE_JOIN_CODE;
+    const int code = page == GUIDE_PAGE_JOIN_CODE;
     const unsigned long n = text_length(pane->field);
     const int alphanumeric = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
                              (character >= '0' && character <= '9');
@@ -2765,7 +2139,7 @@ static int type_character(int pane_index, unsigned long character, guide_effects
     pane->field[n + 1] = 0;
     if (osk_grid(pane)) {
         pane->notice[0] = 0;
-        if (page == PAGE_CREATE) {
+        if (page == GUIDE_PAGE_CREATE) {
             pane_level(pane)->selected = 0;
             pane->osk_menu_focus = 0;
         }
@@ -2775,7 +2149,7 @@ static int type_character(int pane_index, unsigned long character, guide_effects
 }
 
 // Controller-only shortcuts. On other pages the guide ignores these buttons.
-enum { OSK_ERASE = GUIDE_KEY_VALUE_NEXT + 1, OSK_SHIFT, OSK_SUBMIT };
+enum { OSK_ERASE = GUIDE_KEY_SCROLL_DOWN + 1, OSK_SHIFT, OSK_SUBMIT };
 
 static void osk_move(guide_pane *pane, int key, guide_effects *fx)
 {
@@ -2808,7 +2182,7 @@ static int osk_pad_key(int pane_index, int key, unsigned long *character, int *s
         case OSK_ERASE: *character = '\b'; break;
         case OSK_SHIFT: *character = '^'; break;
         case GUIDE_KEY_NEXT_TAB:
-            if (pane_level(pane)->page != PAGE_CREATE || !port_live_enabled() || signin_online_only())
+            if (pane_level(pane)->page != GUIDE_PAGE_CREATE || !port_live_enabled() || signin_online_only())
                 return key;
             pane_level(pane)->selected = 1;
             choose(pane_index, fx);
@@ -2844,13 +2218,15 @@ static int osk_pad_key(int pane_index, int key, unsigned long *character, int *s
     }
 }
 
+static int guide_button_event(unsigned button);
+
 // The Achievements page's Y (`step` 0: the next filter) and D-pad left / right (`step` -1 / 1: the sort before or
 // after): 1 when pane `pane_index` shows that page (the list back at its top), else 0.
 static int achievements_key(int pane_index, int step, guide_effects *fx)
 {
     guide_pane *pane = &g_guide.panes[pane_index];
     guide_level *level = pane_level(pane);
-    if (level->page != PAGE_BLADE || level->blade != GUIDE_BLADE_ACHIEVEMENTS || !achievements_current(pane_index))
+    if (level->page != GUIDE_PAGE_BLADE || level->arg != GUIDE_BLADE_ACHIEVEMENTS || !achievements_current(pane_index))
         return 0;
     if (step == 0)
         pane->achievement_filter = (pane->achievement_filter + 1) % 3;
@@ -2862,6 +2238,38 @@ static int achievements_key(int pane_index, int step, guide_effects *fx)
     return 1;
 }
 
+int guide_host_navigation_key(int code, int shift)
+{
+    // Printable keys arrive as text, where the focused field gets first use of them.
+    if ((code >= k_port_key_a && code <= k_port_key_z) || code == k_port_key_space || code == k_port_key_grave)
+        return -1;
+    if (port_kbm_guide_button(k_kbm_guide_text, code) == GUIDE_PAD_X) return GUIDE_KEY_ERASE;
+    if (code == k_port_key_tab) return shift ? GUIDE_KEY_PREVIOUS_TAB : GUIDE_KEY_NEXT_TAB;
+    return guide_button_event(port_kbm_guide_button(k_kbm_guide, code));
+}
+
+static int guide_character_event(unsigned long character)
+{
+    if (character > 127)
+        return -1;
+    char c = (char)character;
+    int code;
+    switch (c) {
+    case ' ': code = k_port_key_space; break;
+    case '`': code = k_port_key_grave; break;
+    default: code = port_kbm_code_of(&c, 1); break;
+    }
+    return guide_button_event(port_kbm_guide_button(k_kbm_guide, code));
+}
+
+void guide_host_footer(char *text, unsigned long capacity, int closes)
+{
+    copy(text, capacity, port_input_guide_button_label(k_kbm_guide, GUIDE_PAD_A));
+    append(text, capacity, ": Select   ");
+    append(text, capacity, port_input_guide_button_label(k_kbm_guide, GUIDE_PAD_B));
+    append(text, capacity, closes ? ": Close" : ": Back");
+}
+
 // A key (guide_key, or a controller's button as one: `keyboard` 0) for pane `pane_index`, with the sound Halo 3's
 // window manager plays for its input when it did something (window_manager_play_input_sound; guide.h).
 static void act(int pane_index, int key, unsigned long character, int keyboard, guide_effects *fx)
@@ -2871,36 +2279,17 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
         return;
     guide_pane *pane = &g_guide.panes[pane_index];
     const int field = text_page(pane_level(pane)->page);
-    if (key == GUIDE_KEY_CHARACTER && !field) { // outside a text field: Space A, Q LB, E RB, Y Sign Out, ` Guide
-        key = character == ' '                     ? GUIDE_KEY_ACCEPT
-              : character == 'q' || character == 'Q' ? GUIDE_KEY_PREVIOUS_TAB
-              : character == 'e' || character == 'E' ? GUIDE_KEY_NEXT_TAB
-              : character == 'y' || character == 'Y' ? OSK_SHIFT
-              : character == '`'                     ? GUIDE_KEY_CLOSE
-                                                     : -1;
-    }
+    if (key == GUIDE_KEY_CHARACTER && !field)
+        key = guide_character_event(character);
     if (key == GUIDE_KEY_ERASE && !field) // Backspace outside a text field: B
         key = GUIDE_KEY_BACK;
-    if (g_guide.capture.active && g_guide.capture.pane == pane_index) {
-        // waiting for an input to bind (guide_capture: the window's keys and mouse go there first): B cancels, the
-        // Guide button closes the guide, the rest waits
-        if (key == GUIDE_KEY_BACK) {
-            g_guide.capture.active = 0;
-            copy(pane->notice, sizeof(pane->notice), "Not changed.");
-            changed(fx);
-            guide_sound_post(GUIDE_SOUND_B_BUTTON);
-            return;
-        }
-        if (key != GUIDE_KEY_CLOSE)
-            return;
-    }
     int sound = -1;
     if (!keyboard) {
         key = osk_pad_key(pane_index, key, &character, &sound, fx);
         if (key < 0)
             return;
     }
-    if (pane_level(pane)->page == PAGE_SIGNIN_GRID) {
+    if (pane_level(pane)->page == GUIDE_PAGE_SIGNIN_GRID) {
         guide_level *level = pane_level(pane);
         if (level->selected < 0 || level->selected >= GUIDE_PANES)
             level->selected = 0;
@@ -2982,11 +2371,8 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
     case GUIDE_KEY_LEFT:
     case GUIDE_KEY_RIGHT:
     {
-        const int setting_sound = setting_key(pane_index, key == GUIDE_KEY_LEFT ? -1 : 1, fx);
-        if (setting_sound == -2 && achievements_key(pane_index, key == GUIDE_KEY_LEFT ? -1 : 1, fx)) {
+        if (achievements_key(pane_index, key == GUIDE_KEY_LEFT ? -1 : 1, fx)) {
             sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION; // the Achievements page: its order
-        } else if (setting_sound != -2) { // the Settings page: the selected setting's value
-            sound = setting_sound;
         } else if (keyboard) { // the panes side by side
             if (next_pane(key == GUIDE_KEY_LEFT ? -1 : 1, fx))
                 sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION;
@@ -2994,14 +2380,6 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
             g_guide.focus = pane_index;
             changed(fx);
         }
-        break;
-    }
-    case GUIDE_KEY_VALUE_PREVIOUS:
-    case GUIDE_KEY_VALUE_NEXT: {
-        const int setting_sound = setting_key(pane_index, key == GUIDE_KEY_VALUE_PREVIOUS ? -1 : 1, fx);
-        sound = setting_sound != -2 ? setting_sound : -1;
-        if (setting_sound == -2 && achievements_key(pane_index, key == GUIDE_KEY_VALUE_PREVIOUS ? -1 : 1, fx))
-            sound = GUIDE_SOUND_HORIZONTAL_NAVIGATION; // a click on the Achievements page's Sort hint
         break;
     }
     case OSK_SHIFT: // Y (outside the keyboards and the sign-in grid)
@@ -3026,7 +2404,7 @@ static void act(int pane_index, int key, unsigned long character, int keyboard, 
         break;
     case GUIDE_KEY_ERASE:
         if (pane->field[0] != 0) {
-            if (pane_level(pane)->page == PAGE_KEYBOARD && g_guide.keyboard_highlight) {
+            if (pane_level(pane)->page == GUIDE_PAGE_KEYBOARD && g_guide.keyboard_highlight) {
                 pane->field[0] = 0;
                 g_guide.keyboard_highlight = 0;
             } else {
@@ -3135,7 +2513,7 @@ static const char *live_failure_notice(const port_live_auth_result *result)
     case PORT_LIVE_AUTH_GAMERTAG_TAKEN:
         return "That gamertag is already taken. Choose another name.";
     case PORT_LIVE_AUTH_INVALID_GAMERTAG:
-        return "Enter an Xbox Live gamertag with 1 to 15 letters, digits or spaces.";
+        return "Enter a Xbox Live gamertag with 1 to 15 letters, digits or spaces.";
     case PORT_LIVE_AUTH_TOKEN_REJECTED:
         return "The saved Live token was rejected. Retry or choose another profile.";
     case PORT_LIVE_AUTH_PROFILE_HAS_ACCOUNT:
@@ -3180,8 +2558,8 @@ static void live_connect_done(unsigned int user_index, unsigned int generation, 
             show_signed_in(target_pane, &fx);
         } else {
             guide_sound_post(GUIDE_SOUND_ERROR);
-            if (result.status == PORT_LIVE_AUTH_GAMERTAG_TAKEN && pane_level(pane)->page != PAGE_LIVE_CONNECT) {
-                push_page(target_pane, PAGE_LIVE_CONNECT, 0, &fx);
+            if (result.status == PORT_LIVE_AUTH_GAMERTAG_TAKEN && pane_level(pane)->page != GUIDE_PAGE_LIVE_CONNECT) {
+                push_page(target_pane, GUIDE_PAGE_LIVE_CONNECT, 0, &fx);
                 copy(pane->notice, sizeof(pane->notice), pane->field);
                 append(pane->notice, sizeof(pane->notice), " is taken on Xbox Live. Pick an online gamertag:");
             } else {
@@ -3316,7 +2694,7 @@ static void run_effects_now(guide_effects *fx)
             guide_lock();
             guide_pane *pane = &g_guide.panes[pane_index];
             if (g_guide.open && g_guide.session == fx->session && pane->active &&
-                pane_level(pane)->page == PAGE_LOBBY_CODE) {
+                pane_level(pane)->page == GUIDE_PAGE_LOBBY_CODE) {
                 if (make) {
                     copy(pane->code, sizeof(pane->code), code);
                     pane->code_class = class_of;
@@ -3344,7 +2722,7 @@ static void run_effects_now(guide_effects *fx)
                 const int page = pane->active ? pane_level(pane)->page : -1;
                 if (text_page(page)) {
                     // a whole code replaces what was typed; anything else is typed at the end
-                    if (page == PAGE_JOIN_CODE && got && port_invite_code_decode(text, 0) == PORT_INVITE_CODE_OK)
+                    if (page == GUIDE_PAGE_JOIN_CODE && got && port_invite_code_decode(text, 0) == PORT_INVITE_CODE_OK)
                         pane->field[0] = 0;
                     int taken = 0;
                     for (const char *c = text; got && *c != 0; c++)
@@ -3352,9 +2730,9 @@ static void run_effects_now(guide_effects *fx)
                     // what was pasted into the join page must make a whole code: else the field shows why (the error
                     // sound, as for anything refused)
                     const int code_result =
-                        page == PAGE_JOIN_CODE ? port_invite_code_decode(pane->field, 0) : PORT_INVITE_CODE_OK;
+                        page == GUIDE_PAGE_JOIN_CODE ? port_invite_code_decode(pane->field, 0) : PORT_INVITE_CODE_OK;
                     copy(pane->notice, sizeof(pane->notice),
-                         taken == 0 ? (got ? (page == PAGE_JOIN_CODE ? "The clipboard holds no lobby code."
+                         taken == 0 ? (got ? (page == GUIDE_PAGE_JOIN_CODE ? "The clipboard holds no lobby code."
                                                                      : "The clipboard holds no gamertag.")
                                            : "The clipboard is empty.")
                          : code_result != PORT_INVITE_CODE_OK ? port_invite_code_message(code_result)
@@ -3453,53 +2831,6 @@ static void run_effects_now(guide_effects *fx)
             guide_unlock();
             continue;
         }
-        if (fx->load_mics) {
-            fx->load_mics = 0;
-            xhv_voice_device found[XHV_VOICE_MAX_DEVICES];
-            const unsigned count = xhv_voice_devices(found, XHV_VOICE_MAX_DEVICES);
-            guide_lock();
-            if (g_guide.open && g_guide.session == fx->session) {
-                int same = count == g_guide.mic_device_count;
-                for (unsigned i = 0; same && i < count; i++) {
-                    if (!same_text(found[i].id, g_guide.mic_devices[i].id) ||
-                        !same_text(found[i].name, g_guide.mic_devices[i].name))
-                        same = 0;
-                }
-                if (!same) {
-                    g_guide.mic_device_count = count;
-                    if (count != 0)
-                        __builtin_memcpy(g_guide.mic_devices, found, sizeof(found[0]) * count);
-                    changed(fx);
-                }
-            }
-            guide_unlock();
-            continue;
-        }
-        if (fx->apply_mic) {
-            fx->apply_mic = 0;
-            xhv_voice_refresh();
-            continue;
-        }
-        if (fx->save_settings) {
-            // written whether or not the guide still shows (the setting changed already); a failure is shown on the
-            // Settings page that asked, if it still shows. No halo3.ini (ERROR_NOT_SUPPORTED): the page says so.
-            fx->save_settings = 0;
-            const unsigned long error = port_config_save();
-            if (error != 0 && error != 50) {
-                guide_lock();
-                for (int i = 0; i < GUIDE_PANES && g_guide.open && g_guide.session == fx->session; i++) {
-                    guide_pane *pane = &g_guide.panes[i];
-                    if (pane->active && ((pane_level(pane)->page == PAGE_BLADE &&
-                                          pane_level(pane)->blade == GUIDE_BLADE_SETTINGS) ||
-                                         pane_level(pane)->page == PAGE_KBM)) {
-                        error_notice(pane, "Cannot save halo3.ini", error);
-                        changed(fx);
-                    }
-                }
-                guide_unlock();
-            }
-            continue;
-        }
         break;
     }
     if (fx->ended) {
@@ -3544,8 +2875,8 @@ static struct {
 static int effects_slow(const guide_effects *fx)
 {
     return (fx->create_pane >= 0 && fx->create_online) || fx->code_pane >= 0 || fx->copy_pane >= 0 ||
-           fx->paste_pane >= 0 || fx->load_friends || fx->load_mics || fx->apply_mic || fx->invite_pane >= 0 ||
-           fx->decline_id[0] != 0 || fx->accept_pane >= 0 || fx->save_settings;
+           fx->paste_pane >= 0 || fx->load_friends || fx->invite_pane >= 0 ||
+           fx->decline_id[0] != 0 || fx->accept_pane >= 0;
 }
 
 // Moves the slow effects of `fx` to `job` (otherwise empty, of the same session).
@@ -3562,15 +2893,12 @@ static void effects_take_slow(guide_effects *fx, guide_effects *job)
     job->copy_pane = fx->copy_pane;
     job->paste_pane = fx->paste_pane;
     job->load_friends = fx->load_friends;
-    job->load_mics = fx->load_mics;
-    job->apply_mic = fx->apply_mic;
     job->invite_pane = fx->invite_pane;
     job->accept_pane = fx->accept_pane;
     job->accept = fx->accept;
     copy(job->decline_id, sizeof(job->decline_id), fx->decline_id);
-    job->save_settings = fx->save_settings;
     fx->code_pane = fx->copy_pane = fx->paste_pane = fx->invite_pane = fx->accept_pane = -1;
-    fx->load_friends = fx->load_mics = fx->apply_mic = fx->save_settings = 0;
+    fx->load_friends = 0;
     fx->decline_id[0] = 0;
 }
 
@@ -3600,17 +2928,7 @@ static void run_effects(guide_effects *fx)
     if (effects_slow(fx)) {
         int start = 0;
         guide_lock();
-        // a write of halo3.ini or a mic refresh still queued handles this change too (it reads the settings as they are
-        // when it runs): holding a setting's arrow down queues one job, not one per step
-        for (unsigned i = 0; i < g_worker.count; i++) {
-            if (fx->save_settings && g_worker.jobs[i].save_settings)
-                fx->save_settings = 0;
-            if (fx->apply_mic && g_worker.jobs[i].apply_mic)
-                fx->apply_mic = 0;
-            if (fx->load_mics && g_worker.jobs[i].load_mics && g_worker.jobs[i].session == fx->session)
-                fx->load_mics = 0;
-        }
-        if (effects_slow(fx) && g_worker.count < GUIDE_JOBS) {
+        if (g_worker.count < GUIDE_JOBS) {
             effects_take_slow(fx, &g_worker.jobs[g_worker.count++]);
             start = !g_worker.running;
             g_worker.running = 1;
@@ -3745,38 +3063,38 @@ PORT_MS_ABI unsigned int guide_open(const guide_request *request)
         pane->active = i == (int)request->user;
         if (!pane->active)
             continue;
-        int page = PAGE_MENU, blade = 0;
+        int page = GUIDE_PAGE_MENU, blade = 0;
         switch (request->kind) {
         case GUIDE_KIND_SIGNIN:
-            page = request->panes > 1 ? PAGE_SIGNIN_GRID : PAGE_SIGNIN;
-            if (page == PAGE_SIGNIN)
+            page = request->panes > 1 ? GUIDE_PAGE_SIGNIN_GRID : GUIDE_PAGE_SIGNIN;
+            if (page == GUIDE_PAGE_SIGNIN)
                 pane->signin_user = (int)request->user;
             break;
-        case GUIDE_KIND_MESSAGE_BOX: page = PAGE_MESSAGE_BOX; break;
-        case GUIDE_KIND_DEVICE_SELECTOR: page = PAGE_DEVICES; break;
-        case GUIDE_KIND_BLADE: page = PAGE_BLADE; blade = request->blade; break;
-        case GUIDE_KIND_KEYBOARD: page = PAGE_KEYBOARD; break;
+        case GUIDE_KIND_MESSAGE_BOX: page = GUIDE_PAGE_MESSAGE_BOX; break;
+        case GUIDE_KIND_DEVICE_SELECTOR: page = GUIDE_PAGE_DEVICES; break;
+        case GUIDE_KIND_BLADE: page = GUIDE_PAGE_BLADE; blade = request->blade; break;
+        case GUIDE_KIND_KEYBOARD: page = GUIDE_PAGE_KEYBOARD; break;
         default: break;
         }
         push_page(i, page, blade, &fx);
-        if (page == PAGE_KEYBOARD && request->context != 0) {
+        if (page == GUIDE_PAGE_KEYBOARD && request->context != 0) {
             const keyboard_ui_host_request *kb = (const keyboard_ui_host_request *)request->context;
             g_guide.keyboard_max_length = kb->max_length < GUIDE_FIELD - 1 ? kb->max_length : (unsigned int)(GUIDE_FIELD - 1);
             g_guide.keyboard_password = kb->password != 0;
             g_guide.keyboard_highlight = kb->highlight != 0;
             kbd_utf16_to_utf8(kb->default_text, pane->field, g_guide.keyboard_max_length + 1);
         }
-        if (page == PAGE_SIGNIN_GRID)
+        if (page == GUIDE_PAGE_SIGNIN_GRID)
             pane->stack[0].selected = (int)request->user;
-        if (page == PAGE_MESSAGE_BOX && request->focus < copy_of->button_count)
+        if (page == GUIDE_PAGE_MESSAGE_BOX && request->focus < copy_of->button_count)
             pane->stack[0].selected = (int)request->focus;
-        if (page == PAGE_MENU && (request->flags & GUIDE_MENU_INVITE) != 0) {
+        if (page == GUIDE_PAGE_MENU && (request->flags & GUIDE_MENU_INVITE) != 0) {
             // the newest invite, over Messages (B goes back to the list, then the menu)
             port_invite newest;
-            push_page(i, PAGE_BLADE, GUIDE_BLADE_MESSAGES, &fx);
+            push_page(i, GUIDE_PAGE_BLADE, GUIDE_BLADE_MESSAGES, &fx);
             if (port_invite_inbox(&newest, 1) == 1) {
                 pane->invite = newest;
-                push_page(i, PAGE_INVITE, 0, &fx);
+                push_page(i, GUIDE_PAGE_INVITE, 0, &fx);
             }
         }
     }
@@ -3857,6 +3175,21 @@ static const struct {
     { GUIDE_PAD_RIGHT_THUMB, -1 },
 };
 
+static int guide_button_event(unsigned button)
+{
+    switch (button) {
+    case GUIDE_PAD_UP: return GUIDE_KEY_UP;
+    case GUIDE_PAD_DOWN: return GUIDE_KEY_DOWN;
+    case GUIDE_PAD_LEFT: return GUIDE_KEY_LEFT;
+    case GUIDE_PAD_RIGHT: return GUIDE_KEY_RIGHT;
+    case GUIDE_PAD_GUIDE: return GUIDE_KEY_CLOSE;
+    }
+    for (unsigned i = 0; i < sizeof(k_button_order) / sizeof(k_button_order[0]); ++i)
+        if (k_button_order[i].button == button)
+            return k_button_order[i].key;
+    return -1;
+}
+
 // The D-pad's directions down in `state` (a poll's buttons) at `now`: one that went down now is fresh.
 static void dpad_poll(guide_dpad *dpad, unsigned long state, unsigned long now)
 {
@@ -3887,8 +3220,8 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
         g_guide.panes[g_guide.focus].active && g_guide.panes[g_guide.focus].depth > 0) {
         const guide_pane *fp = &g_guide.panes[g_guide.focus];
         const int fpage = fp->stack[fp->depth - 1].page;
-        if (fpage == PAGE_SIGNIN_GRID ||
-            ((fpage == PAGE_SIGNIN || fpage == PAGE_CREATE || fpage == PAGE_LIVE_CONNECT) &&
+        if (fpage == GUIDE_PAGE_SIGNIN_GRID ||
+            ((fpage == GUIDE_PAGE_SIGNIN || fpage == GUIDE_PAGE_CREATE || fpage == GUIDE_PAGE_LIVE_CONNECT) &&
              fp->signin_user == (int)user))
             target_pane = g_guide.focus;
     }
@@ -3936,7 +3269,7 @@ void guide_controller(unsigned long user, unsigned short buttons, unsigned char 
                         port_input_note_gamepad_activity();
                     guide_pane *tp = &g_guide.panes[target_pane];
                     if (target_pane != (int)user && (key == GUIDE_KEY_ACCEPT || key == OSK_SHIFT) && tp->depth > 0 &&
-                        pane_level(tp)->page == PAGE_SIGNIN_GRID)
+                        pane_level(tp)->page == GUIDE_PAGE_SIGNIN_GRID)
                         pane_level(tp)->selected = (int)user;
                     act(target_pane, key, 0, 0, &fx);
                 }
@@ -3995,8 +3328,9 @@ void guide_key_action(int key, unsigned long character, int action)
         if (action != GUIDE_KEY_REPEATED)
             keys_step(now, &fx);
     } else if (action == GUIDE_KEY_PRESSED ||
-               (action == GUIDE_KEY_REPEATED && (key == GUIDE_KEY_CHARACTER || key == GUIDE_KEY_ERASE) &&
-                focus_has_field())) {
+               (action == GUIDE_KEY_REPEATED &&
+                (((key == GUIDE_KEY_CHARACTER || key == GUIDE_KEY_ERASE) && focus_has_field()) ||
+                 (key == GUIDE_KEY_CHARACTER && dpad_of_key(guide_character_event(character)) >= 0)))) {
         act(g_guide.focus, key, character, 1, &fx);
     }
     guide_unlock();
@@ -4004,68 +3338,6 @@ void guide_key_action(int key, unsigned long character, int action)
 }
 
 PORT_MS_ABI void guide_key(int key, guide_view_word character) { guide_key_action(key, character, GUIDE_KEY_PRESSED); }
-
-PORT_MS_ABI int guide_capture(int code)
-{
-    if (!guide_showing())
-        return 0;
-    guide_effects fx;
-    effects_init(&fx);
-    guide_lock();
-    int taken = 0;
-    if (g_guide.open && !g_guide.working && g_guide.capture.active && code > PORT_KBM_NONE && code < PORT_KBM_CODE_COUNT) {
-        const int pane_index = g_guide.capture.pane, action = g_guide.capture.action, slot = g_guide.capture.slot;
-        guide_pane *pane = &g_guide.panes[pane_index];
-        g_guide.capture.active = 0;
-        taken = 1;
-        int sound = GUIDE_SOUND_A_BUTTON;
-        if (code == k_port_key_home || code == k_port_key_grave) { // the Guide button: it closes the guide (not taken)
-            taken = 0;
-        } else if (code == k_port_key_escape) {
-            copy(pane->notice, sizeof(pane->notice), "Not changed.");
-            sound = GUIDE_SOUND_B_BUTTON;
-        } else {
-            const int input = code == k_port_key_delete ? PORT_KBM_NONE : code;
-            port_kbm_bindings bindings;
-            port_config_kbm_bindings(&bindings);
-            port_kbm_assign_result result;
-            if (!port_kbm_assign(&bindings, action, slot, input, &result)) {
-                copy(pane->notice, sizeof(pane->notice), port_kbm_code_label(input));
-                append(pane->notice, sizeof(pane->notice), " is the pause menu's: not changed.");
-                sound = GUIDE_SOUND_ERROR;
-            } else {
-                if (result.changed && port_config_set_kbm_bindings(&bindings) > 0)
-                    settings_changed(pane_index, &fx); // saved to halo3.ini (clears the notice: set below)
-                copy(pane->notice, sizeof(pane->notice), port_kbm_action_label(action));
-                append(pane->notice, sizeof(pane->notice), slot ? " (alternate): " : ": ");
-                append(pane->notice, sizeof(pane->notice), input != PORT_KBM_NONE ? port_kbm_code_label(input) : "none");
-                append(pane->notice, sizeof(pane->notice), ".");
-                if (result.other >= 0) {
-                    append(pane->notice, sizeof(pane->notice), " ");
-                    append(pane->notice, sizeof(pane->notice), port_kbm_action_label(result.other));
-                    append(pane->notice, sizeof(pane->notice), " had it: now ");
-                    append(pane->notice, sizeof(pane->notice), result.other_code != PORT_KBM_NONE
-                                                                   ? port_kbm_code_label(result.other_code)
-                                                                   : "none");
-                    append(pane->notice, sizeof(pane->notice), ".");
-                }
-            }
-        }
-        if (trace_on()) {
-            port_write_error("guide: capture ");
-            port_write_error(port_kbm_code_name(code));
-            port_write_error(" for ");
-            port_write_error(port_kbm_action_key(action));
-            port_write_error(taken ? "\n" : " (the Guide button: closes)\n");
-        }
-        changed(&fx);
-        if (taken)
-            guide_sound_post(sound);
-    }
-    guide_unlock();
-    run_effects(&fx);
-    return taken;
-}
 
 void guide_keys_released(void)
 {
@@ -4083,7 +3355,7 @@ static void pointer_at(int pane, int item, int choose_it, int hover)
     guide_lock();
     if (g_guide.open && !g_guide.working && g_guide.focus >= 0 && g_guide.focus < GUIDE_PANES &&
         g_guide.panes[g_guide.focus].active && g_guide.panes[g_guide.focus].depth > 0 &&
-        pane_level(&g_guide.panes[g_guide.focus])->page == PAGE_SIGNIN_GRID) {
+        pane_level(&g_guide.panes[g_guide.focus])->page == GUIDE_PAGE_SIGNIN_GRID) {
         if (pane >= 0 && pane < GUIDE_PANES) {
             guide_pane *active_pane = &g_guide.panes[g_guide.focus];
             guide_level *level = pane_level(active_pane);

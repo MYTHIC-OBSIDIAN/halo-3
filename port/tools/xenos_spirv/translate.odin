@@ -64,6 +64,7 @@ T :: struct {
 	t_pf_v4:      u32, // pointer Function vec4
 	// state variables
 	v_r:          u32,
+	mask_pixel_position, mask_pixel_scale: u32, // scanline grid coordinates and grid pixels per host pixel
 	v_regs:       [dynamic]u32, // one Function variable per register when nothing indexes the register file
 	n_regs:       u32,
 	v_ps, v_pred, v_a0, v_al, v_lc, v_pc, v_lod, v_grad_h, v_grad_v: u32,
@@ -1120,13 +1121,14 @@ store_fetch_result :: proc(t: ^T, dst: u32, rel: bool, dst_swz: u32, value: u32)
 }
 
 // One-call entry: the D3D shader object (+ container virtual part) and the physical microcode as stored in a tag.
-translate_shader :: proc(object: []u8, physical: []u8, stage: Stage, allocator := context.allocator, abi: u32 = ABI_VERSION) -> Result {
+translate_shader :: proc(object: []u8, physical: []u8, stage: Stage, allocator := context.allocator, abi: u32 = ABI_VERSION, guest_grid: Guest_Grid = {}) -> Result {
 	c, perr := container_parse(object, physical, stage, allocator)
 	if perr != .None {return Result{error = "container"}}
 	defer container_destroy(&c)
 	p, ok := program_build(&c, allocator)
 	defer program_destroy(&p)
 	if !ok {return Result{error = p.error}}
+	p.guest_grid = guest_grid
 	return translate(&c, &p, allocator, abi)
 }
 

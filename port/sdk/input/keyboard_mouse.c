@@ -1,8 +1,8 @@
-// port/sdk/input (both hosts): the game window's keyboard and mouse (port_input.h): in play, the game actions of their
-// bindings (kbm_bindings.h, from halo3.ini through port_config.h); in the menus, a controller in a fixed layout. The
+// Sample the game window's keyboard and mouse using the layout for the keyboard owner's context. The
 // game poll drains window input before reading it. The window lock keeps dispatch, focus resets and sampling ordered
 // when the render thread also pumps events.
 #include "port_input.h"
+#include "../include/port_start_menu_settings.h"
 #include "../runtime/port_config.h"
 #include "../xam/guide.h"
 #include "../xam/guide_ingame.h"
@@ -43,6 +43,14 @@ static volatile int g_raw_moved;               // a raw look turned at least onc
 static volatile int g_attached;
 static volatile unsigned g_report_context = PORT_KBM_CONTEXT_FOOT;
 static volatile int g_report_zoomed;
+static enum e_kbm_context g_report_role = k_kbm_menu;
+static enum e_kbm_context g_role = k_kbm_menu;
+static int g_precision;
+static enum { rotation_free, rotation_choose_axis, rotation_horizontal, rotation_vertical } g_rotation_axis;
+// Forge consumes these buttons on simulation ticks. A complete press/release between
+// ticks must reach the owner once, even when the host polls at a higher frame rate.
+static unsigned g_editor_down, g_editor_pending;
+static int g_actions_valid;
 
 // ---- settings (port_config.h, live from the Guide), read again whenever they change ----
 
@@ -130,12 +138,12 @@ static float mouse_look_scale(double dx, double dy, unsigned long dt_ms)
             gain = 6.0;
         scale *= (float)gain;
     }
-    if (__atomic_load_n(&g_report_zoomed, __ATOMIC_RELAXED))
+    if (port_kbm_uses_bindings(g_role) && __atomic_load_n(&g_report_zoomed, __ATOMIC_RELAXED))
         scale *= mouse_zoom_sensitivity();
     const unsigned context = __atomic_load_n(&g_report_context, __ATOMIC_RELAXED);
-    if ((context & (PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED)) != 0)
+    if (port_kbm_uses_bindings(g_role) && (context & (PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED)) != 0)
         scale *= mouse_vehicle_sensitivity();
-    return scale;
+    return g_precision ? scale * 0.25f : scale;
 }
 
 // ---- the window's side ----
@@ -220,9 +228,61 @@ PORT_MS_ABI void port_input_keyboard_attach(int attached)
     __atomic_store_n(&g_attached, attached != 0, __ATOMIC_RELEASE);
 }
 
+// A screen handle owns capture until the UI thread consumes the window's first press.
+// Pack the owner and code together so an outgoing pane cannot cancel its successor.
+static unsigned long long g_capture;
+static unsigned char g_capture_held[k_port_key_count];
+#define CAPTURE_WAITING 0xffffu
+
+static unsigned long long capture_state(int owner, unsigned code)
+{
+    return ((unsigned long long)(unsigned)owner << 32) | code;
+}
+
+PORT_MS_ABI void port_settings_listen(int owner)
+{
+    __atomic_store_n(&g_capture, capture_state(owner, CAPTURE_WAITING), __ATOMIC_RELEASE);
+}
+
+PORT_MS_ABI int port_settings_take_key(int owner)
+{
+    unsigned long long state = __atomic_load_n(&g_capture, __ATOMIC_ACQUIRE);
+    if (!state || (unsigned)(state >> 32) != (unsigned)owner || (unsigned)state == CAPTURE_WAITING)
+        return 0;
+    return __atomic_compare_exchange_n(&g_capture, &state, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? (int)(unsigned)state : 0;
+}
+
+PORT_MS_ABI void port_settings_cancel(int owner)
+{
+    unsigned long long state = __atomic_load_n(&g_capture, __ATOMIC_ACQUIRE);
+    while (state && (unsigned)(state >> 32) == (unsigned)owner &&
+           !__atomic_compare_exchange_n(&g_capture, &state, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+}
+
+PORT_MS_ABI int port_settings_listening(int owner)
+{
+    unsigned long long state = __atomic_load_n(&g_capture, __ATOMIC_ACQUIRE);
+    return state && (unsigned)(state >> 32) == (unsigned)owner;
+}
+
+static int port_settings_capture_key(int code)
+{
+    unsigned long long state = __atomic_load_n(&g_capture, __ATOMIC_ACQUIRE);
+    if (!state || code <= PORT_KBM_NONE || code >= PORT_KBM_CODE_COUNT) return 0;
+    if ((unsigned)state == CAPTURE_WAITING)
+        __atomic_compare_exchange_n(&g_capture, &state, capture_state((int)(state >> 32), code),
+                                    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    return 1;
+}
+
 PORT_MS_ABI void port_input_key(enum e_port_key key, int down)
 {
     if (key > k_port_key_none && key < k_port_key_count) {
+        if (!down) g_capture_held[key] = 0;
+        if (down && !g_keys[key] && (g_capture_held[key] || port_settings_capture_key(key))) {
+            g_capture_held[key] = 1;
+            return;
+        }
         if (down)
             __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
         if (down && !g_keys[key]) // a press, not a held key's auto-repeat
@@ -237,6 +297,7 @@ PORT_MS_ABI void port_input_mouse_button(enum e_port_mouse_button button, int do
         if (g_mouse_held[button] == !!down)
             return;
         g_mouse_held[button] = down != 0;
+        if (down && port_settings_capture_key(PORT_KBM_MOUSE(button))) return;
         if (down)
             __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
         if (g_ui_cursor) {
@@ -254,7 +315,7 @@ PORT_MS_ABI void port_input_mouse_button(enum e_port_mouse_button button, int do
 
 PORT_MS_ABI void port_input_mouse_wheel(int notches)
 {
-    if (notches == 0)
+    if (notches == 0 || port_settings_capture_key(notches > 0 ? PORT_KBM_WHEEL_UP : PORT_KBM_WHEEL_DOWN))
         return;
     __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
     if (g_ui_cursor) {
@@ -285,6 +346,7 @@ PORT_MS_ABI void port_input_mouse_motion(int dx, int dy)
     __atomic_fetch_add(&g_mouse_dy, dy, __ATOMIC_RELAXED);
 }
 
+static unsigned char g_previously_down[PORT_KBM_CODE_COUNT];
 static unsigned char g_masked[PORT_KBM_CODE_COUNT]; // the poll's: held across a change of role, ignored until let go
 static volatile int g_release_masks;                  // port_input_release_all asked the poll to drop them
 
@@ -297,6 +359,7 @@ PORT_MS_ABI void port_input_release_all(void)
     __atomic_store_n(&g_wheel_notches[0], 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_wheel_notches[1], 0, __ATOMIC_RELAXED);
     clear_mouse_motion();
+    __builtin_memset(g_capture_held, 0, sizeof(g_capture_held));
     __builtin_memset(g_mouse_held, 0, sizeof(g_mouse_held));
     g_pointer.width = 0;
     g_ui_tail = g_ui_head;
@@ -346,11 +409,22 @@ PORT_MS_ABI int port_input_mouse_aiming(unsigned int user)
            GetTickCount() - __atomic_load_n(&g_raw_last_motion, __ATOMIC_RELAXED) < 500u;
 }
 
+// Pick the axis on the first mouse movement of a constrained drag and keep it until release.
+static void constrain_rotation(double *dx, double *dy)
+{
+    if (g_rotation_axis == rotation_choose_axis && (*dx || *dy))
+        g_rotation_axis = __builtin_fabs(*dx) >= __builtin_fabs(*dy) ? rotation_horizontal : rotation_vertical;
+    if (g_rotation_axis == rotation_horizontal)
+        *dy = 0;
+    else if (g_rotation_axis == rotation_vertical)
+        *dx = 0;
+}
+
 PORT_MS_ABI int port_input_mouse_look(unsigned int user, float *right_radians, float *up_radians)
 {
     *right_radians = 0.0f;
     *up_radians = 0.0f;
-    if (user != 0 || !port_input_mouse_raw())
+    if (user != 0 || !g_actions_valid || !port_input_mouse_raw())
         return 0;
     port_window_input_lock();
     port_window_poll_input();
@@ -372,6 +446,7 @@ PORT_MS_ABI int port_input_mouse_look(unsigned int user, float *right_radians, f
     port_window_input_unlock();
     const unsigned long now = GetTickCount();
     const unsigned long prev_poll = __atomic_exchange_n(&g_raw_last_poll, now, __ATOMIC_RELAXED);
+    constrain_rotation(&dx, &dy);
     if (dx == 0.0 && dy == 0.0)
         return 0;
     const double adx = dx < 0.0 ? -dx : dx, ady = dy < 0.0 ? -dy : dy;
@@ -421,7 +496,7 @@ PORT_MS_ABI int port_input_mouse_look(unsigned int user, float *right_radians, f
 //   kbm=<input>[:<ms>]  a key or mouse button of the keyboard and mouse, by its binding name (kbm_bindings.h: space,
 //                       f, lctrl, mouse_left, mouse4, wheel_up, ...), pressed and held <ms> (default 150; a wheel
 //                       notch is a press of one poll): the game's while the in-game guide does not show, the
-//                       Keyboard & Mouse page's capture while it waits for one (guide_capture), else nothing
+//                       native Keyboard & Mouse pane while capturing a binding, else nothing
 //   mouse=<dx>x<dy>     the mouse moved by (dx, dy) counts (either may be negative): the game's look
 #define PORT_INPUT_SCRIPT_MAX 64
 #define PORT_INPUT_SCRIPT_WINDOW_MAX 64
@@ -438,6 +513,7 @@ enum { k_window_key, k_window_text, k_window_move, k_window_click, k_window_rcli
 static struct {
     int parsed;                 // 0 not yet, 1 parsed (count entries), -1 none
     int count;
+    int wait_for_play;          // start a gameplay script when the first live input context is ready
     unsigned users;             // a bit per controller an entry names (controller 0's is set by any script)
     unsigned long start;        // GetTickCount of the first poll
     unsigned polled;            // a bit per controller polled at least once (port_input.h: taps between two polls)
@@ -613,19 +689,18 @@ static int script_active(void)
                     break;
             }
             g_script.start = GetTickCount();
+            const char *wait = getenv("HALO3_INPUT_SCRIPT_WAIT_FOR_PLAY");
+            g_script.wait_for_play = wait && *wait == '1';
         }
     }
     return g_script.parsed > 0;
 }
 
-// A kbm= entry's input going down or up, as the window passes it on: a press goes to the guide's binding capture while
+// A kbm= entry's input going down or up, as the window passes it on: a press goes to the native pane's binding capture while
 // the in-game guide shows, else to the game; a release always to the game (a key held as the guide opened is let go).
-static void script_kbm(int code, int down)
+void port_input_script_kbm(int code, int down)
 {
-    if (down && guide_ingame_input()) {
-        guide_capture(code);
-        return;
-    }
+    if (down && guide_ingame_input()) return;
     if (code > k_port_key_none && code < k_port_key_count)
         port_input_key((enum e_port_key)code, down);
     else if (code >= PORT_KBM_MOUSE_FIRST && code < PORT_KBM_MOUSE_FIRST + k_port_mouse_button_count)
@@ -639,6 +714,8 @@ static void script_kbm(int code, int down)
 // let go.
 static void script_window_deliver(void)
 {
+    if (g_script.wait_for_play)
+        return;
     const unsigned long now = GetTickCount() - g_script.start;
     for (int i = 0; i < g_script.window_count; i++) {
         const int kind = g_script.window[i].kind;
@@ -648,7 +725,7 @@ static void script_window_deliver(void)
             if (kind == k_window_key)
                 guide_ingame_key_action(g_script.window[i].key, g_script.window[i].character, GUIDE_KEY_RELEASED);
             else
-                script_kbm(g_script.window[i].key, 0);
+                port_input_script_kbm(g_script.window[i].key, 0);
         }
         if (g_script.window[i].delivered || now < g_script.window[i].at)
             continue;
@@ -665,7 +742,7 @@ static void script_window_deliver(void)
         case k_window_rclick: guide_ingame_pointer(GUIDE_POINTER_PRESS, 3, x, y, 0, 0); break;
         case k_window_wheel_up: guide_ingame_pointer(GUIDE_POINTER_WHEEL, -1, x, y, 0, 0); break;
         case k_window_wheel_down: guide_ingame_pointer(GUIDE_POINTER_WHEEL, 1, x, y, 0, 0); break;
-        case k_window_kbm: script_kbm(g_script.window[i].key, 1); break;
+        case k_window_kbm: port_input_script_kbm(g_script.window[i].key, 1); break;
         case k_window_mouse:
             if (!guide_ingame_input())
                 port_input_mouse_motion(x, y);
@@ -680,6 +757,8 @@ static void script_window_deliver(void)
 // (port_input.h: taps between two polls).
 static void script_keys(unsigned long user, unsigned char *keys, int poll)
 {
+    if (g_script.wait_for_play)
+        return;
     const unsigned long now = GetTickCount() - g_script.start;
     const int taps = poll && ((g_script.polled >> user) & 1u) &&
                      now - g_script.last_poll[user] <= PORT_INPUT_TAP_WINDOW_MS;
@@ -730,39 +809,24 @@ static void script_gamepad(const unsigned char *k, port_input_gamepad *out)
     out->thumb_ry = axis(k[k_port_key_k], k[k_port_key_i]);
 }
 
-// ---- the keyboard's two roles: play (its bindings) and the menus (a controller) ----
-
-// The menus' layout (port_input.h).
-static const struct { unsigned char code; unsigned short button; } k_menu_layout[] = {
-    { k_port_key_up, PORT_XINPUT_DPAD_UP },        { k_port_key_down, PORT_XINPUT_DPAD_DOWN },
-    { k_port_key_left, PORT_XINPUT_DPAD_LEFT },    { k_port_key_right, PORT_XINPUT_DPAD_RIGHT },
-    { PORT_KBM_WHEEL_UP, PORT_XINPUT_DPAD_UP },    { PORT_KBM_WHEEL_DOWN, PORT_XINPUT_DPAD_DOWN },
-    { k_port_key_return, PORT_XINPUT_A },          { k_port_key_space, PORT_XINPUT_A },
-    { k_port_key_escape, PORT_XINPUT_B },          { k_port_key_backspace, PORT_XINPUT_B },
-    { k_port_key_x, PORT_XINPUT_X },               { k_port_key_y, PORT_XINPUT_Y },
-    { k_port_key_q, PORT_XINPUT_LEFT_SHOULDER },   { k_port_key_e, PORT_XINPUT_RIGHT_SHOULDER },
-    { k_port_key_tab, PORT_XINPUT_BACK },          { k_port_key_f1, PORT_XINPUT_START },
-    { k_port_key_home, PORT_XINPUT_GUIDE },        { k_port_key_grave, PORT_XINPUT_GUIDE },
-};
-
 // The poll's state (the game's thread).
 static unsigned long g_keyboard_last_poll;        // GetTickCount of the last poll, 0 before the first
 static unsigned char g_wheel_given[2];            // the last poll gave a notch up / down: this one lets it go
 static port_kbm_bindings g_bindings;               // as of g_bindings_revision
 static unsigned long g_bindings_revision = ~0ul;
-static int g_playing;                             // the last poll was in play
-static int g_polls_unreported; // polls since the game last reported (port_input_keyboard_report_game)
-static unsigned char g_action_held[PORT_KBM_ACTION_COUNT]; // each binding held at the last poll (press edges)
+static port_kbm_mapping g_layout[PORT_KBM_CODE_COUNT];
+static int g_control_keys[22]; // XInput buttons, triggers and four movement directions
+static int g_action_keys[PORT_KBM_ACTION_COUNT];
+static unsigned g_layout_weapon_context;
+static unsigned g_previous_actions;
 static int g_crouch_toggled;                      // crouch_hold 0: crouched by a press
 static long g_crouch_unit = -1;                   // ... the unit it crouched
 static port_input_kbm_state g_actions;            // the last poll's game actions
-static int g_actions_valid;
 static int g_trace = -1;
 static unsigned long g_trace_down = ~0ul;         // the actions last traced
 static unsigned short g_trace_buttons = 0xffffu;  // ... and the controller buttons
 
 // The game's reports (its thread too, but written between polls; atomics for clarity).
-static volatile int g_report_pending, g_report_playing;
 static volatile long g_report_unit = -1;
 
 PORT_MS_ABI int port_input_keyboard_trace(void)
@@ -806,8 +870,11 @@ static void trace_state(const port_input_gamepad *out)
     g_trace_down = down;
     g_trace_buttons = out->buttons;
     port_write_error("kbm: ");
-    port_write_error(g_playing ? "play" : "menus");
-    if (g_playing) {
+    static const char *const names[k_kbm_context_count] = {
+        "menus", "play", "vehicle", "forge player", "forge monitor", "editor camera", "theater", "scoreboard", "guide", "main menu", "guide text"
+    };
+    port_write_error(names[g_role]);
+    if (port_kbm_uses_bindings(g_role)) {
         port_write_error(" context ");
         trace_number(__atomic_load_n(&g_report_context, __ATOMIC_RELAXED), 16);
     }
@@ -824,55 +891,6 @@ static void trace_state(const port_input_gamepad *out)
     port_write_error("\n");
 }
 
-static int code_down(const unsigned char *down, int code)
-{
-    if (code == PORT_KBM_WHEEL)
-        return down[PORT_KBM_WHEEL_UP] || down[PORT_KBM_WHEEL_DOWN];
-    return code > PORT_KBM_NONE && code < PORT_KBM_CODE_COUNT && down[code];
-}
-
-// What input `code` does in play: 1 when it presses a game action (a binding not a controller button), and the
-// controller buttons its bindings press there; in the menus: the menu layout's.
-static int play_meaning(int code, unsigned short *buttons)
-{
-    int actions = 0;
-    *buttons = (code == k_port_key_home || code == k_port_key_grave) ? PORT_XINPUT_GUIDE : 0;
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++) {
-        for (int i = 0; i < PORT_KBM_BINDS; i++) {
-            if (!port_kbm_codes_overlap(g_bindings.codes[a][i], code))
-                continue;
-            if (port_kbm_action_role(a) == PORT_KBM_ROLE_CONTROLLER)
-                *buttons |= port_kbm_action_controller_button(a);
-            else
-                actions = 1;
-        }
-    }
-    return actions;
-}
-
-static unsigned short menu_meaning(int code)
-{
-    unsigned short buttons = 0;
-    for (unsigned i = 0; i < sizeof(k_menu_layout) / sizeof(k_menu_layout[0]); i++)
-        if (k_menu_layout[i].code == code)
-            buttons |= k_menu_layout[i].button;
-    return buttons;
-}
-
-// The keyboard went from the menus to play or back: what is held now and means something else there waits until it is
-// let go (Escape opened the pause menu, where it would be B; Space chose Resume Game, where it would jump).
-static void role_changed(const unsigned char *down)
-{
-    for (int code = 1; code < PORT_KBM_CODE_COUNT; code++) {
-        if (!down[code] || code == PORT_KBM_WHEEL)
-            continue;
-        unsigned short play_buttons;
-        const int play_actions = play_meaning(code, &play_buttons);
-        if (play_actions || play_buttons != menu_meaning(code))
-            g_masked[code] = 1;
-    }
-}
-
 // Whether `code` is held now (the window's state, not this poll's taps): a masked input waits for this to be 0.
 static int held_now(int code)
 {
@@ -883,91 +901,78 @@ static int held_now(int code)
     return 0; // a wheel notch is one poll's
 }
 
-// In play: the game actions the bindings hold (g_actions) and the controller buttons they press.
-static void play(const unsigned char *down, int dx, int dy, unsigned long dt_ms, port_input_gamepad *out)
+// Apply the compiled layout once per sample. Buttons requested by a director reach XInput;
+// movement and gameplay actions join the engine after the gamepad's profile has been applied.
+static void translate(const unsigned char *down, int dx, int dy, unsigned long dt_ms, port_input_gamepad *out)
 {
-    port_input_kbm_state *s = &g_actions;
-    __builtin_memset(s, 0, sizeof(*s));
-    const unsigned context = __atomic_load_n(&g_report_context, __ATOMIC_RELAXED);
-    const long unit = __atomic_load_n(&g_report_unit, __ATOMIC_RELAXED);
-    int held[PORT_KBM_ACTION_COUNT];
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++) {
-        held[a] = 0;
-        for (int i = 0; i < PORT_KBM_BINDS; i++)
-            held[a] |= code_down(down, g_bindings.codes[a][i]);
-    }
-    const int crouch_pressed = held[PORT_KBM_CROUCH] && !g_action_held[PORT_KBM_CROUCH];
-    const int jump_pressed = held[PORT_KBM_JUMP] && !g_action_held[PORT_KBM_JUMP];
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++)
-        g_action_held[a] = (unsigned char)held[a];
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++) {
-        if (!held[a])
-            continue;
-        switch (port_kbm_action_role(a)) {
-        case PORT_KBM_ROLE_CONTROLLER:
-            if (port_kbm_action_contexts(a) & context) // (the Forge bindings press their buttons in editor mode only)
-                out->buttons |= port_kbm_action_controller_button(a);
-            break;
-        case PORT_KBM_ROLE_AXIS:
-            break;
-        default:
-            if ((port_kbm_action_contexts(a) & context) == 0)
-                break;
-            s->down |= port_kbm_action_halo(a);
-            if (port_kbm_action_role(a) == PORT_KBM_ROLE_BUTTON)
-                s->hold |= port_kbm_action_halo(a);
-            break;
+    port_kbm_mapping sample = { 0 };
+    for (int code = 1; code < PORT_KBM_CODE_COUNT; ++code) {
+        if (down[code]) {
+            sample.controls |= g_layout[code].controls;
+            sample.actions |= g_layout[code].actions;
+            sample.hold |= g_layout[code].hold;
         }
     }
-    // crouch_hold 0: a press crouches, the next stands; a jump or a new life stands too
-    if (!__atomic_load_n(&g_setting_crouch_hold, __ATOMIC_RELAXED)) {
-        if (unit != g_crouch_unit || jump_pressed)
+    port_input_kbm_state *s = &g_actions;
+    __builtin_memset(s, 0, sizeof(*s));
+    g_actions_valid = port_kbm_has_camera(g_role);
+    // Guide events go directly to its pane. Never forward a Guide key to the title.
+    const unsigned controls = port_kbm_guide_context(g_role) ? 0 : sample.controls;
+    unsigned editor = 0;
+    if (g_role == k_kbm_forge_player || g_role == k_kbm_monitor)
+        editor = controls & (PORT_XINPUT_DPAD_UP | PORT_XINPUT_A | PORT_XINPUT_Y | k_kbm_repeat_placement);
+    g_editor_pending |= editor & ~g_editor_down;
+    g_editor_down = editor;
+    out->buttons = (unsigned short)controls;
+    out->left_trigger = (controls & k_kbm_lt) ? 255 : 0;
+    out->right_trigger = (controls & k_kbm_rt) ? 255 : 0;
+    short x = axis(controls & k_kbm_left, controls & k_kbm_right);
+    short y = axis(controls & k_kbm_back, controls & k_kbm_forward);
+    g_precision = (controls & k_kbm_precision) != 0;
+    if ((controls & k_kbm_rotation_lock) && (sample.actions & (1u << PORT_HALO_FIRE))) {
+        if (g_rotation_axis == rotation_free)
+            g_rotation_axis = rotation_choose_axis;
+    } else
+        g_rotation_axis = rotation_free;
+    if (!g_actions_valid) {
+        out->thumb_lx = x;
+        out->thumb_ly = y;
+        return;
+    }
+    float movement = 1.0f;
+    if (g_precision)
+        movement = 0.25f;
+    else if (g_role == k_kbm_monitor && !(controls & k_kbm_boost))
+        movement = 0.65f;
+    s->move_x = x * (movement / 32767.0f);
+    s->move_y = y * (movement / 32767.0f);
+    s->down = sample.actions;
+    s->hold = sample.hold;
+    const unsigned pressed = sample.actions & ~g_previous_actions;
+    g_previous_actions = sample.actions;
+    const long unit = g_report_unit;
+    const unsigned crouch = 1u << PORT_HALO_CROUCH;
+    if (port_kbm_uses_bindings(g_role) && !__atomic_load_n(&g_setting_crouch_hold, __ATOMIC_RELAXED)) {
+        if (unit != g_crouch_unit || (pressed & (1u << PORT_HALO_JUMP)))
             g_crouch_toggled = 0;
-        if (crouch_pressed)
+        if (pressed & crouch)
             g_crouch_toggled = !g_crouch_toggled;
-        const unsigned long crouch = 1ul << PORT_HALO_CROUCH;
         s->down = g_crouch_toggled ? s->down | crouch : s->down & ~crouch;
         s->hold = g_crouch_toggled ? s->hold | crouch : s->hold & ~crouch;
-    } else {
+    } else
         g_crouch_toggled = 0;
-    }
     g_crouch_unit = unit;
-    s->move_x = (float)(held[PORT_KBM_MOVE_RIGHT] - held[PORT_KBM_MOVE_LEFT]);
-    s->move_y = (float)(held[PORT_KBM_MOVE_FORWARD] - held[PORT_KBM_MOVE_BACK]);
-    if (dx != 0 || dy != 0) { // the mouse as a right stick (raw mouse look leaves the motion to port_input_mouse_look)
+    if (dx || dy) {
         if (g_stick_units < 0)
             g_stick_units = env_int("HALO3_MOUSE_SENSITIVITY", 900);
-        const float units = (float)g_stick_units * mouse_look_scale((double)dx, (double)dy, dt_ms);
-        const short x = clamp_axis((long)((float)dx * units)), y = clamp_axis((long)((float)-dy * units));
+        double x_counts = dx, y_counts = dy;
+        constrain_rotation(&x_counts, &y_counts);
+        float units = g_stick_units * mouse_look_scale(x_counts, y_counts, dt_ms);
         s->look = 1;
-        s->look_x = (float)x / 32767.0f;
-        s->look_y = (float)y / 32767.0f * (__atomic_load_n(&g_setting_invert, __ATOMIC_RELAXED) ? -1.0f : 1.0f);
-    }
-    if (down[k_port_key_home] || down[k_port_key_grave])
-        out->buttons |= PORT_XINPUT_GUIDE;
-    g_actions_valid = 1;
-}
-
-// In the menus: the menu layout's controller.
-static void menus(const unsigned char *down, int dx, int dy, port_input_gamepad *out)
-{
-    __builtin_memset(&g_actions, 0, sizeof(g_actions));
-    g_actions_valid = 0;
-    for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++)
-        g_action_held[a] = 0;
-    for (unsigned i = 0; i < sizeof(k_menu_layout) / sizeof(k_menu_layout[0]); i++)
-        if (down[k_menu_layout[i].code])
-            out->buttons |= k_menu_layout[i].button;
-    out->thumb_lx = axis(down[k_port_key_a], down[k_port_key_d]);
-    out->thumb_ly = axis(down[k_port_key_s], down[k_port_key_w]); // XInput: up is positive
-    out->left_trigger = down[k_port_key_pageup] ? 255 : 0;
-    out->right_trigger = down[k_port_key_pagedown] ? 255 : 0;
-    if (dx != 0 || dy != 0) {
-        if (g_stick_units < 0)
-            g_stick_units = env_int("HALO3_MOUSE_SENSITIVITY", 900);
-        const float units = (float)g_stick_units * sensitivity();
-        out->thumb_rx = clamp_axis((long)((float)dx * units));
-        out->thumb_ry = clamp_axis((long)((float)-dy * units));
+        s->look_x = clamp_axis((long)(x_counts * units)) / 32767.0f;
+        s->look_y = clamp_axis((long)(-y_counts * units)) / 32767.0f;
+        if (__atomic_load_n(&g_setting_invert, __ATOMIC_RELAXED))
+            s->look_y = -s->look_y;
     }
 }
 
@@ -987,7 +992,8 @@ int port_input_keyboard_state(port_input_gamepad *out)
     }
     settings_refresh();
     const unsigned long revision = port_config_revision();
-    if (revision != g_bindings_revision) {
+    const int rebound = revision != g_bindings_revision;
+    if (rebound) {
         g_bindings_revision = revision;
         port_config_kbm_bindings(&g_bindings);
     }
@@ -1016,30 +1022,54 @@ int port_input_keyboard_state(port_input_gamepad *out)
             g_wheel_given[i] = 1;
         }
     }
-    // play or the menus: the game reports once a main-loop pass while it runs, and polls once a pass too; a second
-    // poll without a report (a load, the main menu: no game running) is in the menus, a single one (a pass that polls
-    // twice) keeps the role
-    int playing = g_playing;
-    if (__atomic_exchange_n(&g_report_pending, 0, __ATOMIC_ACQ_REL)) {
-        g_polls_unreported = 0;
-        playing = __atomic_load_n(&g_report_playing, __ATOMIC_ACQUIRE);
-    } else if (++g_polls_unreported >= 2) {
-        g_polls_unreported = 2;
-        playing = 0;
-    }
-    if (__atomic_exchange_n(&g_release_masks, 0, __ATOMIC_ACQ_REL))
+    enum e_kbm_context role = guide_showing() || port_xam_ui_showing() ? k_kbm_guide : g_report_role;
+    if (role == k_kbm_guide && guide_keyboard_has_field())
+        role = k_kbm_guide_text;
+    unsigned weapon = __atomic_load_n(&g_report_context, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&g_release_masks, 0, __ATOMIC_ACQ_REL)) {
         __builtin_memset(g_masked, 0, sizeof(g_masked));
-    if (playing != g_playing) {
-        role_changed(down);
-        g_playing = playing;
+        __builtin_memset(g_previously_down, 0, sizeof(g_previously_down));
+        g_editor_pending = g_editor_down = 0;
     }
-    for (int code = 1; code < PORT_KBM_CODE_COUNT; code++) {
-        if (!g_masked[code])
-            continue;
-        if (held_now(code))
+    if (rebound || role != g_role || weapon != g_layout_weapon_context) {
+        port_kbm_mapping next[PORT_KBM_CODE_COUNT];
+        port_kbm_build_layout(role, weapon, &g_bindings, next);
+        const unsigned movement = k_kbm_forward | k_kbm_back | k_kbm_left | k_kbm_right;
+        int ui = port_kbm_menu_context(role) || role == k_kbm_scoreboard;
+        int was_ui = port_kbm_menu_context(g_role) || g_role == k_kbm_scoreboard;
+        for (int code = 1; code < PORT_KBM_CODE_COUNT; ++code) {
+            if (g_previously_down[code] && down[code] &&
+                (__builtin_memcmp(&g_layout[code], &next[code], sizeof(next[code])) != 0 ||
+                 ((next[code].controls & movement) && ui != was_ui) ||
+                 (role != g_role && (port_kbm_guide_context(role) || port_kbm_guide_context(g_role)))))
+                g_masked[code] = 1;
+        }
+        if (role != g_role) {
+            int playing = !port_kbm_menu_context(role) && !port_kbm_guide_context(role);
+            if (playing && g_script.wait_for_play) {
+                g_script.start = GetTickCount();
+                g_script.wait_for_play = 0;
+            }
+            g_editor_pending = 0;
+            clear_mouse_motion();
+            __builtin_memset((void *)g_wheel_notches, 0, sizeof(g_wheel_notches));
+            down[PORT_KBM_WHEEL_UP] = down[PORT_KBM_WHEEL_DOWN] = 0;
+            g_previous_actions = 0;
+        }
+        for (unsigned bit = 0; bit < sizeof(g_control_keys) / sizeof(g_control_keys[0]); ++bit)
+            __atomic_store_n(&g_control_keys[bit], port_kbm_context_button_key(role, 1u << bit, &g_bindings, next), __ATOMIC_RELAXED);
+        for (int a = 0; a < PORT_KBM_ACTION_COUNT; ++a)
+            __atomic_store_n(&g_action_keys[a], port_kbm_context_action_key(a, &g_bindings, next), __ATOMIC_RELAXED);
+        __builtin_memcpy(g_layout, next, sizeof(next));
+        __atomic_store_n(&g_role, role, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_layout_weapon_context, weapon, __ATOMIC_RELAXED);
+    }
+    for (int code = 1; code < PORT_KBM_CODE_COUNT; ++code) {
+        g_previously_down[code] = held_now(code);
+        if (g_masked[code]) {
             down[code] = 0;
-        else
-            g_masked[code] = 0;
+            g_masked[code] = held_now(code);
+        }
     }
     // look: the pointer motion since the last poll; raw mouse look leaves it to port_input_mouse_look
     const int raw = port_input_mouse_raw();
@@ -1048,10 +1078,7 @@ int port_input_keyboard_state(port_input_gamepad *out)
     port_window_input_unlock();
     if (!raw && (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy) >= PORT_INPUT_MOUSE_SOURCE_THRESHOLD)
         __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
-    if (playing)
-        play(down, dx, dy, poll_dt, out);
-    else
-        menus(down, dx, dy, out);
+    translate(down, dx, dy, poll_dt, out);
     if (port_input_keyboard_trace())
         trace_state(out);
     if (scripted) { // the script's gamepad on controller 0
@@ -1071,8 +1098,18 @@ int port_input_keyboard_state(port_input_gamepad *out)
     return 1;
 }
 
+PORT_MS_ABI unsigned port_input_take_editor_presses(long controller)
+{
+    if (controller != 0 || !g_actions_valid)
+        return 0;
+    unsigned presses = g_editor_pending;
+    g_editor_pending = 0;
+    return presses;
+}
+
 void port_input_keyboard_suppress(void)
 {
+    g_editor_pending = g_editor_down = 0;
     __builtin_memset(&g_actions, 0, sizeof(g_actions));
     g_actions_valid = 0;
     port_window_input_lock();
@@ -1105,14 +1142,9 @@ PORT_MS_ABI int port_input_keyboard_actions(unsigned int user, port_input_kbm_st
     return 1;
 }
 
-PORT_MS_ABI void port_input_keyboard_report_game(int playing)
+PORT_MS_ABI void port_input_keyboard_report(enum e_kbm_context role, unsigned context, int unit)
 {
-    __atomic_store_n(&g_report_playing, playing != 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_report_pending, 1, __ATOMIC_RELEASE);
-}
-
-PORT_MS_ABI void port_input_keyboard_report_player(unsigned context, int unit)
-{
+    g_report_role = role;
     __atomic_store_n(&g_report_context, context & PORT_KBM_CONTEXT_ALL ? context & PORT_KBM_CONTEXT_ALL
                                                                         : PORT_KBM_CONTEXT_FOOT,
                      __ATOMIC_RELAXED);
@@ -1194,9 +1226,14 @@ PORT_MS_ABI void port_input_note_kbm_activity(void)
     __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
 }
 
+PORT_MS_ABI enum e_kbm_context port_input_keyboard_role(void)
+{
+    return __atomic_load_n(&g_role, __ATOMIC_ACQUIRE);
+}
+
 PORT_MS_ABI unsigned port_input_keyboard_context(void)
 {
-    return __atomic_load_n(&g_report_context, __ATOMIC_RELAXED);
+    return __atomic_load_n(&g_layout_weapon_context, __ATOMIC_RELAXED);
 }
 
 // Short human-readable key label for dynamic HUD prompts (falls back to port_kbm_code_label for letters/digits/F-keys/punctuation).
@@ -1237,57 +1274,57 @@ static const char *kbm_short_label(int code)
     }
 }
 
-PORT_MS_ABI int port_input_keyboard_playing(void) { return g_playing; }
-
-static int copy_label(const char *label, char *out, unsigned int out_size)
+PORT_MS_ABI const char *port_input_kbm_control_label(unsigned control)
 {
-    if (out == 0 || out_size == 0)
+    if (!control || (control & (control - 1)) || control > k_kbm_right)
         return 0;
+    int code = __atomic_load_n(&g_control_keys[__builtin_ctz(control)], __ATOMIC_RELAXED);
+    return code ? kbm_short_label(code) : 0;
+}
+
+PORT_MS_ABI int port_input_kbm_stick_label(int look, char *out, unsigned capacity)
+{
+    static const unsigned movement[] = { k_kbm_forward, k_kbm_left, k_kbm_back, k_kbm_right };
+    static const unsigned navigation[] = { PORT_XINPUT_DPAD_UP, PORT_XINPUT_DPAD_LEFT, PORT_XINPUT_DPAD_DOWN, PORT_XINPUT_DPAD_RIGHT };
+    int camera = port_kbm_has_camera(port_input_keyboard_role());
+    const char *parts[4];
+    unsigned count = look ? 1 : 4;
+    unsigned length = 0;
+    int compact = 1;
+    if (!out || !capacity) return 0;
     out[0] = 0;
-    if (label == 0 || label[0] == 0)
-        return 0;
-    unsigned int i = 0;
-    while (label[i] != 0 && i + 1 < out_size) {
-        out[i] = label[i];
-        i++;
+    for (unsigned i = 0; i < count; ++i) {
+        if (look)
+            parts[i] = camera ? "Mouse" : 0;
+        else
+            parts[i] = port_input_kbm_control_label(camera ? movement[i] : navigation[i]);
+        if (!parts[i]) return 0;
+        if (parts[i][1]) compact = 0;
+        length += (unsigned)__builtin_strlen(parts[i]);
     }
-    out[i] = 0;
+    if (length + (compact ? 0 : count - 1) >= capacity) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i && !compact) *out++ = '/';
+        for (const char *c = parts[i]; *c; ++c) *out++ = *c;
+    }
+    *out = 0;
     return 1;
 }
 
-PORT_MS_ABI int port_input_menu_button_label(unsigned short xinput_button, char *out, unsigned int out_size)
+PORT_MS_ABI const char *port_input_guide_button_label(enum e_kbm_context context, unsigned button)
 {
-    // the triggers are not buttons of the layout: Page Up / Page Down pull them (menus())
-    if (xinput_button == 0)
-        return copy_label(0, out, out_size);
-    for (unsigned i = 0; i < sizeof(k_menu_layout) / sizeof(k_menu_layout[0]); i++)
-        if (k_menu_layout[i].button == xinput_button)
-            return copy_label(kbm_short_label(k_menu_layout[i].code), out, out_size);
-    return copy_label(0, out, out_size);
+    int code = port_kbm_guide_key(context, button);
+    return code ? kbm_short_label(code) : 0;
 }
-
-static int g_label_codes[PORT_KBM_ACTION_COUNT];
-static unsigned long g_label_revision = ~0ul;
 
 PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned int out_size)
 {
-    if (out != 0 && out_size > 0)
-        out[0] = 0;
-    if (out == 0 || out_size == 0 || kbm_action < 0 || kbm_action >= PORT_KBM_ACTION_COUNT)
+    if (!out || !out_size)
         return 0;
-    const unsigned long revision = port_config_revision();
-    if (__atomic_load_n(&g_label_revision, __ATOMIC_ACQUIRE) != revision) {
-        port_kbm_bindings bindings;
-        port_config_kbm_bindings(&bindings);
-        for (int a = 0; a < PORT_KBM_ACTION_COUNT; a++) {
-            int c = bindings.codes[a][0];
-            if (c == PORT_KBM_NONE)
-                c = bindings.codes[a][1];
-            __atomic_store_n(&g_label_codes[a], c, __ATOMIC_RELAXED);
-        }
-        __atomic_store_n(&g_label_revision, revision, __ATOMIC_RELEASE);
-    }
-    int code = __atomic_load_n(&g_label_codes[kbm_action], __ATOMIC_RELAXED);
+    out[0] = 0;
+    if ((unsigned)kbm_action >= PORT_KBM_ACTION_COUNT)
+        return 0;
+    int code = __atomic_load_n(&g_action_keys[kbm_action], __ATOMIC_RELAXED);
     if (code == PORT_KBM_NONE)
         return 0;
     const char *label = kbm_short_label(code);
@@ -1301,4 +1338,3 @@ PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned 
     out[i] = 0;
     return 1;
 }
-

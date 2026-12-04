@@ -39,8 +39,22 @@ find "$build/CMakeFiles/halo3_game.dir" "$build/CMakeFiles/halo3_runtime.dir" "$
 echo "link-stage1: $(wc -l < "$out/objects.txt") objects ($target/$arch;" \
   "$(grep -c '^tu/' "$port/build/sdk-replaced-units.txt") SDK units replaced by the port left out)"
 
+opt_level=2
+if grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$build/CMakeCache.txt" 2>/dev/null; then
+  opt_level=3
+fi
+jobs=${JOBS:-8}
+has_bitcode=0
+if [ -s "$out/objects.txt" ] && grep -q 'LLVM.*bitcode' < <(file -f "$out/objects.txt" 2>/dev/null); then
+  has_bitcode=1
+fi
+
 case $target in
 windows)
+  lto_flags=()
+  if [ "$has_bitcode" = 1 ]; then
+    lto_flags=(/opt:lldlto="$opt_level" /opt:lldltojobs="$jobs" /lldltocache:"$out/lto-cache")
+  fi
   if [ "$arch" = x86_64 ]; then
     mingw=${MINGW64_LIB:-}
     if [ -z "$mingw" ]; then
@@ -51,7 +65,8 @@ windows)
     link() {  # link OUTPUT EXTRA...: msvcrt.dll and kernel32.dll through MinGW-w64 64-bit import libraries
       local output=$1; shift
       lld-link /nologo /machine:x64 /subsystem:console /entry:port_entry /nodefaultlib /demangle:no \
-        /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no /debug /out:"$output" @"$objects" "$@" \
+        /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no /debug "${lto_flags[@]}" \
+        /out:"$output" @"$objects" "$@" \
         "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a"
     }
     format=coff64; exe=$build/halo3.exe; stubs=$out/stubs.obj; stub_target=x86_64-pc-windows-msvc
@@ -62,7 +77,8 @@ windows)
     link() {  # link OUTPUT EXTRA...: msvcrt.dll and kernel32.dll through MinGW's import libraries
       local output=$1; shift
       lld-link /nologo /machine:x86 /subsystem:console /entry:port_entry /nodefaultlib /safeseh:no /demangle:no \
-        /force:multiple /largeaddressaware /debug /out:"$output" @"$objects" "$@" "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a"
+        /force:multiple /largeaddressaware /debug "${lto_flags[@]}" /out:"$output" @"$objects" "$@" \
+        "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a"
     }
     format=coff; exe=$build/halo3.exe; stubs=$out/stubs.obj; stub_target=i686-pc-windows-msvc
     objects=$out/objects.txt
@@ -76,18 +92,38 @@ windows)
 linux)
   # MS-mangled names carry `@`, which ELF linkers read as symbol versions: link renamed copies (elf-names.sh).
   # On x86_64 Linux, game/SDK objects use Win64 ms_abi so their libc/libm calls are redirected to __ms_* wrappers.
-  mkdir -p "$out/elf"
-  if [ "$arch" = x86_64 ]; then
-    ms_map=$port/sdk/runtime/ms_libc_linux64.map
-    sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -E '^(halo3_game|halo3_sdk)\.dir/' \
-      | xargs -P8 -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}" "$ms_map"
-    sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -vE '^(halo3_game|halo3_sdk)\.dir/' \
-      | xargs -P8 -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}"
+  # Under ThinLTO, MS-ABI bitcode runs through llvm-lto2 first (lto-ms-elf.sh), while host SysV bitcode links
+  # via lld ThinLTO at the final link.
+  ms_map=
+  [ "$arch" = x86_64 ] && ms_map=$port/sdk/runtime/ms_libc_linux64.map
+  if [ "$has_bitcode" = 1 ]; then
+    grep -E '/CMakeFiles/(halo3_game|halo3_sdk)\.dir/' "$out/objects.txt" > "$out/ms-objects.txt" || true
+    grep -vE '/CMakeFiles/(halo3_game|halo3_sdk)\.dir/' "$out/objects.txt" > "$out/host-objects.txt" || true
+    "$port/build/lto-ms-elf.sh" \
+      --ms-list "$out/ms-objects.txt" \
+      --host-list "$out/host-objects.txt" \
+      --out-dir "$out/lto-ms" \
+      --out-list "$out/ms-elf.txt" \
+      --cache-dir "$out/lto-cache-ms" \
+      --opt "$opt_level" \
+      --jobs "$jobs" \
+      --deny-list "$port/sdk/runtime/host-deny-linux.txt" \
+      --keep-exports 1 \
+      ${ms_map:+--ms-map "$ms_map"}
+    cat "$out/ms-elf.txt" "$out/host-objects.txt" > "$out/objects-elf.txt"
   else
-    sed "s|^$build/CMakeFiles/||" "$out/objects.txt" \
-      | xargs -P8 -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}"
+    mkdir -p "$out/elf"
+    if [ "$arch" = x86_64 ]; then
+      sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -E '^(halo3_game|halo3_sdk)\.dir/' \
+        | xargs -P"$jobs" -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}" "$ms_map"
+      sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -vE '^(halo3_game|halo3_sdk)\.dir/' \
+        | xargs -P"$jobs" -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}"
+    else
+      sed "s|^$build/CMakeFiles/||" "$out/objects.txt" \
+        | xargs -P"$jobs" -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}"
+    fi
+    sed "s|^$build/CMakeFiles/|$out/elf/|" "$out/objects.txt" > "$out/objects-elf.txt"
   fi
-  sed "s|^$build/CMakeFiles/|$out/elf/|" "$out/objects.txt" > "$out/objects-elf.txt"
   # The executable exports nothing. lld puts every executable definition a shared library refers to into .dynsym,
   # so the game's own CRT (time, rand, vsprintf, wcs*, sinf, ...) would interpose on libc for every library the
   # port dlopens (libvulkan, the ICD, libX11). The one export glibc needs is _IO_stdin_used: on i386 libc reads it
@@ -100,11 +136,17 @@ linux)
     stub_target=i686-linux-gnu
     format=elf
   fi
+  lto_link_flags=()
+  if [ "$has_bitcode" = 1 ]; then
+    mkdir -p "$out/lto-cache-host"
+    lto_link_flags=(-Wl,--thinlto-jobs="$jobs",--thinlto-cache-dir="$out/lto-cache-host",--lto-O"$opt_level",--undefined=port_stub_called)
+  fi
   link() {  # link OUTPUT EXTRA...: glibc (libdl: the Vulkan loader, port/sdk/runtime/vulkan_host_linux.c); the
             # wrapped main is port/sdk/runtime/entry_linux.c
     local output=$1; shift
     clang --target="$stub_target" -fuse-ld=lld -no-pie -o "$output" @"$objects" "$@" -lpthread -lm -ldl \
-      -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main -Wl,--version-script="$out/hide.ver"
+      -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main \
+      "${lto_link_flags[@]}" -Wl,--version-script="$out/hide.ver"
   }
   exe=$build/halo3; stubs=$out/stubs.o
   objects=$out/objects-elf.txt
@@ -120,13 +162,29 @@ grep -o 'undefined symbol: .*' "$out/trial.log" | sed 's/undefined symbol: //' |
 echo "link-stage1: $(wc -l < "$out/undefined.txt") undefined symbols"
 
 # 2. Stubs.
-xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
+if [ "$has_bitcode" = 1 ]; then
+  if [ "$target" = linux ]; then
+    # MS-ABI objects are already native ELF64; host objects are LLVM bitcode.
+    xargs -a "$out/ms-elf.txt" llvm-objdump -r > "$out/relocs.txt"
+  else
+    : > "$out/relocs.txt"
+  fi
+else
+  xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
+fi
 xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
 if [ "$target" = linux ]; then
   # Host functions glibc defines with another meaning (host-deny-linux.txt) are stubbed where the game refers to them,
   # unless a port object defines the game's meaning (port/sdk/online/winsock_offline.cpp): that definition binds.
-  awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
-    "$port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt" | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
+  {
+    awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
+      "$port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt"
+    if [ "$has_bitcode" = 1 ] && [ -s "$out/host-objects.txt" ]; then
+      xargs -a "$out/host-objects.txt" llvm-nm --undefined-only --format=just-symbols 2>/dev/null \
+        | awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } ($1 in deny) { print $1 }' \
+            "$port/sdk/runtime/host-deny-linux.txt" -
+    fi
+  } | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
   sort -u "$out/undefined.txt" "$out/denied.txt" -o "$out/undefined.txt"
   echo "link-stage1: $(wc -l < "$out/denied.txt") host functions denied"
 fi

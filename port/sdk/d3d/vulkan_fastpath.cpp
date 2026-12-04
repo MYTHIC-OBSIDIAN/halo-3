@@ -196,14 +196,6 @@ void gpu_fp_bind_group_pair(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, 
                                       vulkan_gpu_native_bind_group(set1));
 }
 
-void gpu_fp_bind_group_with_bindless(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, gpu_bind_group set0,
-                                     uint32_t dyn_count, const uint32_t *dyn_offsets)
-{
-    s_vulkan_backend *vk = vk_of(fp);
-    vulkan_cmd_bind_group_pair_native(vk, vulkan_gpu_native_pipeline(const_cast<s_gpu_pipeline *>(pipeline)),
-                                      vulkan_gpu_native_bind_group(set0), dyn_count, dyn_offsets, vk->bindless.set);
-}
-
 void gpu_fp_bind_vertex_buffer(s_gpu_fastpath *fp, uint32_t slot, s_gpu_buffer *buffer, uint64_t offset,
                                uint32_t stride)
 {
@@ -239,12 +231,12 @@ void gpu_fp_dispatch_memexport(s_gpu_fastpath *fp, uint32_t groups, const s_gpu_
     vulkan_cmd_dispatch_memexport(vk_of(fp), groups, reinterpret_cast<const s_memexport_sync_range *>(ranges), count);
 }
 
-void gpu_fp_push_xenos_v6(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const void *push_bytes,
-                          uint32_t push_size, uint32_t chunks_offset, uint32_t textures_offset)
+static void push_xenos_v6_native(s_vulkan_backend *vk, const s_vulkan_pipeline *native, const xe_push_v6 *push)
 {
-    s_vulkan_backend *vk = vk_of(fp);
-    const auto *native = vulkan_gpu_native_pipeline(const_cast<s_gpu_pipeline *>(pipeline));
-    const auto *bytes = reinterpret_cast<const uint8_t *>(push_bytes);
+    constexpr uint32_t chunks_offset = offsetof(xe_push_v6, vs_chunk_table_off);
+    constexpr uint32_t textures_offset = offsetof(xe_push_v6, vs_tex_table_off);
+    constexpr uint32_t push_size = sizeof(*push);
+    const auto *bytes = reinterpret_cast<const uint8_t *>(push);
     const auto *last = vk->pushed_bytes;
     if (vulkan_recording::command_state_known(vk) && vk->pushed_layout == native->layout &&
         vk->pushed_stages == k_vulkan_xenos_push_stages && !memcmp(last, bytes, chunks_offset)) {
@@ -257,11 +249,22 @@ void gpu_fp_push_xenos_v6(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, co
         const auto cmd = vulkan_recording::recording_command_buffer(vk, "vulkan_cmd_push_constants");
         if (cmd) {
             vk->vk.vkCmdPushConstants(cmd, native->layout, k_vulkan_xenos_push_stages, first, end - first, bytes + first);
-            memcpy(vk->pushed_bytes, bytes, push_size);
+            memcpy(vk->pushed_bytes + first, bytes + first, end - first);
         }
     } else {
-        vulkan_cmd_push_constants_inline(vk, native->layout, k_vulkan_xenos_push_stages, 0, push_size, push_bytes);
+        vulkan_cmd_push_constants_inline(vk, native->layout, k_vulkan_xenos_push_stages, 0, push_size, push);
     }
+}
+
+void gpu_fp_bind_xenos_v6(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const s_gpu_fp_dynamic_state *dynamic,
+                          const xe_push_v6 *push, gpu_bind_group set0, const uint32_t offsets[4])
+{
+    auto *vk = vk_of(fp);
+    const auto *native = vulkan_gpu_native_pipeline(const_cast<s_gpu_pipeline *>(pipeline));
+    const auto *state = dynamic ? reinterpret_cast<const s_vulkan_dynamic_state *>(dynamic->opaque) : nullptr;
+    vulkan_cmd_bind_pipeline_native(vk, native, state);
+    push_xenos_v6_native(vk, native, push);
+    vulkan_cmd_bind_group_pair_native(vk, native, vulkan_gpu_native_bind_group(set0), 4, offsets, vk->bindless.set);
 }
 
 s_gpu_fp_buffer *gpu_fp_create_upload_storage_buffer(s_gpu_fastpath *fp, uint64_t size, void **out_mapped,

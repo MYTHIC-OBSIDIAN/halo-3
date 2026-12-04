@@ -51,6 +51,10 @@ hl_stage_inputs :: proc(h: ^H) {
 				hh := hl_tmp(h, "float2", "(xe_pixel_scale.xy * 0.5) - ((float2)0.5)")
 				g = hl_tmp(h, "float2", fmt.tprintf("max(%s + %s, (float2)0.0)", g, hh))
 			}
+			if h.p.guest_grid.sampler_mask != 0 {
+				h.mask_pixel_scale = hl_tmp(h, "float", "xe_pixel_scale.x * xe_ndc_scale.w")
+				h.mask_pixel_position = hl_tmp(h, "float2", fmt.tprintf("max(%s * xe_ndc_scale.w + (xe_ndc_scale.w - 1.0) * 0.5, 0.0)", g))
+			}
 			g = hl_tmp(h, "float2", fmt.tprintf("abs(%s)", g))
 			point := hl_tmp(h, "bool", fmt.tprintf("(xe_alpha_test.z & %s) != 0u", hl_ulit(SYS_FLAG_POINT_PRIMITIVE)))
 			// Vulkan rasterizes points front-facing; the D3D12 point sprite quads (helper point GS) are too, whatever
@@ -319,6 +323,23 @@ hl_sample :: proc(h: ^H, f: ^Texture_Fetch, kind: u32, coord: string) -> string 
 		return hl_tmp(h, "float4", fmt.tprintf("%s.SampleGrad(%s, %s, %s, %s)", iv, sv, coord, gh, gv))
 	}
 	if frag && f.use_comp_lod {
+		if kind == TEX_2D && h.mask_pixel_position != "" && h.p.guest_grid.sampler_mask & (1 << fc) != 0 {
+			// Same four guest-centre samples and gradients as sample_guest_grid in io.odin.
+			phase := hl_tmp(h, "float2", fmt.tprintf("frac(%s)", h.mask_pixel_position))
+			dx := hl_tmp(h, "float2", fmt.tprintf("ddx(%s) / %s", coord, h.mask_pixel_scale))
+			dy := hl_tmp(h, "float2", fmt.tprintf("ddy(%s) / %s", coord, h.mask_pixel_scale))
+			corner := hl_tmp(h, "float2", fmt.tprintf("%s - %s.x * %s - %s.y * %s", coord, phase, dx, phase, dy))
+			gx := hl_tmp(h, "float2", fmt.tprintf("%s * exp2(%s)", dx, lod))
+			gy := hl_tmp(h, "float2", fmt.tprintf("%s * exp2(%s)", dy, lod))
+			samples: [4]string
+			points := [4]string{corner, fmt.tprintf("%s + %s", corner, dx), fmt.tprintf("%s + %s", corner, dy),
+			                    fmt.tprintf("%s + %s + %s", corner, dx, dy)}
+			for point, i in points {
+				samples[i] = hl_tmp(h, "float4", fmt.tprintf("%s.SampleGrad(%s, %s, %s, %s)", iv, sv, point, gx, gy))
+			}
+			return hl_tmp(h, "float4", fmt.tprintf("lerp(lerp(%s, %s, %s.x), lerp(%s, %s, %s.x), %s.y)",
+				samples[0], samples[1], phase, samples[2], samples[3], phase, phase))
+		}
 		if f.use_reg_lod || bias != 0 {return hl_tmp(h, "float4", fmt.tprintf("%s.SampleBias(%s, %s, %s)", iv, sv, coord, lod))}
 		return hl_tmp(h, "float4", fmt.tprintf("%s.Sample(%s, %s)", iv, sv, coord))
 	}
@@ -451,6 +472,12 @@ hl_emit_tfetch :: proc(h: ^H, in_: ^Instr) {
 		if f.op == .Get_Weights {
 			hl_store_fetch_result(h, f.dst_reg, f.dst_rel, f.dst_swz, hl_weights(h, f, coords, sizes, 2))
 			return
+		}
+		if h.mask_pixel_position != "" && h.p.guest_grid.sampler_mask & (1 << fc) != 0 {
+			xform := hl_operand_raw(h, &Operand{reg = h.p.guest_grid.xform})
+			uv := hl_tmp(h, "float2", fmt.tprintf("%s * %s.xy + %s.zw", h.mask_pixel_position, xform, xform))
+			uv = hl_tmp(h, "float2", fmt.tprintf("xe_ndc_scale.w < 1.0 ? %s : float2(%s, %s)", uv, cx, cy))
+			coords[0], coords[1] = hl_comp(uv, 0), hl_comp(uv, 1)
 		}
 		c := hl_fetch_coords(h, f, coords, sizes, 2)
 		r = hl_sample(h, f, TEX_2D, fmt.tprintf("float2(%s, %s)", c[0], c[1]))

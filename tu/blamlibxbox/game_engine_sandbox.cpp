@@ -83,6 +83,18 @@
 #include "game/game_engine_list.h"
 #include "game/game_engine_sandbox_engine.h"
 #include "game/game_engine_sandbox_dependencies.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "../../port/sdk/input/port_input.h"
+
+// A client learns a new placement's datum only when the simulation grants the grab.
+// Remember which slots were empty so a delayed or denied spawn cannot edit an existing object.
+static struct {
+  long source, player, unit, tick;
+  unsigned occupied[(NUMBEROF(((c_map_variant *)0)->objects) + 31) / 32];
+  bool pending;
+} g_keyboard_duplicate;
+#endif
+
 #include "game/game_engine_kill_handler.h"
 #include "objects/multiplayer_object_types.h"
 #include "game/game_engine_sandbox_state_types.h"
@@ -1439,6 +1451,9 @@ void game_engine_sandbox_request_object_move(long object_index, float time)
 // @address 0x26f968 ?initialize_for_new_map@c_sandbox_engine@@UBA_NXZ
 bool c_sandbox_engine::initialize_for_new_map() const
 {
+#if !defined(_XBOX) || defined(__clang__)
+  g_keyboard_duplicate.pending = false;
+#endif
   s_sandbox_globals *sandbox = &((s_game_engine_globals *)game_engine_globals)->sandbox;
   if (sandbox)
     sandbox->edited_object_properties.s_variant_multiplayer_object_properties_definition::s_variant_multiplayer_object_properties_definition();
@@ -2216,6 +2231,78 @@ static __forceinline void game_engine_sandbox_director_camera_reset(c_director *
     director->get_camera()->enable_movement(true);
   }
 }
+#if !defined(_XBOX) || defined(__clang__)
+static void sandbox_finish_keyboard_duplicate(long player_index, bool cancel)
+{
+  if (!g_keyboard_duplicate.pending)
+    return;
+  long elapsed = game_time_globals->time - g_keyboard_duplicate.tick;
+  if (cancel || player_index != g_keyboard_duplicate.player || player_get(player_index)->unit_index != g_keyboard_duplicate.unit ||
+      elapsed < 0 || elapsed > 3 * game_time_globals->ticks_per_second) {
+    g_keyboard_duplicate.pending = false;
+    return;
+  }
+  long held = game_engine_sandbox_edited_object_get(player_index);
+  if (held == NONE || held == g_keyboard_duplicate.source)
+    return;
+  g_keyboard_duplicate.pending = false;
+  object_datum *copy = object_get(held);
+  long slot = copy->map_variant_index;
+  c_map_variant &map = tls_game_engine_globals()->map_info;
+  object_datum *source = (object_datum *)object_try_and_get_and_verify_type(g_keyboard_duplicate.source, -1);
+  if (!source || slot < 0 || slot >= map.variant_object_count || source->map_variant_index == NONE ||
+      (g_keyboard_duplicate.occupied[slot / 32] & (1u << (slot % 32))))
+    return;
+  const s_variant_object_datum &original = map.objects[source->map_variant_index];
+  if (original.quota_index != map.objects[slot].quota_index)
+    return;
+  game_engine_sandbox_request_properties_change(player_index, slot, (const int *)&original.properties);
+  sandbox_update_object_position(false, held, &copy->position, &original.forward, &original.up);
+}
+
+// Reuse the palette's create request. Looking at a placement selects its palette entry,
+// including when the reticle hits its helper object. The simulation owns placement and replication.
+static void sandbox_repeat_placement(long player_index, long aimed_object)
+{
+  long held = game_engine_sandbox_edited_object_get(player_index);
+  if (held != NONE)
+    aimed_object = held;
+  if (aimed_object == NONE || g_keyboard_duplicate.pending)
+    return;
+  c_map_variant &map = tls_game_engine_globals()->map_info;
+  long variant_index = object_get(aimed_object)->map_variant_index;
+  if (variant_index < 0 || variant_index >= map.variant_object_count)
+    return;
+  long quota_index = map.objects[variant_index].quota_index;
+  if (quota_index < 0 || quota_index >= map.quota_count)
+    return;
+  const s_variant_quota &quota = map.quotas[quota_index];
+  if (quota.price < 0 || quota.placed_on_map >= quota.maximum_allowed ||
+      (quota.placed_on_map >= quota.maximum_count && map.current_budget + quota.price > map.maximum_budget))
+    return;
+  g_keyboard_duplicate.source = map.objects[variant_index].object_index;
+  if (g_keyboard_duplicate.source == NONE)
+    return;
+  g_keyboard_duplicate.player = player_index;
+  g_keyboard_duplicate.unit = player_get(player_index)->unit_index;
+  g_keyboard_duplicate.tick = game_time_globals->time;
+  memset(g_keyboard_duplicate.occupied, 0, sizeof(g_keyboard_duplicate.occupied));
+  for (long i = 0; i < map.variant_object_count; ++i)
+    if (map.objects[i].object_index != NONE)
+      g_keyboard_duplicate.occupied[i / 32] |= 1u << (i % 32);
+  g_keyboard_duplicate.pending = true;
+  if (held != NONE)
+    game_engine_sandbox_request_object_move(held, 0.0f);
+  game_engine_sandbox_editor_action action;
+  game_engine_sandbox_editor_action_clear(&action);
+  action.action = 0;
+  action.definition_index = quota.object_definition_index;
+  action.player_index = datum_index_to_absolute_index(player_index);
+  action.position = game_engine_sandbox_globals_get()->edit_position[action.player_index];
+  simulation_queue_editor_action_insert(&action);
+}
+#endif
+
 // @address 0x2700c8 game_engine_sandbox_handle_player_input
 void game_engine_sandbox_handle_player_input(const c_game_engine *unused, long player_index)
 {
@@ -2231,7 +2318,20 @@ void game_engine_sandbox_handle_player_input(const c_game_engine *unused, long p
   c_abstract_button *rotate_button = &input_state->buttons[11];
   bool ui_locked = window_manager_is_controller_input_suppressed(window_manager, (e_controller_index)controller_index);
   bool locked = !game_engine_in_round() | game_is_cooperative() | ui_locked;
-  if (edit_button->get_down_frames() >= 1) {
+#if !defined(_XBOX) || defined(__clang__)
+  const unsigned keyboard_presses = port_input_take_editor_presses(controller_index);
+  const bool key_toggle = (keyboard_presses & PORT_XINPUT_DPAD_UP) != 0;
+  const bool key_grab = (keyboard_presses & PORT_XINPUT_A) != 0;
+  const bool key_delete = (keyboard_presses & PORT_XINPUT_Y) != 0;
+  if (controller_index == _controller0 && g_keyboard_duplicate.pending) {
+    bool interrupted = key_grab || key_delete || key_toggle || grab_button->down_frames() || delete_button->down_frames() ||
+      edit_button->get_down_frames() || input_state->buttons[12].down_frames();
+    sandbox_finish_keyboard_duplicate(player_index, locked || interrupted || !game_engine_sandbox_is_player_in_edit_mode(player_index));
+  }
+#else
+  const bool key_toggle = false, key_grab = false, key_delete = false;
+#endif
+  if (edit_button->get_down_frames() >= 1 || key_toggle) {
     if (network_life_cycle_squad_local_peer_is_leader() || g_sandbox_editor_variant->m_edit_mode != 1) {
       edit_button->latch();
       if (!locked && player->unit_index != -1) {
@@ -2245,7 +2345,11 @@ void game_engine_sandbox_handle_player_input(const c_game_engine *unused, long p
   }
   if (game_engine_sandbox_is_player_in_edit_mode(player_index)) {
     long held_object_index = game_engine_sandbox_globals_get()->handle_slots[datum_index_to_absolute_index(player_index)];
-    if (!game_engine_sandbox_player_is_editing(player_index) && grab_button->down_frames() >= 1 && !locked && held_object_index != -1) {
+#if !defined(_XBOX) || defined(__clang__)
+    if ((keyboard_presses & k_kbm_repeat_placement) && !locked)
+      sandbox_repeat_placement(player_index, held_object_index);
+#endif
+    if (!game_engine_sandbox_player_is_editing(player_index) && (grab_button->down_frames() >= 1 || key_grab) && !locked && held_object_index != -1) {
       grab_button->latch();
       game_engine_sandbox_editor_action action;
       game_engine_sandbox_editor_action_clear(&action);
@@ -2260,6 +2364,8 @@ void game_engine_sandbox_handle_player_input(const c_game_engine *unused, long p
         bool moved = false;
         object_datum *object = object_get(object_index);
         unsigned long grab_frames = grab_button->down_frames();
+        if (key_grab)
+          grab_frames = 1;
         if (grab_frames || rotate_button->down_frames()) {
           if (!locked) {
             if (grab_frames >= 1) {
@@ -2289,8 +2395,13 @@ void game_engine_sandbox_handle_player_input(const c_game_engine *unused, long p
       game_engine_sandbox_director_camera_reset(director);
     }
     if ((held_object_index != -1 || game_engine_sandbox_player_is_editing(player_index)) &&
-      delete_button->down_frames() >= 1 && !locked) {
+      (delete_button->down_frames() >= 1 || key_delete) && !locked) {
       long object_index = held_object_index == -1 ? game_engine_sandbox_edited_object_get(player_index) : held_object_index;
+#if !defined(_XBOX) || defined(__clang__)
+      // A duplicate can overlap its source. Delete acts on the placement in the mouse grab.
+      if (key_delete && game_engine_sandbox_player_is_editing(player_index))
+        object_index = game_engine_sandbox_edited_object_get(player_index);
+#endif
       long editor_index = get_player_who_is_editing_object(object_index);
       if (object_index != -1 && (editor_index == -1 || editor_index == player_index)) {
         object_datum *object = object_get(object_index);

@@ -22,6 +22,7 @@ modules:
   - name: halo3-pc-port
     buildsystem: simple
     build-commands:
+      - install -Dm644 recomplauncher.json /app/recomplauncher.json
       - install -Dm755 halo3-launcher /app/bin/halo3-launcher
       - install -Dm755 halo3          /app/bin/halo3
       - install -Dm755 xiso           /app/bin/xiso
@@ -31,6 +32,7 @@ modules:
       - install -Dm755 import-profile   /app/bin/import-profile
       - install -Dm644 pipeline_keys.bin /app/bin/pipeline_keys.bin
       - install -Dm644 fonts/halo3.otf /app/bin/fonts/halo3.otf
+      - install -Dm644 fonts/halo3_body.otf /app/bin/fonts/halo3_body.otf
       - if [ -f fonts/D-DIN.ttf ]; then install -m644 fonts/D-DIN.ttf fonts/COPYING.txt /app/bin/fonts/; fi
       - install -Dm644 VERSION        /app/share/halo3/VERSION
       - install -Dm644 SHADER_ABI     /app/share/halo3/SHADER_ABI

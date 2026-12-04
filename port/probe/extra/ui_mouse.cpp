@@ -3,7 +3,9 @@
 #include "interface/c_gui_list_item_widget.h"
 #include "interface/c_gui_list_widget.h"
 #include "interface/c_gui_screen_widget.h"
+#include "interface/c_gui_text_widget.h"
 #include "interface/event_manager_types.h"
+#include "interface/gui_roster_data.h"
 #include "interface/gui_screens/start_menu/gui_screen_start_menu.h"
 #include "interface/gui_screens/start_menu/start_menu_string_ids.h"
 #include "interface/gui_widget_hierarchy.h"
@@ -12,14 +14,17 @@
 #include "interface/user_interface_text_render.h"
 #include "interface/user_interface_clock.h"
 #include "interface/user_interface_window_manager.h"
+#include "interface/user_interface_text_render.h"
 #include "memory/tls_globals.h"
 #include "rasterizer/rasterizer.h"
 #include "rasterizer/rasterizer_render_globals_types.h"
+#include "text/draw_string_types.h"
 #include "text/font_cache_types.h"
 
 #include "d3d/vulkan_device.h"
 #include "input/pointer_viewport.h"
-#include "input/port_input.h"
+#include "port_start_menu_settings.h"
+#include "input/input_abstraction_keyboard.h"
 #include "xam/guide.h"
 #include "xam/xam_ui.h"
 
@@ -71,12 +76,77 @@ bool contains(c_gui_widget *widget, const pointer_hit &hit)
     return u >= 0 && u < 1 && v >= 0 && v < 1;
 }
 
-// Some retail rows are only an anchor (the Main Menu's has zero width). The
-// visible text/bitmap skin is part of that row's hit area. A nested list starts
-// its own ownership, so its artwork cannot select the outer item.
-c_gui_list_item_widget *find_row(c_gui_widget *widget, const pointer_hit &hit, c_gui_list_item_widget *owner = nullptr)
+// The retail button skin is one stretched bitmap behind one or more labels.
+// Its focus animation fades the bar out on unselected rows, but its footprint
+// is the same target before and after focus. Compound and nested skins have
+// their own artwork.
+c_gui_widget *row_face(c_gui_list_item_widget *item)
 {
-    if (!widget->get_enabled() || !widget->should_render(nullptr))
+    c_gui_widget *bitmap = nullptr, *nameplate = nullptr;
+    int bitmap_count = 0;
+    bool has_label = false;
+    for (auto *child = item->get_children(); child; child = child->get_next()) {
+        if (child->get_type() == _gui_text_widget) {
+            has_label = true;
+        } else if (child->get_type() == _gui_bitmap_widget) {
+            bitmap = child;
+            ++bitmap_count;
+            if (child->get_name() == _roster_data_column_base_color && child->should_render(nullptr))
+                nameplate = child;
+        } else {
+            return nullptr;
+        }
+    }
+    if (nameplate)
+        return nameplate; // the stable player row behind the emblem and status artwork
+    if (!has_label || bitmap_count != 1 || bitmap->get_name() || !bitmap->should_render(nullptr) ||
+        !(bitmap->get_core_definition()->flags & 8))
+        return nullptr;
+    auto *focused = bitmap->get_widget_animation_definition(_animation_state_focused_ambient);
+    return focused && focused != bitmap->get_widget_animation_definition(_animation_state_unfocused_ambient) ? bitmap : nullptr;
+}
+
+// For a label without a backplate, measure the string in the responding
+// viewport, with the same scale, alignment and clipping as the text draw.
+bool contains_text(c_gui_text_widget *label, const pointer_hit &hit)
+{
+    s_gui_text_widget_extra_large_render_data data;
+    label->assemble_render_data(&data, &hit.viewport, _controller0, true, true, true);
+    if (!data.text[0] || !(data.color >> 24))
+        return false;
+    c_user_interface_draw_string draw;
+    draw.set_font(static_cast<e_font_id>(data.font));
+    draw.m_initial_line = data.shadow_style;
+    draw.m_style = static_cast<e_text_style>(data.style);
+    draw.m_justification = static_cast<e_text_justification>(data.justification);
+    draw.m_flags.set(c_draw_string::_text_flag_wrap_horizontally, data.wrap_horizontally);
+    draw.m_flags.set(c_draw_string::_text_flag_align_bottom, data.align_vertically);
+    draw.m_bounds = data.bounds;
+    draw.m_clip_bounds = data.clip_bounds;
+    draw.set_scale(data.scale);
+    draw.m_tab_count = data.tab_count;
+    memcpy(draw.m_tab_stops, data.tabs, data.tab_count * sizeof(data.tabs[0]));
+
+    real_point2d point = hit.point;
+    if (data.rotation != 0.0f) {
+        const auto *state = label->get_animated_state();
+        const float ox = data.rotation_origin.x - hit.viewport.x0, oy = data.rotation_origin.y - hit.viewport.y0;
+        const float dx = point.x - ox, dy = point.y - oy;
+        point.x = ox + state->rotation_cosine * dx + state->rotation_sine * dy;
+        point.y = oy - state->rotation_sine * dx + state->rotation_cosine * dy;
+    }
+    if (point.x < data.clip_bounds.x0 || point.x >= data.clip_bounds.x1 ||
+        point.y < data.clip_bounds.y0 || point.y >= data.clip_bounds.y1)
+        return false;
+    c_font_cache cache;
+    rectangle2d ink;
+    return draw.compute_wchar_string_bounds(&cache, data.text, &ink, nullptr) &&
+        point.x >= ink.x0 && point.x < ink.x1 && point.y >= ink.y0 && point.y < ink.y1;
+}
+
+c_gui_list_item_widget *find_row(c_gui_widget *widget, const pointer_hit &hit, bool inspect_locked = false, c_gui_list_item_widget *owner = nullptr)
+{
+    if ((!inspect_locked && !widget->get_enabled()) || !widget->should_render(nullptr))
         return nullptr;
     const auto type = widget->get_type();
     if (type == _gui_list_widget) {
@@ -93,17 +163,24 @@ c_gui_list_item_widget *find_row(c_gui_widget *widget, const pointer_hit &hit, c
             index + list->get_scroll_position() >= list->get_selectable_item_count())
             return nullptr;
         owner = list->has_active_submenu() ? nullptr : item;
+        if (owner) {
+            if (auto *face = row_face(item))
+                return item->get_animated_state()->color.alpha > 0.0f && contains(face, hit) ? item : nullptr;
+        }
     }
     for (auto *child = widget->get_children(); child; child = child->get_next()) {
         // Nested screens have their own window-manager stack entry and input ownership.
         if (child->get_type() == _gui_screen_widget)
             continue;
-        if (auto *item = find_row(child, hit, owner))
+        if (auto *item = find_row(child, hit, inspect_locked, owner))
             return item;
     }
-    if (owner && (type == _gui_list_item_widget || type == _gui_bitmap_widget || type == _gui_text_widget) &&
-        widget->get_animated_state()->color.alpha > 0.0f && contains(widget, hit))
-        return owner;
+    if (owner && widget->get_animated_state()->color.alpha > 0.0f) {
+        if (type == _gui_bitmap_widget && contains(widget, hit))
+            return owner;
+        if (type == _gui_text_widget && contains_text(static_cast<c_gui_text_widget *>(widget), hit))
+            return owner;
+    }
     return nullptr;
 }
 
@@ -113,8 +190,8 @@ void controller_event(e_event_type type, e_controller_component component)
     g_window_manager.handle_global_controller_event(&event);
 }
 
-// Start/Pause displays one tab title. Its parent screen owns that horizontal list
-// while the current pane receives controller messages.
+// The parent owns the tab selection. Each root pane draws the title of the
+// other tab in its header. The parent's sidebar is behind the profile strip.
 bool handle_tab_title(c_gui_screen_widget *screen, const pointer_hit &hit, port_ui_mouse_action action)
 {
     auto *parent = screen->get_parent_screen();
@@ -124,11 +201,17 @@ bool handle_tab_title(c_gui_screen_widget *screen, const pointer_hit &hit, port_
     if (!start->m_root_pane_shown || start->m_breadcrumbs.count() != 1)
         return false;
     auto *tabs = start->get_child_list_widget(_start_menu_string_start_menu_sidebar);
-    if (!tabs || !tabs->get_data() || !find_row(tabs, hit))
+    if (!tabs || !tabs->get_data())
         return false;
-    const bool next = action == port_ui_mouse_choose
-        ? tabs->get_data()->get_next_element_handle(tabs->get_focused_element_handle()) != -1
-        : action == port_ui_mouse_down;
+    const bool on_game = tabs->get_focused_element_handle() == _start_menu_sidebar_game;
+    constexpr long top_menu_display_item1 = 0x1010d;
+    long title_name = on_game ? top_menu_display_item1 : start_menu_get_game_screen_name();
+    if (title_name == -1)
+        title_name = _start_menu_string_top_menu_display_item0;
+    auto *title = screen->get_child_text_widget(title_name);
+    if (!title || !title->should_render(nullptr) || !contains_text(title, hit))
+        return false;
+    const bool next = action == port_ui_mouse_choose ? on_game : action == port_ui_mouse_down;
     controller_event(next ? _event_type_tab_right : _event_type_tab_left,
                      next ? _controller_component_dpad_right : _controller_component_dpad_left);
     return true;
@@ -198,6 +281,8 @@ bool handle_legend(c_gui_screen_widget *screen, const pointer_hit &hit)
 
 bool handle_pointer(c_gui_screen_widget *screen, e_window_index window, const port_ui_mouse_event &event)
 {
+    if (port_settings_listening(screen->get_screen_index()))
+        return true;
     if (event.action == port_ui_mouse_back) {
         controller_event(_event_type_button_press, _controller_component_button_b);
         return true;
@@ -213,7 +298,7 @@ bool handle_pointer(c_gui_screen_widget *screen, e_window_index window, const po
     auto *focused = screen->get_focused_widget();
     auto *list = focused ? gui_widget_get_parent_list_widget(focused) : nullptr;
     auto *root = list && list->is_submenu() ? static_cast<c_gui_widget *>(list) : screen;
-    auto *item = inside ? find_row(root, hit) : nullptr;
+    auto *item = inside ? find_row(root, hit, port_settings_is_pane(screen->get_name())) : nullptr;
     if (!item && inside && root == screen && event.action != port_ui_mouse_move && handle_tab_title(screen, hit, event.action))
         return true;
     if (item && focused != item) {
@@ -251,12 +336,8 @@ void port_ui_mouse_tick()
 {
     e_window_index window = _console_window;
     c_gui_screen_widget *screen = nullptr;
-    if (g_window_manager.m_active_screens && !guide_showing() && !port_xam_ui_showing()) {
-        if (tls_game_globals() && tls_player_mapping_globals())
-            screen = g_window_manager.get_responding_screen(_controller0, &window);
-        else
-            screen = g_window_manager.get_responding_screen_in_window(_controller0, window);
-    }
+    if (!guide_showing() && !port_xam_ui_showing())
+        screen = input_abstraction_keyboard_screen(&window);
     port_input_set_ui_cursor_mode(screen != nullptr);
 
     // Messages are consumed at the next UI update. Keep subsequent actions ordered and

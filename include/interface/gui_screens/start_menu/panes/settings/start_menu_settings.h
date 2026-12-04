@@ -30,6 +30,10 @@ public:
         m_automatic_button_key = NONE;
     }
     virtual ~c_start_menu_settings() {}
+#if !defined(_XBOX) || defined(__clang__)
+    virtual void initialize_datasource();
+    virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
+#endif
     virtual void initialize();
     virtual void update(unsigned long current_milliseconds);
     virtual bool handle_list_item_chosen(
@@ -37,6 +41,9 @@ public:
 
 protected:
     virtual bool controller_event_should_go_to_parent(const c_controller_input_message *message) { return true; }
+#if !defined(_XBOX) || defined(__clang__)
+    bool m_pc_defaults_restored;
+#endif
 };
 
 struct s_gui_start_menu_settings_screenshots : c_start_menu_pane_screen_widget

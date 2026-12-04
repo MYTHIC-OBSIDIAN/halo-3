@@ -1264,8 +1264,13 @@ static __forceinline float render_player_view_distance3d(const real_point3d *a, 
 extern "C" bool render_texture_camera_try_and_get(long camera_type, s_render_texture_camera *camera, c_player_view *player_view)
 {
     s_render_texture_camera_globals *globals = g_render_texture_camera_globals;
+#if !defined(_XBOX) || defined(__clang__)
+    const short width = (short)(globals->width > 0 ? globals->width : 384);
+    const short height = (short)(globals->height > 0 ? globals->height : 384);
+#else
     const short width = 384;
     const short height = 384;
+#endif
     camera->width = width;
     camera->height = height;
     camera->vertical_field_of_view = globals->field_of_view;
@@ -1567,6 +1572,18 @@ static __forceinline s_dynamic_render_target *render_player_view_get_dynamic_tar
 static __forceinline long render_player_view_get_frame_texture_target(long target_type, long width, long height, char *name)
 {
     long target_index = g_dynamic_render_target_indices[target_type];
+#if !defined(_XBOX) || defined(__clang__)
+    if (target_index != -1) {
+        s_dynamic_render_target *target = render_player_view_get_dynamic_target(target_index);
+        long current_width = 0, current_height = 0;
+        if (target && target->accumulation_texture.get_width_height(0, &current_width, &current_height) &&
+            (current_width != width || current_height != height)) {
+            return c_dynamic_render_targets::allocate_target(
+                (e_render_target_type)target_type, width, height, target_index, c_render_globals::get_frame_index(), name);
+        }
+        return target_index;
+    }
+#endif
     return target_index != -1
         ? target_index
         : c_dynamic_render_targets::allocate_target((e_render_target_type)target_type, width, height, -1, c_render_globals::get_frame_index(), name);
@@ -1601,7 +1618,12 @@ void c_player_view::create_frame_textures(long view_index)
         s_render_texture_camera_globals *globals = g_render_texture_camera_globals;
         if (globals->enabled && globals->dynamic_lights && target_type == _render_target_type_texture_camera)
         {
+#if !defined(_XBOX) || defined(__clang__)
+            long target_index = render_player_view_get_frame_texture_target(
+                target_type, globals->width > 0 ? globals->width : 384, globals->height > 0 ? globals->height : 384, "texture camera");
+#else
             long target_index = render_player_view_get_frame_texture_target(target_type, 384, 384, "texture camera");
+#endif
             if (target_index != -1)
             {
                 rectangle2d bounds;

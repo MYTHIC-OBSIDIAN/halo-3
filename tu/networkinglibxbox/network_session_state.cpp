@@ -4,6 +4,11 @@
 #include "networking/session/network_session_local_state_types.h"
 #include "networking/online/online_managed_session_types.h"
 #include <xtl.h>
+#if !defined(_XBOX) || defined(__clang__)
+#include "simulation/simulation_globals.h"
+#include "simulation/simulation_watcher_types.h"
+#include "simulation/simulation_world_types.h"
+#endif
 #include "networking/session/network_session_peer_state_types.h"
 #include "networking/network_observer_owner_types.h"
 #include "memory/tls_globals.h"
@@ -529,6 +534,9 @@ void c_network_session::idle_host_reestablish()
     unsigned short status[8];
     s_network_session_state_host_reestablish *state = (s_network_session_state_host_reestablish *)((char *)&m_local_state_data);
     bool reestablished = false;
+#if !defined(_XBOX) || defined(__clang__)
+    bool election_acknowledged = false;
+#endif
     managed_session_get_status(status, m_managed_session_index);
     if (state->phase != 1)
     {
@@ -538,6 +546,9 @@ void c_network_session::idle_host_reestablish()
             unsigned long notmask = ~state->reestablishment_mode;
             if (((state->acknowledged_peer_mask | state->left_peer_mask) & notmask) == (m_session_membership.get_peer_valid_mask() & notmask))
             {
+#if !defined(_XBOX) || defined(__clang__)
+                election_acknowledged = state->use_election;
+#endif
                 reestablished = true;
                 state->phase = 0;
             }
@@ -588,6 +599,18 @@ void c_network_session::idle_host_reestablish()
             initiate_leave_protocol(false);
             return;
         }
+#if !defined(_XBOX) || defined(__clang__)
+        // The survivors accepted this host. Resume their match while host-quality probes refill.
+        // A later normal host reassessment can still choose a better machine.
+        const c_simulation_world *world = g_simulation_globals.world;
+        if (election_acknowledged && m_session_membership.get_peer_count() > 1 &&
+            get_session_parameters()->m_parameters.session_mode.get() == _network_session_mode_in_game &&
+            g_simulation_globals.initialized && !g_simulation_globals.aborted &&
+            g_simulation_globals.watcher && g_simulation_globals.watcher->get_session() == this &&
+            world && world->is_distributed() && world->attached_to_map() && world->get_next_update_number() > 0 &&
+            !network_session_membership_is_synchronized(&m_session_membership))
+            return;
+#endif
         if (use_election)
             change_local_state_host_handoff(-1, false, false, false);
     }

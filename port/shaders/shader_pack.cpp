@@ -71,6 +71,7 @@ struct s_shader_pack {
     // version 3 (shader_pack_is_xenos): its own header and tables; `header` then points at v2_view, a version 2 header
     // with the module table and blob only, so the version 2 API sees a pack without shaders
     uint32_t version;
+    e_shader_pack_mask_grid mask_grid;
     s_shader_pack_file_header v2_view;
     const s_shader_pack_file_header_v3 *xheader;
     uint32_t module_format; // SHADER_PACK_MODULE_FORMAT_SPIRV, or _DXIL (version 4: s_shader_pack_file_header_v4)
@@ -278,6 +279,7 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (i > 0 && pack->xenos_rect_gs[i - 1].locations >= pack->xenos_rect_gs[i].locations))
             return fail("shader pack: bad rectangle-list geometry shader table");
     }
+    pack->mask_grid = k_shader_pack_mask_grid_display;
     for (uint32_t i = 0; i < h->xenos_count; ++i) {
         const s_shader_pack_file_xenos &x = pack->xenos[i];
         if (x.module_index >= h->module_count || x.stage > k_shader_pack_stage_pixel || x.name_offset >= h->string_size ||
@@ -288,6 +290,12 @@ bool validate_v3(s_shader_pack *pack, uint32_t version)
             (x.model != k_shader_pack_xenos_vertex && x.model != k_shader_pack_xenos_tess_eval &&
              x.model != k_shader_pack_xenos_fragment && x.model != k_shader_pack_xenos_compute))
             return fail("shader pack: bad xenos entry");
+        if (x.stage == k_shader_pack_stage_pixel) {
+            if (!(x.flags & k_shader_pack_xenos_guest_grid_masks))
+                pack->mask_grid = k_shader_pack_mask_grid_none;
+            else if (!(x.flags & k_shader_pack_xenos_display_grid_masks) && pack->mask_grid == k_shader_pack_mask_grid_display)
+                pack->mask_grid = k_shader_pack_mask_grid_texture_camera;
+        }
     }
     if (abi6 && !validate_v6_metadata(pack, *(const s_shader_pack_file_header_v3_abi6 *)pack->data))
         return false;
@@ -1009,6 +1017,16 @@ void shader_pack_apply_gathers(const s_shader_pack_file_gather *gathers, uint32_
 
 
 // ---- version 3 ----
+
+int shader_pack_supports_hd_texture_camera(const s_shader_pack *pack)
+{
+    return shader_pack_mask_grid(pack) >= k_shader_pack_mask_grid_texture_camera;
+}
+
+e_shader_pack_mask_grid shader_pack_mask_grid(const s_shader_pack *pack)
+{
+    return pack ? pack->mask_grid : k_shader_pack_mask_grid_none;
+}
 
 int shader_pack_is_xenos(const s_shader_pack *pack)
 {

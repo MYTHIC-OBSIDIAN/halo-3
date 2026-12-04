@@ -198,7 +198,6 @@ static struct {
     // A bit per virtual key: the keys down, and those down when the in-game guide closed (the Escape that closed it, the
     // Enter that chose Resume Game): their auto-repeats are not the game's, until let go.
     unsigned char keys_down[32], keys_held_over[32];
-    int drop_char;      // the binding capture took the last key press: the character it types is not the guide's
     int wheel_residual; // wheel motion short of a notch (120), kept for the next (smooth-scrolling wheels)
     void *instance;
     void *window;
@@ -347,13 +346,7 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
         key_bit_set(g_w.keys_down, vk, down);
         if (!down)
             key_bit_set(g_w.keys_held_over, vk, 0);
-        if (down)
-            g_w.drop_char = 0;
         if (g_w.guide) {
-            if (down && !repeat && guide_capture(key_of(vk, l))) {
-                g_w.drop_char = 1; // the character this press types (WM_CHAR, next) is the capture's too
-                return 1;
-            }
             // the guide's keys with Alt held too, as on Linux; other system keys (Alt+F4) stay the system's; a release
             // goes to both (nothing held before it opened stays down)
             const int guide_key = guide_host_virtual_key(vk, shift);
@@ -381,10 +374,6 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
         return 1;
     }
     case W_WM_CHAR: {
-        if (g_w.drop_char) {
-            g_w.drop_char = 0;
-            return 1;
-        }
         if (!g_w.guide)
             return 0;
         const unsigned int ch = (unsigned int)w;
@@ -395,33 +384,28 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
     }
     case W_WM_LBUTTONDOWN: case W_WM_LBUTTONUP:
         if (message == W_WM_LBUTTONDOWN && g_w.guide) {
-            if (!guide_capture(PORT_KBM_MOUSE(k_port_mouse_left)))
-                guide_pointer_press(1, l);
+            guide_pointer_press(1, l);
         } else {
             port_input_mouse_button(k_port_mouse_left, message == W_WM_LBUTTONDOWN);
         }
         return 1;
     case W_WM_RBUTTONDOWN: case W_WM_RBUTTONUP:
         if (message == W_WM_RBUTTONDOWN && g_w.guide) {
-            if (!guide_capture(PORT_KBM_MOUSE(k_port_mouse_right)))
-                guide_pointer_press(3, l);
+            guide_pointer_press(3, l);
         } else {
             port_input_mouse_button(k_port_mouse_right, message == W_WM_RBUTTONDOWN);
         }
         return 1;
     case W_WM_MBUTTONDOWN: case W_WM_MBUTTONUP:
         if (message == W_WM_MBUTTONDOWN && g_w.guide) {
-            if (!guide_capture(PORT_KBM_MOUSE(k_port_mouse_middle)))
-                guide_pointer_press(2, l);
+            guide_pointer_press(2, l);
         } else {
             port_input_mouse_button(k_port_mouse_middle, message == W_WM_MBUTTONDOWN);
         }
         return 1;
     case W_WM_XBUTTONDOWN: case W_WM_XBUTTONUP: {
         const enum e_port_mouse_button button = ((w >> 16) & 0xffff) == 1 ? k_port_mouse_4 : k_port_mouse_5;
-        if (message == W_WM_XBUTTONDOWN && g_w.guide)
-            guide_capture(PORT_KBM_MOUSE(button)); // (the guide has no use for them otherwise)
-        else
+        if (message != W_WM_XBUTTONDOWN || !g_w.guide)
             port_input_mouse_button(button, message == W_WM_XBUTTONDOWN);
         return 1;
     }
@@ -438,8 +422,6 @@ static int handle_input(unsigned int message, w_wparam w, w_lparam l, int shift,
             port_input_mouse_wheel(notches);
             return 1;
         }
-        if (delta != 0 && guide_capture(delta > 0 ? PORT_KBM_WHEEL_UP : PORT_KBM_WHEEL_DOWN))
-            return 1;
         // the pointer in screen coordinates; the pane under it scrolls
         if (positioned)
             guide_ingame_pointer(GUIDE_POINTER_WHEEL, delta > 0 ? -1 : 1, (int)point.x, (int)point.y,
@@ -769,17 +751,47 @@ static void window_mode_apply(int mode)
         return;
     if (g_w.mode == PORT_WINDOW_MODE_WINDOWED)
         g_w.GetWindowRect(g_w.window, &g_w.windowed);
+    w_monitor_info monitor;
+    __builtin_memset(&monitor, 0, sizeof(monitor));
+    monitor.cbSize = sizeof(monitor);
+    void *handle = g_w.MonitorFromWindow(g_w.window, W_MONITOR_DEFAULTTONEAREST);
+    const int has_monitor = handle != 0 && g_w.GetMonitorInfoA(handle, &monitor);
     w_rect place = g_w.windowed;
     unsigned long style = W_WS_OVERLAPPEDWINDOW | W_WS_VISIBLE;
     if (mode != PORT_WINDOW_MODE_WINDOWED) {
-        w_monitor_info monitor;
-        __builtin_memset(&monitor, 0, sizeof(monitor));
-        monitor.cbSize = sizeof(monitor);
-        void *handle = g_w.MonitorFromWindow(g_w.window, W_MONITOR_DEFAULTTONEAREST);
-        if (handle == 0 || !g_w.GetMonitorInfoA(handle, &monitor))
+        if (!has_monitor)
             return;
         place = mode == PORT_WINDOW_MODE_FULLSCREEN ? monitor.rcMonitor : monitor.rcWork;
         style = W_WS_POPUP | W_WS_VISIBLE;
+    } else if (has_monitor) {
+        const long work_w = monitor.rcWork.right - monitor.rcWork.left;
+        const long work_h = monitor.rcWork.bottom - monitor.rcWork.top;
+        const long cur_w = place.right - place.left;
+        const long cur_h = place.bottom - place.top;
+        if (work_w > 0 && work_h > 0 && (cur_w >= work_w || cur_h >= work_h)) {
+            const long cap_w = (work_w * 4) / 5;
+            const long cap_h = (work_h * 4) / 5;
+            long cw = cur_w > 0 ? cur_w : work_w;
+            long ch = cur_h > 0 ? cur_h : work_h;
+            if ((long long)cw * cap_h > (long long)cap_w * ch) {
+                ch = (long)(((long long)ch * cap_w + cw / 2) / cw);
+                cw = cap_w;
+            } else {
+                cw = (long)(((long long)cw * cap_h + ch / 2) / ch);
+                ch = cap_h;
+            }
+            if (cw < 320) cw = 320;
+            if (ch < 200) ch = 200;
+            w_rect framed = { 0, 0, cw & ~1L, ch & ~1L };
+            g_w.AdjustWindowRect(&framed, W_WS_OVERLAPPEDWINDOW, 0);
+            const long fw = framed.right - framed.left;
+            const long fh = framed.bottom - framed.top;
+            place.left = monitor.rcWork.left + (work_w - fw) / 2;
+            place.top = monitor.rcWork.top + (work_h - fh) / 2;
+            place.right = place.left + fw;
+            place.bottom = place.top + fh;
+            g_w.windowed = place;
+        }
     }
     g_w.SetWindowLongA(g_w.window, W_GWL_STYLE, (long)style);
     g_w.SetWindowPos(g_w.window, 0, (int)place.left, (int)place.top, (int)(place.right - place.left),
@@ -788,7 +800,7 @@ static void window_mode_apply(int mode)
     g_w.mode = mode;
 }
 
-// The mode halo3.ini (or HALO3_WINDOW_MODE) asks for now, once the settings changed (Guide > Settings): handed to
+// The mode halo3.ini (or HALO3_WINDOW_MODE) asks for now, once the settings changed (Start Menu > Settings): handed to
 // the window thread, which owns the window's style and place.
 static void window_mode_follow(void)
 {

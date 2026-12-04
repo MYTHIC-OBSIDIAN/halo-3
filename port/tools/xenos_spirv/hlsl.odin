@@ -47,6 +47,7 @@ H :: struct {
 	indent:     int,
 	tmp:        int,
 	n_regs:     u32,
+	mask_pixel_position, mask_pixel_scale: string,
 	reg_array:  bool, // aL-relative temp addressing: `float4 r[64]`, else r0..rN
 	int_defs:   map[u32]u32,
 	tex:        map[u32]bool,
@@ -257,13 +258,14 @@ hl_profile :: proc(m: Exec_Model) -> string {
 }
 
 // One-call entry, as translate_shader.
-translate_shader_hlsl :: proc(object: []u8, physical: []u8, stage: Stage, allocator := context.allocator) -> HLSL_Result {
+translate_shader_hlsl :: proc(object: []u8, physical: []u8, stage: Stage, allocator := context.allocator, guest_grid: Guest_Grid = {}) -> HLSL_Result {
 	c, perr := container_parse(object, physical, stage, allocator)
 	if perr != .None {return HLSL_Result{error = "container"}}
 	defer container_destroy(&c)
 	p, ok := program_build(&c, allocator)
 	defer program_destroy(&p)
 	if !ok {return HLSL_Result{error = p.error}}
+	p.guest_grid = guest_grid
 	return translate_hlsl(&c, &p, allocator)
 }
 

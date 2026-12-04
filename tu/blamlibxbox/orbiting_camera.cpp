@@ -14,6 +14,9 @@
 #include "camera/observer.h"
 #include "camera/camera_globals.h"
 #include "input/input_abstraction.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "input/input_abstraction_keyboard.h"
+#endif
 #include "input/input_abstraction_types.h"
 #include "interface/user_interface_controller.h"
 #include "camera/orbiting_camera.h"
@@ -110,8 +113,13 @@ void c_orbiting_camera::update(long user_index, float seconds, s_observer_comman
             float scale = (float)pow((double)camera_globals->boost_scale, (double)input_state->buttons[0].down_amount());
             if (m_orientation_enabled)
             {
-                m_angles.yaw += input_state->look.i * h_scale * seconds;
-                m_angles.pitch += input_state->look.j * v_scale * seconds;
+#if !defined(_XBOX) || defined(__clang__)
+                if (!input_abstraction_apply_camera_mouse(controller_index, &m_angles, 1.0f))
+#endif
+                {
+                    m_angles.yaw += input_state->look.i * h_scale * seconds;
+                    m_angles.pitch += input_state->look.j * v_scale * seconds;
+                }
                 make_valid_real_euler_angles2d(&m_angles);
             }
             if (m_movement_enabled)

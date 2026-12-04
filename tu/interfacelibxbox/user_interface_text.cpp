@@ -67,16 +67,21 @@ enum { k_number_of_users = 4 };
 #if !defined(_XBOX) || defined(__clang__)
 #include "../../port/sdk/input/port_input.h"
 #include "input/input_abstraction.h"
+#include "../../port/sdk/input/kbm_glyph.h"
 
 static inline bool user_interface_kbm_prompts_active(long user_index)
 {
-    return (user_index == 0 || user_index == -1) && port_input_last_source_is_kbm() != 0;
+    return (user_index == -1 || user_index == controller_get(_controller0)->user_index) && port_input_last_source_is_kbm() != 0;
 }
 
 static bool format_kbm_literal(const char *label, wchar_t *out, long cap)
 {
-    if (!label || !label[0] || cap < 4)
-        return false;
+    if (!label || !label[0]) {
+        if (cap < 8) return false;
+        ustrnzcpy(out, L"Unbound", cap);
+        return true;
+    }
+    if (cap < 4) return false;
     long pos = 0;
     out[pos++] = L'[';
     for (const char *s = label; *s && pos < cap - 2; ++s)
@@ -100,49 +105,6 @@ static int g_kbm_glyphs_mode = 0; // c_gui_text_widget: 1 a menu's text, 2 a con
 void user_interface_kbm_glyphs_mode(int mode) { g_kbm_glyphs_mode = mode; }
 static bool kbm_wcs_contains_ci(const wchar_t *haystack, const char *needle);
 
-// The binding a static button glyph (the controller's A, LB, ...) stands for in play, where the player is now (Forge's
-// monitor has bindings of its own): one that presses that controller button itself (the D-pad's, Forge's Drop / Pick Up
-// on A), else the first of controller 0's actions its button preset puts on that button (s_gamepad_input_preferences::
-// buttons) that a binding presses there.
-static int kbm_action_for_gamepad_button(long gamepad_button, unsigned short xinput_button)
-{
-    const unsigned context = port_input_keyboard_context();
-    for (int kbm = 0; kbm < PORT_KBM_ACTION_COUNT && xinput_button; kbm++)
-        if ((port_kbm_action_contexts(kbm) & context) && port_kbm_action_role(kbm) == PORT_KBM_ROLE_CONTROLLER &&
-            port_kbm_action_controller_button(kbm) == xinput_button)
-            return kbm;
-    const unsigned char *buttons = input_abstraction_globals.look_settings[0].preferences.buttons;
-    for (long action = 0; action < k_input_action_count; action++) {
-        if (buttons[action] != gamepad_button)
-            continue;
-        if (action == PORT_HALO_ACTION_RELOAD && (context & PORT_KBM_CONTEXT_PLAYER))
-            return kbm_wcs_contains_ci(g_kbm_parse_context_string, "reload") ? PORT_KBM_RELOAD : PORT_KBM_ACTION;
-        for (int kbm = 0; kbm < PORT_KBM_ACTION_COUNT; kbm++) {
-            if ((port_kbm_action_contexts(kbm) & context) == 0)
-                continue; // (Vehicle Boost outside a seat, the left hand's fire unless dual wielding, the player's in Forge)
-            if (port_kbm_action_halo(kbm) & (1ul << action))
-                return kbm;
-        }
-    }
-    return -1;
-}
-
-// "WASD": the Move bindings' four keys (their labels joined when each is one character, else the first's).
-static bool format_kbm_move(wchar_t *out, long cap)
-{
-    static const int k_move[4] = { PORT_KBM_MOVE_FORWARD, PORT_KBM_MOVE_LEFT, PORT_KBM_MOVE_BACK, PORT_KBM_MOVE_RIGHT };
-    char joined[8];
-    int n = 0;
-    for (int i = 0; i < 4; i++) {
-        char label[32];
-        if (!port_input_kbm_action_label(k_move[i], label, sizeof(label)) || label[1] != 0)
-            return format_kbm_literal("WASD", out, cap);
-        joined[n++] = label[0];
-    }
-    joined[n] = 0;
-    return format_kbm_literal(joined, out, cap);
-}
-
 // A static button glyph (0xe100..0xe111) as the key that presses that button: in a menu's text the fixed menu layout's
 // key (Enter for A, Esc for B, X for X, F1 for Start, ...); in the start menu's and Settings' controls diagrams, and in
 // the HUD while in play, the binding of the game action controller 0's button preset puts on it (A: Jump's key; RB:
@@ -150,40 +112,14 @@ static bool format_kbm_move(wchar_t *out, long cap)
 // A button whose actions no binding presses where the player is now keeps the controller's glyph.
 static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
 {
-    static const unsigned short k_xinput[] = {
-        PORT_XINPUT_A, PORT_XINPUT_B, PORT_XINPUT_X, PORT_XINPUT_Y, PORT_XINPUT_LEFT_SHOULDER,
-        PORT_XINPUT_RIGHT_SHOULDER, 0, 0, PORT_XINPUT_DPAD_UP, PORT_XINPUT_DPAD_DOWN, PORT_XINPUT_DPAD_LEFT,
-        PORT_XINPUT_DPAD_RIGHT, PORT_XINPUT_START, PORT_XINPUT_BACK, PORT_XINPUT_LEFT_THUMB, PORT_XINPUT_RIGHT_THUMB };
-    // the game's gamepad button indices (s_gamepad_input_preferences::buttons)
-    static const signed char k_gamepad_button[] = { 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    const bool menus = g_kbm_glyphs_mode == 1 || (g_kbm_glyphs_mode == 0 && !port_input_keyboard_playing());
-    if (character == _ui_character_left_stick)
-        return menus ? format_kbm_literal("WASD", out, cap) : format_kbm_move(out, cap);
-    if (character == _ui_character_right_stick)
-        return format_kbm_literal("Mouse", out, cap);
-    if (character < _ui_character_a_button || character > _ui_character_right_thumb)
+    unsigned control = port_kbm_glyph_control(character);
+    if (control)
+        return format_kbm_literal(port_input_kbm_control_label(control), out, cap);
+    if (character != _ui_character_left_stick && character != _ui_character_right_stick)
         return false;
-    const long index = character - _ui_character_a_button;
-    if (menus) {
-        if (character == _ui_character_left_trigger)
-            return format_kbm_literal("PgUp", out, cap);
-        if (character == _ui_character_right_trigger)
-            return format_kbm_literal("PgDn", out, cap);
-        char label[32];
-        return port_input_menu_button_label(k_xinput[index], label, sizeof(label)) && format_kbm_literal(label, out, cap);
-    }
-    switch (character)
-    {
-    case _ui_character_dpad_up:       return format_kbm_prompt(PORT_KBM_DPAD_UP, out, cap);
-    case _ui_character_dpad_down:     return format_kbm_prompt(PORT_KBM_DPAD_DOWN, out, cap);
-    case _ui_character_dpad_left:     return format_kbm_prompt(PORT_KBM_DPAD_LEFT, out, cap);
-    case _ui_character_dpad_right:    return format_kbm_prompt(PORT_KBM_DPAD_RIGHT, out, cap);
-    case _ui_character_start_button:  return format_kbm_prompt(PORT_KBM_PAUSE, out, cap);
-    case _ui_character_back_button:   return format_kbm_prompt(PORT_KBM_SCOREBOARD, out, cap);
-    default: break;
-    }
-    const int kbm_action = kbm_action_for_gamepad_button(k_gamepad_button[index], k_xinput[index]);
-    return kbm_action >= 0 && format_kbm_prompt(kbm_action, out, cap);
+    char label[64];
+    return format_kbm_literal(port_input_kbm_stick_label(character == _ui_character_right_stick, label, sizeof(label))
+        ? label : NULL, out, cap);
 }
 #endif
 
@@ -608,10 +544,11 @@ bool user_interface_parse_string(long user_index, wchar_t *string, long buffer_s
                     }
                 }
 #if !defined(_XBOX) || defined(__clang__)
-                if (characters_consumed == 0 && character >= 0xe100 && character <= 0xe111 &&
-                    user_interface_kbm_prompts_active(user_index)) {
-                    if (format_kbm_static_glyph(character, replacement.m_string, 1024))
+                if (user_interface_kbm_prompts_active(user_index)) {
+                    if (!characters_consumed && format_kbm_static_glyph(character, replacement.m_string, 1024))
                         characters_consumed = 1;
+                    else if (character == _ui_character_animating_left_thumbstick || character == _ui_character_animating_right_thumbstick)
+                        format_kbm_static_glyph(replacement.m_string[0], replacement.m_string, 1024);
                 }
 #endif
             }
@@ -718,7 +655,7 @@ static __forceinline wchar_t user_interface_text_animated_button(wchar_t first, 
 void parse_controller_button_string(long user_index, e_utf32 character, c_static_wchar_string<1024> *output)
 {
 #if !defined(_XBOX) || defined(__clang__)
-    if (user_interface_kbm_prompts_active(user_index))
+    if (user_interface_kbm_prompts_active(user_index) && port_kbm_uses_bindings(port_input_keyboard_role()))
     {
         int kbm_action = -1;
         switch (character)
@@ -738,8 +675,11 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
                 ? PORT_KBM_VEHICLE_BOOST : PORT_KBM_THROW_GRENADE;
             break;
         case _ui_character_button_fire:                   kbm_action = PORT_KBM_FIRE; break;
-        case _ui_character_button_start:                  kbm_action = PORT_KBM_PAUSE; break;
-        case _ui_character_button_back:                   kbm_action = PORT_KBM_SCOREBOARD; break;
+        case _ui_character_button_start:
+        case _ui_character_button_back:
+            format_kbm_static_glyph(character == _ui_character_button_start ? _ui_character_start_button : _ui_character_back_button,
+                output->m_string, 1024);
+            return;
         case _ui_character_button_crouch:                 kbm_action = PORT_KBM_CROUCH; break;
         case _ui_character_button_scope_zoom:             kbm_action = PORT_KBM_ZOOM; break;
         case _ui_character_button_accept:                 kbm_action = PORT_KBM_JUMP; break;
@@ -748,12 +688,14 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
             if (kbm_wcs_contains_ci(g_kbm_parse_context_string, "grenade") ||
                 kbm_wcs_contains_ci(g_kbm_parse_context_string, "plant"))
                 kbm_action = PORT_KBM_THROW_GRENADE;
-            else if ((port_input_keyboard_context() & PORT_KBM_CONTEXT_SEAT) ||
+            else if ((port_input_keyboard_context() & (PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED)) ||
                      kbm_wcs_contains_ci(g_kbm_parse_context_string, "boost") ||
                      kbm_wcs_contains_ci(g_kbm_parse_context_string, "brake"))
                 kbm_action = PORT_KBM_VEHICLE_BOOST;
-            else
+            else if (port_input_keyboard_context() & PORT_KBM_CONTEXT_DUAL)
                 kbm_action = PORT_KBM_FIRE_LEFT;
+            else
+                kbm_action = PORT_KBM_THROW_GRENADE;
             break;
         case _ui_character_button_action_generic:
         case _ui_character_button_action_weapon_primary:  kbm_action = PORT_KBM_ACTION; break;
@@ -762,9 +704,9 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
         default: break;
         }
         wchar_t kbm_label[32];
-        if (kbm_action >= 0 && format_kbm_prompt(kbm_action, kbm_label, 32))
+        if (kbm_action >= 0)
         {
-            output->set(kbm_label);
+            output->set(format_kbm_prompt(kbm_action, kbm_label, 32) ? kbm_label : L"Unbound");
             return;
         }
     }
@@ -800,6 +742,12 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
     long controller_index = user_interface_controller_get_rumble_enabled(user_index);
     c_static_wchar_string<1024> animated;
     s_controller_look_settings preferences;
+#if !defined(_XBOX) || defined(__clang__)
+    bool keyboard_prompt = user_interface_kbm_prompts_active(user_index);
+    if (keyboard_prompt)
+        input_abstraction_get_default_preferences(&preferences.preferences);
+    else
+#endif
     if (controller_index != -1)
         memcpy(&preferences, &input_abstraction_globals.look_settings[controller_index], sizeof(preferences));
     else
@@ -834,6 +782,10 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
     case _gamepad_button_left_thumb: label[0] = user_interface_text_animated_button(_unicode_private_font_icon_animating_left_thumbstick0, &animated); break;
     case _gamepad_button_right_thumb: label[0] = user_interface_text_animated_button(_unicode_private_font_icon_animating_right_thumbstick0, &animated); break;
     }
+#if !defined(_XBOX) || defined(__clang__)
+    if (keyboard_prompt && format_kbm_static_glyph(label[0], output->m_string, 1024))
+        return;
+#endif
     output->set(label);
 }
 
@@ -841,19 +793,10 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
 void parse_thumbstick_string(long user_index, e_utf32 button, c_static_wchar_string<1024> *output)
 {
 #if !defined(_XBOX) || defined(__clang__)
-    if (user_interface_kbm_prompts_active(user_index))
-    {
-        if (button == _ui_character_stick_move)
-        {
-            output->set(L"[WASD]");
-            return;
-        }
-        if (button == _ui_character_stick_look)
-        {
-            output->set(L"[Mouse]");
-            return;
-        }
-    }
+    if (user_interface_kbm_prompts_active(user_index) &&
+        format_kbm_static_glyph(button == _ui_character_stick_move ? _ui_character_left_stick : _ui_character_right_stick,
+            output->m_string, 1024))
+        return;
 #endif
     long controller_index = user_interface_controller_get_rumble_enabled(user_index);
     wchar_t label[4];

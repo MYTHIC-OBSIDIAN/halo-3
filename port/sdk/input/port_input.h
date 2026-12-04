@@ -8,16 +8,14 @@
 //     its sticks through the joystick preset, as on the console;
 //   - the keyboard and mouse of the game window (HALO3_WINDOW=1): window_linux.c / window_windows.c report key, button
 //     and wheel changes and pointer motion here (keyboard_mouse.c). In play they drive Halo 3's game actions directly,
-//     through their own bindings (kbm_bindings.h: halo3.ini's [bindings], the Guide's Settings > Keyboard & Mouse),
+//     through their own bindings (kbm_bindings.h: halo3.ini's [bindings], the Start Menu's Settings > Keyboard & Mouse),
 //     never through a preset: the game's input abstraction (tu/blamlibxbox/input_abstraction.cpp) reads them
 //     as a second device beside the controller's buttons (port_input_keyboard_actions), and player_control.cpp merges
 //     both per action, so a gamepad and the keyboard work at once and the controller's button layout has no effect on
-//     the keyboard. Only two bindings reach the game as controller buttons, because its menus read them so: Pause Menu
-//     (Escape: Start) and Scoreboard (Tab: Back). The Guide button is Home.
-// The keyboard is "in play" (gameplay) while the game runs and no menu has controller 0's input (the game reports it
-// every frame: port_input_keyboard_report_game); otherwise (the main menu, lobbies, the pause menu, loading) it is a
-// controller for the menus, in a fixed layout:
-//   arrow keys       D-pad                    W A S D          left stick
+//     the keyboard. Commands read directly by the UI and directors use controller buttons.
+// The engine reports controller zero's current context before every poll. Forge and Theater have dedicated layouts.
+// Title menus take the pointer and use a fixed keyboard layout.
+//   arrow keys       D-pad                    W A S D          D-pad
 //   Enter, Space     A                        Escape, Backspace B
 //   X, Y             X, Y                     Q, E             left / right shoulder
 //   Tab              Back                     Page Up / Down   left / right trigger
@@ -53,7 +51,7 @@
 #define PORT_INPUT_PORT_INPUT_H
 
 #include "../runtime/port_abi.h"
-#include "kbm_bindings.h"
+#include "kbm_context.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -88,6 +86,8 @@ typedef struct port_input_gamepad {
 // ---- keyboard and mouse (keyboard_mouse.c), fed by the window ----
 
 // The window opened (1) or closed (0): the keyboard and mouse are present while it is open.
+// Deliver a scripted KBM input through the binding capture or the game, as the window would.
+void port_input_script_kbm(int code, int down);
 PORT_MS_ABI void port_input_keyboard_attach(int attached);
 PORT_MS_ABI void port_input_key(enum e_port_key key, int down);
 PORT_MS_ABI void port_input_mouse_button(enum e_port_mouse_button button, int down);
@@ -135,7 +135,7 @@ PORT_MS_ABI int port_input_mouse_aiming(unsigned int user);
 #define PORT_INPUT_TAP_WINDOW_MS 100u
 
 // The game's poll of controller 0's keyboard (with the input script's gamepad for controller 0): the controller buttons
-// it presses (in play only Pause and Scoreboard's and the Guide button; in the menus its menu layout, above) and,
+// it presses for the current context and,
 // through port_input_keyboard_actions, the game actions its bindings hold, with the presses since the last poll (taps
 // above) and the motion since the last call (consumed; with raw mouse look the mouse motion is left to
 // port_input_mouse_look). Returns 0 when there is no keyboard (no window, no script).
@@ -163,13 +163,8 @@ typedef struct port_input_kbm_state {
 // The keyboard's game actions for controller `user` (only 0 has a keyboard). Returns 0, with everything zero, when
 // there is no keyboard, it is not in play (a menu has its input), or the guide or a dialog has it.
 PORT_MS_ABI int port_input_keyboard_actions(unsigned int user, port_input_kbm_state *out);
-// The game, once per main-loop pass while it runs (player_control_update): whether controller 0 is in play (no menu
-// or screen has its input), which the next poll takes. Two polls in a row with no report between them (the game is
-// not running its player control: menus, loading) are the menus; one alone is not (a pass can poll twice).
-PORT_MS_ABI void port_input_keyboard_report_game(int playing);
-// ... and for controller 0's player, when it has one: where it is (PORT_KBM_CONTEXT_*: which bindings apply) and the
-// unit it controls (-1: none; a new one ends a crouch toggled on).
-PORT_MS_ABI void port_input_keyboard_report_player(unsigned context, int unit);
+// The keyboard owner's engine context and unit before each controller poll.
+PORT_MS_ABI void port_input_keyboard_report(enum e_kbm_context context, unsigned weapon_context, int unit);
 // ... and whether controller 0's player is currently zoomed/scoped (state->action.zoom >= 0), for mouse_zoom_sensitivity.
 PORT_MS_ABI void port_input_keyboard_report_zoom(int zoomed);
 // HALO3_KBM_TRACE=1: the keyboard's play / menu changes and the game actions it presses, on stderr (diagnostics).
@@ -192,13 +187,15 @@ PORT_MS_ABI void port_input_note_kbm_activity(void);
 // Writes the short human-readable primary bound key name (e.g. "E", "G", "LMB", "Space", "Ctrl", "Shift", "Up",
 // "Tab", "Esc") for `kbm_action` into `out` (`out_size` bytes, NUL-terminated) and returns 1 (0 if unbound or invalid).
 PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned int out_size);
-// Current player context bitmask (PORT_KBM_CONTEXT_*) last reported by player_control_update.
+// Effective layout (including the Guide) and player weapon/seat mask from the gamepad poll.
+PORT_MS_ABI enum e_kbm_context port_input_keyboard_role(void);
+// Stick motion uses the active camera or navigation layout. A thumb click is a button.
+PORT_MS_ABI int port_input_kbm_stick_label(int look, char *out, unsigned capacity);
+PORT_MS_ABI const char *port_input_guide_button_label(enum e_kbm_context context, unsigned button);
+PORT_MS_ABI const char *port_input_kbm_control_label(unsigned control);
+// Forge simulation commands pressed since the last tick on the keyboard owner.
+PORT_MS_ABI unsigned port_input_take_editor_presses(long controller);
 PORT_MS_ABI unsigned port_input_keyboard_context(void);
-// Whether the keyboard's last poll was in play (its bindings) rather than the menus (the fixed menu layout).
-PORT_MS_ABI int port_input_keyboard_playing(void);
-// The key that presses controller button `xinput_button` (PORT_XINPUT_*) in the menus' fixed layout: its short label
-// into `out` as port_input_kbm_action_label does (1), or 0 when none does.
-PORT_MS_ABI int port_input_menu_button_label(unsigned short xinput_button, char *out, unsigned int out_size);
 
 // ---- hardware gamepads (port/sdk/runtime/input_<host>.c) ----
 

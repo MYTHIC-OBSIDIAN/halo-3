@@ -44,11 +44,22 @@ c_rasterizer_texture_ref c_rasterizer_texture_ref::allocate(
 {
     D3DTexture *allocated_texture = 0;
     D3DTexture *texture = 0;
+#if !defined(_XBOX) || defined(__clang__)
+    if (c_d3d_resource_allocator::create_texture(
+        (unsigned int)(width > 0 ? width : 1),
+        (unsigned int)(height > 0 ? height : 1),
+        (unsigned int)(levels > 0 ? levels : 1),
+        0, (_D3DFORMAT)d3d_format, 1, &texture, 0, (unsigned char *)initial_data, initial_data ? 3 : 0) >= 0)
+    {
+        allocated_texture = texture;
+    }
+#else
     if (c_d3d_resource_allocator::create_texture(0x180, 0x180, 1, 0, (_D3DFORMAT)d3d_format, 1,
         &texture, 0, (unsigned char *)initial_data, initial_data ? 3 : 0) >= 0)
     {
         allocated_texture = texture;
     }
+#endif
     return c_rasterizer_texture_ref(allocated_texture);
 }
 

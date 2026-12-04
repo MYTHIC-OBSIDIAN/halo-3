@@ -299,6 +299,28 @@ unsigned long port_host_write_file_durable(const char *path, const void *data, u
     return err;
 }
 
+PORT_HOST_IMPORT(unsigned int, GetTempFileNameA, 16, (const char *, const char *, unsigned int, char *));
+
+unsigned long port_host_create_file_atomic(const char *path, const void *data, unsigned long size)
+{
+    char directory[PORT_STORAGE_PATH], temporary[260]; // GetTempFileNameA writes a MAX_PATH buffer
+    unsigned long len = port_w_strlen(path);
+    if (len >= sizeof(directory))
+        return PORT_ERROR_GEN_FAILURE;
+    while (len && path[len - 1] != '/' && path[len - 1] != '\\')
+        len--;
+    __builtin_memcpy(directory, path, len);
+    directory[len] = 0;
+    if (!host_GetTempFileNameA(len ? directory : ".", "h3c", 0, temporary))
+        return port_last_error_or_failure();
+    unsigned long error = port_host_write_file_durable(temporary, data, size);
+    if (error == PORT_ERROR_SUCCESS && !host_MoveFileExA(temporary, path, PORT_MOVEFILE_WRITE_THROUGH))
+        error = port_last_error_or_failure();
+    if (error != PORT_ERROR_SUCCESS)
+        host_DeleteFileA(temporary);
+    return error == 80ul ? PORT_ERROR_ALREADY_EXISTS : error; // ERROR_FILE_EXISTS
+}
+
 unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
 {
     char temporary[PORT_STORAGE_PATH];

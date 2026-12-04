@@ -1,26 +1,34 @@
 #ifndef PORT_PROBE_HD_TEXT_ATLAS_H
 #define PORT_PROBE_HD_TEXT_ATLAS_H
 
+#include "port_hd_font_family.h"
+
 struct D3DTexture;
 union real_rectangle2d;
 
 struct s_port_ui_hd_glyph
 {
-    int width;
-    int height;
-    int bearing_x;
-    int bearing_y;
+    int width, height, bearing_y;
+    float ink_center_x;
+    int bearing_x;  // this fork's HD Text (the pixel-height overload below)
     float advance;
 };
+
+float port_ui_retail_glyph_center_x(const unsigned short *pixels, int width, int height);
 
 bool port_menu_hd_text_enabled();
 bool port_ui_hd_text_enabled();
 bool port_ui_hd_text_prepare_atlas();
+int port_hd_hud_slot(const real_rectangle2d &texels);
+D3DTexture *port_hd_place_glyph(int slot, float screen_scale, real_rectangle2d *position,
+    const real_rectangle2d *retail_texels, real_rectangle2d *hd_uv);
 // Allocates the HD and SDF glyph atlases' texture memory; call once at shell start, while the 16 MB each needs below
 // 4 GB is still free.
 void port_ui_hd_text_reserve_atlases();
-D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint,
+D3DTexture *port_ui_hd_text_glyph(e_port_hd_font_family family, unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv);
+D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint, s_port_ui_hd_glyph *out_glyph,
+    real_rectangle2d *uv);
 // HD Text's glyph atlas (port_ui_hd_text_glyph's texture), or NULL before it exists.
 D3DTexture *port_ui_hd_text_atlas_texture();
 

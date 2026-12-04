@@ -21,8 +21,8 @@
  *     microcode hash finds its SPIR-V, MaterialParameters gathers and sampler map in the pack;
  *   - constants: the gathers read the D3DDevice's own register shadows (m_Constants), where the game's inline
  *     SetVertexShaderConstantF etc. write, through the pointers given once by port_vk_set_shadows;
- *   - render targets and depth/stencil surfaces: one image per D3DSurface (EDRAM aliasing between surfaces
- *     at one EDRAM base is not modelled: each surface is its own image);
+ *   - render targets and depth/stencil surfaces: one image per D3DSurface, synchronized only across explicit
+ *     shared logical render targets (logical_target IDs) rather than Xbox 10 MB EDRAM tile aliasing;
  *   - textures: converted from their Xenos layout (port/data/texture_convert.h) on first use and cached by header,
  *     addresses and generation; a texture a Resolve wrote is sampled from the resolved image;
  *   - vertex and index data: copied (and swapped per element while in Xenos byte order) into a per-frame ring.
@@ -90,7 +90,7 @@ struct s_port_vk_surface {
     uint32_t height;
     uint32_t d3d_format;            /* Xbox D3DFORMAT */
     uint32_t depth;                 /* 1 for a depth/stencil surface */
-    uint32_t edram_base;            /* where in EDRAM it lives (ColorBase / DepthBase), 0xffffffff for a texture level */
+    uint32_t logical_target;        /* shared logical target ID (>= 1), 0 or 0xffffffff for unshared / texture level */
     int color_exp_bias;             /* ColorExpBias (RB_COLOR_INFO): color writes are scaled by 2^bias; 0 for depth */
     uint32_t msaa_samples;          /* MsaaSamples (RB_SURFACE_INFO, D3DMULTISAMPLE_TYPE): 0 one sample per pixel,
                                        1 two, 2 four; 0 for a texture level */
@@ -346,11 +346,11 @@ void PORT_MS_ABI port_vk_draw_tessellated(const struct s_port_vk_draw *draw, uin
 void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, uint32_t stencil, const int *rects,
                    uint32_t rect_count);
 
-/* An EDRAM clear (D3DDevice_EndTiling's per-tile clear): clears the rectangle `rect` (x0, y0, x1, y1, in EDRAM surface
- * coordinates from each base) of the EDRAM under the bound targets, so the surface placed at one of those bases next
- * (the tile-size G-buffer and depth surfaces) starts from the cleared value, whichever surface the game binds there.
- * Applied when such a surface is next drawn into or resolved. */
-void PORT_MS_ABI port_vk_clear_edram(uint32_t flags, const float color[4], float z, uint32_t stencil, const int rect[4]);
+/* A logical-target clear (D3DDevice_EndTiling's per-tile clear): clears the rectangle `rect` (x0, y0, x1, y1, in
+ * surface coordinates) of each bound shared logical target, so the next surface using that logical target ID
+ * starts from the cleared value, whichever surface the game binds there. Applied when such a surface is next
+ * drawn into or resolved. */
+void PORT_MS_ABI port_vk_clear_logical_targets(uint32_t flags, const float color[4], float z, uint32_t stencil, const int rect[4]);
 
 /* D3DQUERYTYPE_OCCLUSION: Issue(D3DISSUE_BEGIN) .. Issue(D3DISSUE_END) brackets the draws whose passing samples the
  * query counts (accumulate != 0: a later tile of a tiled query, added to the earlier tiles' counts). result: 1 and the
@@ -396,7 +396,7 @@ uint32_t PORT_MS_ABI port_vk_frame_count(void);
  * 30 the game still simulates 30 ticks a second and draws the frames between two ticks interpolated (the game's
  * render-side interpolation); the swapchain presents without vsync (MAILBOX, else IMMEDIATE) unless HALO3_VSYNC=1. Any
  * other value logs a warning and keeps 30. Unless the launch set HALO3_FPS, it follows halo3.ini's fps_cap as the
- * Guide's Settings page changes it (port/sdk/runtime/port_config.h), and so do the rates below. Works with or without
+ * Start Menu's Settings page changes it (port/sdk/runtime/port_config.h), and so do the rates below. Works with or without
  * a running renderer. */
 uint32_t PORT_MS_ABI port_vk_frame_rate(void);
 

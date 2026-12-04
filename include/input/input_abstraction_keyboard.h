@@ -17,6 +17,13 @@
 #include "input/input_abstraction_types.h"
 #include "../../port/sdk/input/port_input.h"
 
+class c_gui_screen_widget;
+c_gui_screen_widget *input_abstraction_keyboard_screen(e_window_index *window);
+void input_abstraction_report_keyboard_context();
+void input_abstraction_editor_mouse(long controller, float dt, float *yaw, float *pitch);
+unsigned player_control_keyboard_context(long unit_index);
+bool input_abstraction_apply_camera_mouse(long controller, real_euler_angles2d *angles, float scale);
+
 // One game action as player_control reads it: what get_button gives (the controller's button the preset maps the
 // action onto, with its access context and latch) merged with the keyboard's own button for the action (none for
 // controllers 1..3). Reads take the larger of the two; the latch and access calls act on both, so each keeps the

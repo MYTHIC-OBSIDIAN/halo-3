@@ -550,107 +550,94 @@ extern "C" chud_table_entry *chud_get_layout_entry(long id, long flag_index)
     return &row->entries[index];
 }
 
+// Every widget in this user's update sees the same player masks.
+struct s_chud_widget_conditions
+{
+    unsigned short active[12];
+    long flashing;
+    unsigned short hide;
+
+    explicit s_chud_widget_conditions(const c_chud_update_user_data &data)
+        : flashing(data.flashingFlags), hide(data.flags)
+    {
+        memcpy(active, data.active_flags, sizeof(active));
+    }
+
+    static bool matches_mask(unsigned short required, unsigned short flags)
+    {
+        return !required || (required & flags) != 0;
+    }
+
+    bool matches(const state *candidate, const weapon_state *weapon) const
+    {
+        if (!candidate)
+            return true;
+        for (long i = 0; i < NUMBEROF(candidate->active_flags); ++i)
+            if (!matches_mask(candidate->active_flags[i], active[i]))
+                return false;
+        // The tag's word between these groups is the grenade impulse mask.
+        return matches_mask(candidate->active_flags_12, active[9]) &&
+            matches_mask(candidate->active_flags_14, active[10]) &&
+            matches_mask(candidate->active_flags_16, active[11]) &&
+            (!weapon || (matches_mask(candidate->weapon_active_flags[0], weapon->active_flags_2) &&
+                         matches_mask(candidate->weapon_active_flags[1], weapon->active_flags_4) &&
+                         matches_mask(candidate->weapon_active_flags[2], weapon->active_flags_6)));
+    }
+};
+
+static const state *chud_first_widget_state(const c_typed_tag_block<state> &states)
+{
+    return states.count() ? states.begin() : 0;
+}
+
+static bool chud_widget_active(long user_index, s_chud_widget_base *widget, s_chud_widget_collection *collection,
+    const weapon_state *weapon, const s_chud_widget_conditions &conditions)
+{
+    return conditions.matches(chud_first_widget_state(collection->states), weapon) &&
+        conditions.matches(chud_first_widget_state(widget->states), weapon) &&
+        chud_scripting_is_element_enabled(&g_chud_scripting_globals->scripting, widget->scripting_class, user_index) &&
+        chud_scripting_is_element_enabled(&g_chud_scripting_globals->scripting, collection->scripting_class, user_index);
+}
+
 // 0x135920
 bool c_chud_update_user_data::widget_definition_should_be_active(
     s_chud_widget_base *widget, s_chud_widget_collection *collection, long index)
 {
-    bool active = true;
-    state *widget_state = widget->states.count() ? widget->states.begin() : 0;
-    state *collection_state = collection->states.count() ? collection->states.begin() : 0;
-    if (widget_state == 0 && collection_state == 0) {
-        weapon_state *weapon = find_weapon_state(index);
-        if (weapon == 0 && index != -1)
-            active = false;
-    } else {
-        weapon_state *weapon = find_weapon_state(index);
-        if (weapon == 0 && index != -1) {
-            active = false;
-        } else {
-            for (long i = 0; i < 2; ++i) {
-                state *candidate = i ? widget_state : collection_state;
-                if (candidate) {
-                    if (candidate->active_flags[0])
-                        active = active && (candidate->active_flags[0] & active_flags[0]) != 0;
-                    if (candidate->active_flags[1])
-                        active = active && (candidate->active_flags[1] & active_flags[1]) != 0;
-                    if (candidate->active_flags[2])
-                        active = active && (candidate->active_flags[2] & active_flags[2]) != 0;
-                    if (candidate->active_flags[3])
-                        active = active && (candidate->active_flags[3] & active_flags[3]) != 0;
-                    if (candidate->active_flags[4])
-                        active = active && (candidate->active_flags[4] & active_flags[4]) != 0;
-                    if (candidate->active_flags[5])
-                        active = active && (candidate->active_flags[5] & active_flags[5]) != 0;
-                    if (candidate->active_flags[6])
-                        active = active && (candidate->active_flags[6] & active_flags[6]) != 0;
-                    if (candidate->active_flags[7])
-                        active = active && (candidate->active_flags[7] & active_flags[7]) != 0;
-                    if (candidate->active_flags_12)
-                        active = active && (candidate->active_flags_12 & active_flags[9]) != 0;
-                    if (candidate->active_flags_14)
-                        active = active && (candidate->active_flags_14 & active_flags[10]) != 0;
-                    if (candidate->active_flags_16)
-                        active = active && (candidate->active_flags_16 & active_flags[11]) != 0;
-                    if (weapon) {
-                        if (candidate->weapon_active_flags[0])
-                            active = active && (candidate->weapon_active_flags[0] & weapon->active_flags_2) != 0;
-                        if (candidate->weapon_active_flags[1])
-                            active = active && (candidate->weapon_active_flags[1] & weapon->active_flags_4) != 0;
-                        if (candidate->weapon_active_flags[2])
-                            active = active && (candidate->weapon_active_flags[2] & weapon->active_flags_6) != 0;
-                    }
-                }
-            }
-        }
+    const weapon_state *weapon = find_weapon_state(index);
+    return (weapon || index == -1) && chud_widget_active(user_index, widget, collection, weapon, s_chud_widget_conditions(*this));
+}
+
+static bool chud_widget_flashing(s_chud_widget_base *widget, s_chud_widget_collection *collection,
+    const weapon_state *weapon, long flashing)
+{
+    const state *states[] = { chud_first_widget_state(collection->states), chud_first_widget_state(widget->states) };
+    for (long i = 0; i < NUMBEROF(states); ++i) {
+        const state *candidate = states[i];
+        if (candidate && ((candidate->flashing & flashing) || (weapon && (candidate->weaponFlashing & weapon->flashingFlags))))
+            return true;
     }
-    if (!chud_scripting_is_element_enabled(&g_chud_scripting_globals->scripting, widget->scripting_class, user_index)
-        || !chud_scripting_is_element_enabled(&g_chud_scripting_globals->scripting, collection->scripting_class, user_index))
-        active = false;
-    return active;
+    return false;
 }
 
 // 0x135d90
 bool c_chud_update_user_data::widget_definition_should_be_flashing(
     s_chud_widget_base *widget, s_chud_widget_collection *collection, long index)
 {
-    bool flashing = false;
-    state *widget_state = widget->states.count() ? widget->states.begin() : 0;
-    state *collection_state = collection->states.count() ? collection->states.begin() : 0;
-    if (widget_state || collection_state) {
-        weapon_state *weapon = find_weapon_state(index);
-        for (long i = 0; i < 2; ++i) {
-            state *candidate = i ? widget_state : collection_state;
-            if (candidate) {
-                if (candidate->flashing) {
-                    flashing = flashing || (candidate->flashing & flashingFlags) != 0;
-                }
-                if (weapon && candidate->weaponFlashing) {
-                    flashing = flashing || (candidate->weaponFlashing & weapon->flashingFlags) != 0;
-                }
-            }
-        }
-    }
-    return flashing;
+    return chud_widget_flashing(widget, collection, find_weapon_state(index), flashingFlags);
 }
 
-bool c_chud_update_user_data::widget_definition_should_be_hidden(s_chud_widget_base *widget, s_chud_widget_collection *collection,
-    long index)
+static bool chud_widget_hidden(s_chud_widget_base *widget, s_chud_widget_collection *collection, unsigned short flags)
 {
- bool hidden=false;
- state *widget_state=widget->states.count() ? widget->states.begin() : 0;
- state *collection_state=collection->states.count() ? collection->states.begin() : 0;
- if(widget_state || collection_state) {
-  weapon_state *weapon=find_weapon_state(index);
-  if(weapon || index == -1) {
-  for(long i=0;i<2;i++) {
-   state *candidate=i ? widget_state : collection_state;
-   if(candidate && candidate->hide) hidden |= (flags & candidate->hide)!=0;
-  }
- }
- }
- return hidden;
+    const state *parent = chud_first_widget_state(collection->states);
+    const state *child = chud_first_widget_state(widget->states);
+    return (parent && (parent->hide & flags)) || (child && (child->hide & flags));
 }
 
+bool c_chud_update_user_data::widget_definition_should_be_hidden(
+    s_chud_widget_base *widget, s_chud_widget_collection *collection, long index)
+{
+    return (index == -1 || find_weapon_state(index)) && chud_widget_hidden(widget, collection, flags);
+}
 
 __forceinline void c_chud_impulse_manager::picked_up_grenade(long grenade_index)
 {
@@ -1124,7 +1111,7 @@ static __forceinline chud_sound_reference *chud_sound_block_get_element(s_tag_bl
 // @address 0x472a10 ?chud_play_sound@@YAXJJPAUs_tag_block@@PAJPAG@Z
 void chud_play_sound(long unused, long mask, s_tag_block *block, long *sounds, unsigned short *flags)
 {
-    for (short i = 0; i < block->count; i++)
+    for (short i = 0; i < block->count && i < 8; i++)
     {
         chud_sound_reference *reference = chud_sound_block_get_element(block, i);
         if ((reference->mask & mask) != 0)
@@ -1618,6 +1605,14 @@ static __forceinline void chud_find_widget_collection_and_definition(
 long c_chud_update_user_data::compute_desired_widget_state(
     long user_index, long collection_tag_index, long collection_index, long widget_index, long object_index, bool *hidden)
 {
+    return compute_desired_widget_state(user_index, collection_tag_index, collection_index, widget_index, object_index,
+        hidden, s_chud_widget_conditions(*this));
+}
+
+long c_chud_update_user_data::compute_desired_widget_state(
+    long user_index, long collection_tag_index, long collection_index, long widget_index, long object_index, bool *hidden,
+    const s_chud_widget_conditions &conditions)
+{
     long state = 0;
     // match: preserve the write summary so callers reload widget state.
     this->user_index = this->user_index;
@@ -1627,21 +1622,24 @@ long c_chud_update_user_data::compute_desired_widget_state(
     chud_find_widget_collection_and_definition(collection_tag_index, collection_index, widget_index, &collection, &widget);
     if (collection && widget)
     {
+        const weapon_state *weapon = find_weapon_state(object_index);
+        if (!weapon && object_index != -1)
+            return 0;
         if (widget_definition_type_is_impulse(widget, collection, object_index))
         {
             long count;
             if (widget_definition_should_be_impulse(user_index, widget, collection, object_index, &count) &&
-                widget_definition_should_be_active(widget, collection, object_index))
+                chud_widget_active(this->user_index, widget, collection, weapon, conditions))
                 state = 6;
         }
-        else if (widget_definition_should_be_active(widget, collection, object_index))
+        else if (chud_widget_active(this->user_index, widget, collection, weapon, conditions))
         {
-            if (widget_definition_should_be_flashing(widget, collection, object_index))
+            if (chud_widget_flashing(widget, collection, weapon, conditions.flashing))
                 state = 3;
             else
                 state = 2;
         }
-        if (state != 0 && widget_definition_should_be_hidden(widget, collection, object_index))
+        if (state != 0 && chud_widget_hidden(widget, collection, conditions.hide))
             *hidden = true;
     }
     return state;
@@ -2263,6 +2261,7 @@ void c_chud_persistent_user_data::update(long user_index, float dt)
     m_motion_sensor.update(true, &m_navpoint_manager);
     m_messaging_manager.update(user_index);
     chud_persistent_user_data_get(user_index)->m_display_state.cortana_effect.update(user_index);
+    const s_chud_widget_conditions conditions(update_data);
 
     long widget_list_heads[16];
     long widget_list_tails[16];
@@ -2293,7 +2292,7 @@ void c_chud_persistent_user_data::update(long user_index, float dt)
         if ((active_definition_flags & FLAG(widget->widget_index)) != 0)
         {
             desired_state = update_data.compute_desired_widget_state(user_index, definition_entry->definition_index,
-                widget->collection_index, widget->definition_index, definition_entry->object_index, &hidden);
+                widget->collection_index, widget->definition_index, definition_entry->object_index, &hidden, conditions);
         }
         long state = update_data.compute_actual_widget_state(definition_entry->definition_index, widget->collection_index,
             widget->definition_index, definition_entry->object_index, desired_state, widget->state, widget->state_time);
@@ -2391,12 +2390,20 @@ void c_chud_persistent_user_data::update(long user_index, float dt)
         info_index = update_data.get_next_definition_info_index(info_index))
     {
         definition_info *info = update_data.get_definition_info(info_index);
+        const weapon_state *weapon = update_data.find_weapon_state(info->index);
+        if (!weapon && info->index != -1)
+            continue;
         long active_definition_index = get_active_chud_definition_index(info->definition_index, info->index);
         s_chud_definition *definition = (s_chud_definition *)tag_get('chdt', info->definition_index);
         long collection_count = definition->widget_collection_count;
         for (long collection_index = 0; collection_index < collection_count; collection_index++)
         {
             s_chud_widget_collection *collection = &(definition->widget_collections)[collection_index];
+            // Existing widgets have already advanced their exit animations. A new
+            // widget cannot enter while its parent collection is inactive.
+            if (!conditions.matches(chud_first_widget_state(collection->states), weapon) ||
+                !chud_scripting_is_element_enabled(&g_chud_scripting_globals->scripting, collection->scripting_class, update_data.user_index))
+                continue;
             long widget_count = collection->get_widget_count();
             for (long widget_index = 0; widget_index < widget_count; widget_index++)
             {
@@ -2408,7 +2415,9 @@ void c_chud_persistent_user_data::update(long user_index, float dt)
                 {
                     bool hidden = false;
                     long desired_state = update_data.compute_desired_widget_state(user_index, info->definition_index,
-                        collection_index, widget_index, info->index, &hidden);
+                        collection_index, widget_index, info->index, &hidden, conditions);
+                    if (desired_state == 0)
+                        continue;
                     long state = update_data.compute_actual_widget_state(info->definition_index, collection_index,
                         widget_index, info->index, desired_state, 0, 0);
                     if (state != 0)
@@ -3457,7 +3466,6 @@ long c_chud_update_user_data::compute_actual_widget_state(
         }
     }
     if (collection && base) {
-        long duration = base->compute_state_duration_msec(previous, false);
         switch (desired) {
         case 0:
             switch (previous) {
@@ -3469,7 +3477,7 @@ long c_chud_update_user_data::compute_actual_widget_state(
             case 4:
             case 5:
             case 6:
-                if (elapsed < duration) result = previous;
+                if (elapsed < base->compute_state_duration_msec(previous, false)) result = previous;
                 break;
             }
             break;
@@ -3482,9 +3490,11 @@ long c_chud_update_user_data::compute_actual_widget_state(
             case 1:
             case 4:
             case 5:
-            case 6:
+            case 6: {
+                long duration = base->compute_state_duration_msec(previous, false);
                 if (elapsed < duration && duration != -1) result = previous;
                 break;
+            }
             }
             break;
         }
@@ -4464,7 +4474,14 @@ extern "C" bool chud_draw_damage_indicators(long user_index)
     bool result = false;
     if (chud_user_should_draw(user_index) && chud_globals != 0 && (unsigned int)user_index <= 3)
     {
-        float base_scale = c_chud_manager::x_persistent_user_data[user_index].m_cinematic_fade.get_fade();
+        c_chud_persistent_user_data &user = c_chud_manager::x_persistent_user_data[user_index];
+        long i = 0;
+        while (i < NUMBEROF(user.m_directional_damage.entries) &&
+            user.m_directional_damage.entries[i].end_time <= game_time_globals->time)
+            ++i;
+        if (i == NUMBEROF(user.m_directional_damage.entries))
+            return false;
+        float base_scale = user.m_cinematic_fade.get_fade();
         if (chud_initialize_draw_state((int)user_index, chud_scaled_fade(user_index, base_scale), 0, 0) != 0)
         {
             c_rasterizer::set_depth_stencil_surface((c_rasterizer::e_surface)0);
@@ -4475,9 +4492,7 @@ extern "C" bool chud_draw_damage_indicators(long user_index)
                 g_rasterizer_alpha_blend_mode = 0;
                 D3DDevice_SetRenderState_AlphaBlendEnable(g_rasterizer_device, 0);
             }
-            result =
-                chud_draw_directional_damage_overlay(c_chud_manager::x_persistent_user_data[user_index]
-                .m_directional_damage.entries, user_index);
+            result = chud_draw_directional_damage_overlay(user.m_directional_damage.entries, user_index);
             if (result)
                 c_rasterizer::resolve_surface((c_rasterizer::e_surface)25, 0, 0, 0, 0);
             c_rasterizer::set_depth_stencil_surface((c_rasterizer::e_surface)3);

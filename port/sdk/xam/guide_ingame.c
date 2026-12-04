@@ -209,7 +209,7 @@ static void samples_parse(void)
     static const struct { const char *name; int page; } k_pages[] = {
         { "messagebox", k_sample_message_box }, { "devices", k_sample_devices },
         { "achievements", GUIDE_BLADE_ACHIEVEMENTS }, { "friends", GUIDE_BLADE_FRIENDS },
-        { "players", GUIDE_BLADE_PLAYERS }, { "messages", GUIDE_BLADE_MESSAGES }, { "settings", GUIDE_BLADE_SETTINGS },
+        { "players", GUIDE_BLADE_PLAYERS }, { "messages", GUIDE_BLADE_MESSAGES },
         { "achievement", k_sample_achievement }, { "invite", k_sample_invite },
     };
     while (text != 0 && *text != 0 && g_samples.count < GUIDE_SAMPLES) {
@@ -455,10 +455,8 @@ void guide_ingame_pointer(int event, int button, int x, int y, int width, int he
     hit_test(session, x, y, width, height, &hit, &pane);
     switch (event) {
     case GUIDE_POINTER_MOVE:
-        // hovering an item (or a setting's marks, on it) selects it (once per item entered: the keys and controllers
-        // move the selection meanwhile)
-        if (hit.target == GUIDE_TARGET_ITEM || hit.target == GUIDE_TARGET_VALUE_PREVIOUS ||
-            hit.target == GUIDE_TARGET_VALUE_NEXT) {
+        // Select an item once on entry so a stationary pointer leaves controller focus alone.
+        if (hit.target == GUIDE_TARGET_ITEM) {
             if (hit.pane != g_ingame.hover_pane || hit.item != g_ingame.hover_item) {
                 g_ingame.hover_pane = hit.pane;
                 g_ingame.hover_item = hit.item;
@@ -487,12 +485,7 @@ void guide_ingame_pointer(int event, int button, int x, int y, int width, int he
         case GUIDE_TARGET_NEXT_TAB: guide_key(GUIDE_KEY_NEXT_TAB, 0); break;
         case GUIDE_TARGET_CLOSE: guide_key(GUIDE_KEY_CLOSE, 0); break;
         case GUIDE_TARGET_FILTER: guide_key(GUIDE_KEY_CHARACTER, 'y'); break; // Y outside a text field
-        case GUIDE_TARGET_SORT: guide_key(GUIDE_KEY_VALUE_NEXT, 0); break;    // a step that never repeats
-        case GUIDE_TARGET_VALUE_PREVIOUS:
-        case GUIDE_TARGET_VALUE_NEXT: // the setting selected (silently), then its value stepped
-            guide_click(hit.pane, hit.item, 0);
-            guide_key(hit.target == GUIDE_TARGET_VALUE_PREVIOUS ? GUIDE_KEY_VALUE_PREVIOUS : GUIDE_KEY_VALUE_NEXT, 0);
-            break;
+        case GUIDE_TARGET_SORT: guide_key(GUIDE_KEY_RIGHT, 0); break;
         case GUIDE_TARGET_SCROLL_UP:
         case GUIDE_TARGET_SCROLL_DOWN:
             guide_click(hit.pane, -1, 0);

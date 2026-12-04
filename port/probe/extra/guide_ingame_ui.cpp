@@ -76,6 +76,7 @@
 #include "controller_glyph_icons.h"
 #include "guide_controller_icon.h"
 #include "input/port_input.h"
+#include "input/kbm_glyph.h"
 #include "xam/guide_ingame.h"
 
 extern "C" void port_write_error(const char *text);
@@ -733,6 +734,7 @@ static bool sdf_glyph(uint32_t pixel_height, uint32_t codepoint, s_port_hd_glyph
 struct s_hd_atlas_glyph
 {
     uint32_t key;
+    float ink_center_x;
     s_port_hd_glyph glyph;
     float advance;
     int x, y;
@@ -796,9 +798,42 @@ static bool prepare_hd_atlas(s_hd_atlas &atlas)
     return true;
 }
 
-static const s_hd_atlas_glyph *hd_atlas_glyph(s_hd_atlas &atlas, bool sdf, uint32_t pixel_height, uint32_t codepoint)
+struct s_glyph_ink_sum
 {
-    const uint32_t key = (pixel_height << 16) | codepoint;
+    double mass, sx;
+
+    void add(unsigned int alpha, int x)
+    {
+        mass += alpha;
+        sx += alpha * x;
+    }
+
+    float center_x() const
+    {
+        return mass ? (float)(sx / mass + 0.5) : 0.0f;
+    }
+};
+
+// Magnifying the retail alpha mask softens a stem on both sides. The sharp atlas
+// needs a fractional inset to reproduce that apparent weight. The 1440p body
+// and title captures fit about half and two thirds of an atlas texel, respectively.
+static uint8_t hd_edge_coverage(const uint8_t *alpha, int width, int height, int x, int y, unsigned int inset)
+{
+    const int i = y * width + x;
+    unsigned int neighbor = 0;
+    if (x > 0 && x + 1 < width && y > 0 && y + 1 < height) {
+        neighbor = MIN(alpha[i - 1], alpha[i + 1]);
+        neighbor = MIN(neighbor, alpha[i - width]);
+        neighbor = MIN(neighbor, alpha[i + width]);
+        neighbor = MIN(neighbor, alpha[i]);
+    }
+    return (uint8_t)((alpha[i] * (256 - inset) + neighbor * inset + 128) >> 8);
+}
+
+static const s_hd_atlas_glyph *hd_atlas_glyph(s_hd_atlas &atlas, bool sdf, e_port_hd_font_family family, uint32_t pixel_height, uint32_t codepoint)
+{
+    // Both backends accept BMP codepoints and heights up to 192 pixels.
+    const uint32_t key = ((uint32_t)family << 24) | (pixel_height << 16) | codepoint;
     const uint32_t start = (key * 2654435761u) >> 21;
     s_hd_atlas_glyph *entry = NULL;
     for (uint32_t i = 0; i < k_hd_atlas_entries; i++) {
@@ -825,7 +860,7 @@ static const s_hd_atlas_glyph *hd_atlas_glyph(s_hd_atlas &atlas, bool sdf, uint3
             return NULL;
         }
     } else {
-        if (!port_hd_font_glyph(pixel_height, codepoint, &glyph, coverage, sizeof(coverage))) {
+        if (!port_hd_font_glyph(family, pixel_height, codepoint, &glyph, coverage, sizeof(coverage))) {
             entry->key = key;
             entry->missing = true;
             return NULL;
@@ -854,14 +889,24 @@ static const s_hd_atlas_glyph *hd_atlas_glyph(s_hd_atlas &atlas, bool sdf, uint3
         }
         uint32_t *dest = static_cast<uint32_t *>(lock.pBits);
         const unsigned int pitch = lock.Pitch / sizeof(*dest);
+        const unsigned int inset = MIN(168u, (pixel_height * 256u + 34u) / 68u);
+        s_glyph_ink_sum ink = {};
         for (int y = 0; y < height; y++)
             for (int x = 0; x < width; x++) {
-                const uint32_t alpha = (x > 0 && x < width - 1 && y > 0 && y < height - 1)
-                    ? coverage[(y - 1) * glyph.width + x - 1] : 0;
+                uint32_t alpha = 0;
+                if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
+                    if (sdf) {
+                        alpha = coverage[(y - 1) * glyph.width + x - 1];
+                    } else {
+                        alpha = hd_edge_coverage(coverage, glyph.width, glyph.height, x - 1, y - 1, inset);
+                        ink.add(alpha, x - 1);
+                    }
+                }
                 dest[XGAddress2DTiledOffset(atlas.x + x, atlas.y + y, pitch, sizeof(*dest))] =
                     (alpha << 24) | 0x00ffffffu;
             }
         atlas.texture->UnlockRect(0);
+        entry->ink_center_x = ink.center_x();
         entry->x = atlas.x + 1;
         entry->y = atlas.y + 1;
         atlas.x += width;
@@ -933,7 +978,7 @@ static bool layout_sdf_text(const s_frame *frame, const wchar_t *string, long fo
             measure_bitmap(frame, button, font, 0.0f, &character.advance, &button_height);
             character.advance *= frame->scale;
         } else {
-            character.entry = hd_atlas_glyph(g_sdf_atlas, true, pixel_height, code);
+            character.entry = hd_atlas_glyph(g_sdf_atlas, true, PORT_HD_FONT_DISPLAY, pixel_height, code);
             if (!character.entry)
                 return false;
             character.advance = character.entry->advance;
@@ -1154,60 +1199,6 @@ static void side_arrow(const s_frame *frame, float x, float y, float size, bool 
     white_quad(frame, xs, ys, uvs, uvs, colors);
 }
 
-// A list row's place: the row's ends, where its text starts and its detail ends, its top and height, and the top of
-// its line of text.
-struct s_row
-{
-    float x0, x1, text_left, detail_right, top, height, line_top;
-};
-
-// A setting of the Settings page (guide_view_item::setting): its label at the left and its value at the right, in the
-// items' font and in capitals as Halo 3's option lists show a value, between left / right marks while it is the
-// focused selection (left / right step it; a click on a mark steps it once). A change that applies only at the next
-// launch shows "(Restart Required)" beside the value, in amber (in white on the amber bar), when the row has room for
-// it beside the label (the hint says so too).
-static void draw_setting(s_frame *frame, const guide_view_item *item, long pane, long item_index, bool selected,
-    bool active, const s_row *row, unsigned long label_color)
-{
-    const float mark = 5.0f;        // a mark's half height
-    const float mark_room = 16.0f;  // the room a mark takes beside the value
-    const float middle = row->top + (row->height - 2.0f) * 0.5f;
-    wchar_t value[GUIDE_LABEL * 2];
-    to_wide(item->detail, value, GUIDE_LABEL * 2, true);
-    const float value_right = row->detail_right - mark_room;
-    const float value_left = value_right - text_width(frame, value, k_font_body);
-    const unsigned long value_color = !item->enabled ? k_disabled : selected ? k_white : k_hilite;
-    text(frame, value, k_font_body, row->text_left, row->line_top, value_right, row->line_top + k_line_body + 4.0f,
-         value_color, _text_justification_right, false);
-    // the label, in the room the value leaves
-    const float label_right = value_left - mark_room - 12.0f;
-    wchar_t wide[GUIDE_LABEL * 2], fitted[GUIDE_LABEL * 2];
-    to_wide(item->text, wide, GUIDE_LABEL * 2, true);
-    fit(frame, wide, k_font_body, label_right - row->text_left, fitted, GUIDE_LABEL * 2);
-    const float label_width = text_width(frame, fitted, k_font_body);
-    text(frame, fitted, k_font_body, row->text_left, row->line_top, label_right, row->line_top + k_line_body + 4.0f,
-         label_color, _text_justification_left, false);
-    if (item->setting == GUIDE_SETTING_RESTART) {
-        wchar_t tag[GUIDE_LABEL];
-        to_wide("(Restart Required)", tag, GUIDE_LABEL, true);
-        const float tag_width = text_width(frame, tag, k_font_small);
-        if (row->text_left + label_width + 18.0f + tag_width <= label_right)
-            text(frame, tag, k_font_small, label_right - tag_width - 4.0f, row->line_top + 2.0f, label_right,
-                 row->line_top + k_line_small + 6.0f, selected ? 0xd8ffffff : 0xd9e38b4f, _text_justification_right,
-                 false);
-    }
-    add_hit(frame, row->x0, row->top, row->x1, row->top + row->height, GUIDE_TARGET_ITEM, pane, item_index);
-    if (active && item->enabled) {
-        const float left_x = value_left - mark_room * 0.5f - 2.0f, right_x = value_right + mark_room * 0.5f + 2.0f;
-        side_arrow(frame, left_x, middle, mark, true, k_white);
-        side_arrow(frame, right_x, middle, mark, false, k_white);
-        add_hit(frame, left_x - 10.0f, row->top, left_x + 8.0f, row->top + row->height, GUIDE_TARGET_VALUE_PREVIOUS,
-                pane, item_index);
-        add_hit(frame, right_x - 8.0f, row->top, right_x + 10.0f, row->top + row->height, GUIDE_TARGET_VALUE_NEXT,
-                pane, item_index);
-    }
-}
-
 static bool draw_spa_icon(const s_frame *frame, unsigned int image_id, float x, float y, float authored_size,
     unsigned long color);
 
@@ -1247,11 +1238,6 @@ static void draw_list(s_frame *frame, const guide_view_pane *pane, long index, f
             fill(frame, x0 + 7.0f, top + row_height * 0.5f - 3.5f, x0 + 11.0f, top + row_height * 0.5f + 2.5f, k_amber);
         const unsigned long color = !item->enabled ? k_disabled : selected ? k_white : k_ice;
         const float line_top = top + (row_height - 2.0f - k_line_body) * 0.5f;
-        if (item->setting != GUIDE_SETTING_NONE) {
-            const s_row row = { x0, x1, text_left, detail_right, top, row_height, line_top };
-            draw_setting(frame, item, index, item_index, selected, selected && focused, &row, color);
-            continue;
-        }
         float item_text_left = text_left;
         if (item->image_id != 0) {
             const float icon_size = 24.0f;
@@ -1515,7 +1501,7 @@ static float draw_keycap(const s_frame *frame, const char *key, float x, float y
 }
 
 // A legend's button glyph (gamepad) or keycap (KBM) and its label; returns total width.
-static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const char *key, const char *label, float x,
+static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const char *label, float x,
     float y_center, unsigned long color, wchar_t glyph2 = 0)
 {
     const float line_top = y_center - k_line_body * 0.5f - 1.0f;
@@ -1532,6 +1518,7 @@ static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const ch
              _text_justification_left, false);
         return width;
     }
+    const char *key = port_input_guide_button_label(k_kbm_guide, port_kbm_glyph_control(glyph));
     const float cap_w = draw_keycap(frame, key, x, y_center, color);
     wchar_t wide[GUIDE_LABEL];
     to_wide(label, wide, GUIDE_LABEL, true);
@@ -1552,19 +1539,18 @@ static void draw_footer(const s_frame *frame, float x0, float y0, float x1, floa
     const float y_center = (y0 + y1) * 0.5f;
     float x = x0 + k_padding;
     if (has_select) {
-        const float w = draw_prompt(frame, kbm, k_glyph_a, "ENTER", "Select", x, y_center, k_white);
+        const float w = draw_prompt(frame, kbm, _ui_character_a_button, "Select", x, y_center, k_white);
         add_hit(frame, x - 6.0f, y0 + 4.0f, x + w + 6.0f, y1 - 4.0f, GUIDE_TARGET_ACCEPT, -1, -1);
         x += w + 28.0f;
     }
-    const float bw = draw_prompt(frame, kbm, k_glyph_b, "ESC", closes ? "Close" : "Back", x, y_center, k_white);
+    const float bw = draw_prompt(frame, kbm, _ui_character_b_button, closes ? "Close" : "Back", x, y_center, k_white);
     add_hit(frame, x - 6.0f, y0 + 4.0f, x + bw + 6.0f, y1 - 4.0f, GUIDE_TARGET_BACK, -1, -1);
     if (achievements) { // the Achievements page: Y filters (all, unlocked, locked), left / right sort
         x += bw + 28.0f;
-        const float fw = draw_prompt(frame, kbm, k_glyph_y, "Y", "Filter", x, y_center, k_white);
+        const float fw = draw_prompt(frame, kbm, k_glyph_y, "Filter", x, y_center, k_white);
         add_hit(frame, x - 6.0f, y0 + 4.0f, x + fw + 6.0f, y1 - 4.0f, GUIDE_TARGET_FILTER, -1, -1);
         x += fw + 28.0f;
-        const float sw = draw_prompt(frame, kbm, k_glyph_dpad_left, "< >", "Sort", x, y_center, k_white,
-                                     k_glyph_dpad_right);
+        const float sw = draw_prompt(frame, kbm, k_glyph_dpad_left, "Sort", x, y_center, k_white, k_glyph_dpad_right);
         add_hit(frame, x - 6.0f, y0 + 4.0f, x + sw + 6.0f, y1 - 4.0f, GUIDE_TARGET_SORT, -1, -1);
     }
 }
@@ -1580,7 +1566,7 @@ static void draw_tabs(const s_frame *frame, const guide_view_pane *pane, float x
     const float y_center = (y0 + y1) * 0.5f;
     float lb_width = 0.0f, rb_width = 0.0f;
     if (!kbm) {
-        const wchar_t lb[] = { k_glyph_lb, 0 }, rb[] = { k_glyph_rb, 0 };
+        const wchar_t lb[] = { _ui_character_left_bumper, 0 }, rb[] = { _ui_character_right_bumper, 0 };
         lb_width = text_width(frame, lb, k_font_body);
         rb_width = text_width(frame, rb, k_font_body);
         const float glyph_top = y0 + (k_tabs_height - k_line_body) * 0.5f - 1.0f;
@@ -1589,9 +1575,12 @@ static void draw_tabs(const s_frame *frame, const guide_view_pane *pane, float x
         text(frame, rb, k_font_body, right - rb_width - 4.0f, glyph_top, right + 4.0f, glyph_top + k_line_body + 4.0f,
              k_white, _text_justification_right, false);
     } else {
-        lb_width = draw_keycap(frame, "Q", left, y_center, k_hilite);
-        const float e_w = text_width(frame, L"E", k_font_small) + 14.0f;
-        rb_width = draw_keycap(frame, "E", right - e_w, y_center, k_hilite);
+        lb_width = draw_keycap(frame, port_input_guide_button_label(k_kbm_guide, PORT_XINPUT_LEFT_SHOULDER), left, y_center, k_hilite);
+        const char *next = port_input_guide_button_label(k_kbm_guide, PORT_XINPUT_RIGHT_SHOULDER);
+        wchar_t wide[32];
+        to_wide(next, wide, 32, true);
+        const float next_width = text_width(frame, wide, k_font_small) + 14.0f;
+        rb_width = draw_keycap(frame, next, right - next_width, y_center, k_hilite);
     }
     add_hit(frame, left - 8.0f, y0, left + lb_width + 8.0f, y1, GUIDE_TARGET_PREVIOUS_TAB, -1, -1);
     add_hit(frame, right - rb_width - 8.0f, y0, right + 8.0f, y1, GUIDE_TARGET_NEXT_TAB, -1, -1);
@@ -1647,7 +1636,7 @@ static void draw_header(const s_frame *frame, const guide_view *view, float x0, 
         right -= sw + 12.0f;
     } else if (view->pane_count == 1) {
         const guide_view_pane *pane = &view->panes[0];
-        const bool show_slot = strcmp(pane->title, "Choose Profile") == 0;
+        const bool show_slot = pane->page == GUIDE_PAGE_SIGNIN;
         const char *tag = show_slot ? pane->heading : pane->status;
         if (tag[0] != 0) {
             wchar_t tag_wide[GUIDE_LABEL * 2];
@@ -1808,7 +1797,7 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
             if (focused) {
                 const float action_y = py1 - 22.0f;
                 const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text : "Sign In";
-                draw_prompt(frame, kbm, k_glyph_a, "ENTER", action, px0 + 16.0f, action_y, k_white);
+                draw_prompt(frame, kbm, _ui_character_a_button, action, px0 + 16.0f, action_y, k_white);
                 if (vp->hint[0] != 0)
                     text_line(frame, vp->hint, k_font_small, px0 + 16.0f, action_y - k_line_small - 14.0f,
                               px1 - 16.0f, k_line_small + 4.0f, k_amber, _text_justification_left, false);
@@ -1859,9 +1848,9 @@ static void draw_signin_grid(s_frame *frame, const guide_view *view, float x0, f
         if (focused) {
             const char *action = (vp->item_count > 0 && vp->items[0].text[0] != 0) ? vp->items[0].text
                                                                                    : (signed_in ? "Manage" : "Sign In");
-            const float aw = draw_prompt(frame, kbm, k_glyph_a, "ENTER", action, tx0, action_y, k_white);
+            const float aw = draw_prompt(frame, kbm, _ui_character_a_button, action, tx0, action_y, k_white);
             if (signed_in)
-                draw_prompt(frame, kbm, k_glyph_y, "Y", "Sign Out", tx0 + aw + 20.0f, action_y, k_hilite);
+                draw_prompt(frame, kbm, _ui_character_y_button, "Sign Out", tx0 + aw + 20.0f, action_y, k_hilite);
         }
 
         // Whole quadrant is hoverable and clickable
@@ -1889,8 +1878,7 @@ static float single_content_height(const s_frame *frame, const guide_view_pane *
     const bool every_row = shows_every_row(pane);
     const long rows = every_row || pane->item_count < k_single_rows ? pane->item_count : k_single_rows;
     height += rows * k_row_height + 12.0f; // the list's margins: 4 over it, 8 under (draw_pane_body)
-    const bool reserve_hint = tabs || every_row ||
-                              (pane->item_count > 0 && pane->items[0].setting != GUIDE_SETTING_NONE) || pane->hint[0] != 0;
+    const bool reserve_hint = tabs || every_row || pane->item_count > 0 || pane->hint[0] != 0;
     if (reserve_hint)
         height += (every_row ? every_row_hint_lines(pane) : tabs ? k_hint_lines : 2) * k_line_small + 10.0f;
     return height;
@@ -1913,7 +1901,7 @@ static s_guide_render_state g_guide_render;
 static void draw_guide(s_frame *frame, const guide_view *view, bool interactive, float card[2])
 {
     const bool multi = view->pane_count > 1;
-    const bool signin_grid = view->pane_count == GUIDE_PANES && strcmp(view->panes[0].title, "Sign In") == 0;
+    const bool signin_grid = view->pane_count == GUIDE_PANES && view->panes[0].page == GUIDE_PAGE_SIGNIN_GRID;
     for (long i = 0; i < view->pane_count; i++)
         focus_follow(&g_guide_render.focus[i], &view->panes[i], view->session, view->page_serial, frame->now);
     const bool tabs = !multi && view->panes[0].tab_count > 1;
@@ -2318,7 +2306,7 @@ static void draw_toast(s_frame *frame, const guide_toast *toast, const float *ca
     if (contents <= 0.0f)
         return;
     frame->alpha = contents > 1.0f ? 1.0f : contents;
-    // The emblem: the disc's achievement icon when available, or an invite's (A) to accept.
+    // The emblem: the disc's achievement icon when available, or the control that opens an invite.
     const float left = middle - k_toast_width * 0.5f;
     const float emblem_x = left + 14.0f + k_toast_emblem * 0.5f, emblem_y = y0 + 3.0f + (height - 3.0f) * 0.5f;
     if (toast->kind != GUIDE_TOAST_INVITE) {
@@ -2330,9 +2318,11 @@ static void draw_toast(s_frame *frame, const guide_toast *toast, const float *ca
     } else {
         diamond(frame, emblem_x, emblem_y, 22.0f, k_toast_invite);
         diamond(frame, emblem_x, emblem_y, 19.0f, k_card_bottom | 0xff000000);
-        const wchar_t accept[] = { k_glyph_a, 0 };
-        text(frame, accept, k_font_body, emblem_x - 16.0f, emblem_y - 13.0f, emblem_x + 16.0f, emblem_y + 15.0f,
-             k_white, _text_justification_center, false);
+        wchar_t key[16];
+        const char *label = port_input_last_source_is_kbm() ? port_input_kbm_control_label(PORT_XINPUT_GUIDE) : NULL;
+        to_wide(label ? label : "Guide", key, 16, true);
+        text(frame, key, k_font_small, emblem_x - 28.0f, emblem_y - k_line_small * 0.5f,
+             emblem_x + 28.0f, emblem_y + k_line_small, k_white, _text_justification_center, false);
     }
     const float separator = left + 14.0f + k_toast_emblem + 4.0f; // a hairline between the emblem and the text
     fill_vertical(frame, separator, y0 + 12.0f, separator + 1.0f / frame->scale, y1 - 10.0f, k_rule,
@@ -2406,20 +2396,42 @@ D3DTexture *port_ui_hd_text_atlas_texture()
     return g_hd_atlas.texture;
 }
 
+// This fork's HD Text (rasterizer_text.cpp's HD glyphs) asks for the display font's glyphs by pixel height, with
+// their left bearing and advance
 D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv)
 {
-    if (!g_hd_atlas.texture || !pixel_height || pixel_height > k_hd_max_pixel_height)
+    D3DTexture *texture = port_ui_hd_text_glyph(PORT_HD_FONT_DISPLAY, pixel_height, codepoint, out_glyph, uv);
+    if (texture) {
+        const s_hd_atlas_glyph *entry = hd_atlas_glyph(g_hd_atlas, false, PORT_HD_FONT_DISPLAY, pixel_height, codepoint);
+        out_glyph->bearing_x = entry ? entry->glyph.bearing_x : 0;
+        out_glyph->advance = entry ? entry->advance : 0.0f;
+    }
+    return texture;
+}
+
+float port_ui_retail_glyph_center_x(const unsigned short *pixels, int width, int height)
+{
+    s_glyph_ink_sum ink = {};
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            ink.add(pixels[y * width + x] >> 12, x);
+    return ink.center_x();
+}
+
+D3DTexture *port_ui_hd_text_glyph(e_port_hd_font_family family, unsigned int pixel_height, unsigned int codepoint,
+    s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv)
+{
+    if (!g_hd_atlas.texture || !pixel_height || pixel_height > k_hd_max_pixel_height || codepoint > 0xffffu)
         return NULL;
-    const s_hd_atlas_glyph *entry = hd_atlas_glyph(g_hd_atlas, false, pixel_height, codepoint);
+    const s_hd_atlas_glyph *entry = hd_atlas_glyph(g_hd_atlas, false, family, pixel_height, codepoint);
     if (!entry || !entry->glyph.width || !entry->glyph.height)
         return NULL;
 
     out_glyph->width = entry->glyph.width;
     out_glyph->height = entry->glyph.height;
-    out_glyph->bearing_x = entry->glyph.bearing_x;
     out_glyph->bearing_y = entry->glyph.bearing_y;
-    out_glyph->advance = entry->advance;
+    out_glyph->ink_center_x = entry->ink_center_x;
     uv->x0 = (float)entry->x / k_hd_atlas_width;
     uv->x1 = (float)(entry->x + entry->glyph.width) / k_hd_atlas_width;
     uv->y0 = (float)entry->y / k_hd_atlas_height;

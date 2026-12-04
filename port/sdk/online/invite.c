@@ -794,7 +794,7 @@ PORT_MS_ABI int port_invite_received(const port_invite *invite)
     text_copy(text, sizeof(text), kept.inviter[0] != 0 ? kept.inviter : "A friend");
     unsigned long n = bounded_length(text, sizeof(text));
     text_copy(text + n, sizeof(text) - n, " invited you to play");
-    guide_toast_post(GUIDE_TOAST_INVITE, "Game Invite", text, "", "Home / Guide to accept");
+    guide_toast_post(GUIDE_TOAST_INVITE, "Game Invite", text, "", "Open invite");
     if (port_invite_trace()) {
         trace_line line = { { 0 }, 0 };
         line_add(&line, "invite: received ");

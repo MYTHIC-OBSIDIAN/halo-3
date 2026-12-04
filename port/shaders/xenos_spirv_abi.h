@@ -98,7 +98,7 @@ static_assert(XE_V6_CHUNK_COUNT * XE_V6_CHUNK_BYTES == XE_V6_ZERO_TABLE, "ABI 6 
  * shader's param gen register gets the point sprite coordinates in zw and a negative y, as the Xenos PsParamGen) */
 #define XE_SYS_FLAG_POINT_PRIMITIVE 1u
 typedef struct xe_system {
-    float ndc_scale[4];       /*   0 oPos.xyz *= ndc_scale.xyz                              (1,1,1,_) */
+    float ndc_scale[4];       /*   0 oPos.xyz *= ndc_scale.xyz; w: original mask pixels per guest pixel */
     float ndc_offset[4];      /*  16 oPos.xyz += ndc_offset.xyz * oPos.w: half-pixel offset in NDC   (0,0,0,_) */
     float pixel_scale[4];     /*  32 xy: guest pixels per host pixel (1/resolution scale; 0.5 at 2x),
                                      zw: guest window / predicated-tile origin added to VPOS (guest pixels) */

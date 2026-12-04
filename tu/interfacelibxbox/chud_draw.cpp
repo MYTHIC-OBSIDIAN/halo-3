@@ -101,6 +101,10 @@
 #include "math/real_math.h"
 #include "objects/object_header_access.h"
 #include "memory/datum_index.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "rasterizer/rasterizer_text_glyph_cache_types.h"
+#include "../../port/probe/extra/hd_text_atlas.h"
+#endif
 
 class c_rasterizer_texture_ref;
 struct s_widget_geometry;
@@ -1850,6 +1854,10 @@ void chud_geometry_build_transform(s_widget_geometry *geometry, real_matrix4x3 *
     matrix3x3_transform_vector(&rotation, &matrix->up, &matrix->up);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+
+#endif
+
 // @address 0x49ed78 ?chud_draw_widget_geometry@@YAXPAUs_widget_geometry@@PAUreal_matrix4x3@@_N2@Z
 void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x3 *anchor_basis, bool p2, bool p3)
 {
@@ -1904,6 +1912,8 @@ void chud_draw_widget_geometry(s_widget_geometry *widget_geometry, real_matrix4x
     normalize3d(&transform[1].xyz);
     normalize3d(&transform[2].xyz);
     g_rasterizer_device->SetPixelShaderConstantF(50, (const float *)transform, 3);
+    // (v0.9.1's HD HUD text, chud_draw_hd_characters, is not used: this fork's HD Text on the HUD draws the HUD's text
+    // and its button icons, below)
     long outer_count = (p3 != 0) + 1;
     long inner_count = (p2 != 0) + 1;
     for (long i = 0; i < outer_count; i++) {

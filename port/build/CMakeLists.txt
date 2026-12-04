@@ -29,6 +29,10 @@ project(halo3_pc C CXX)
 #     but an optimizer may fold to anything (GAME-CHANGES F89).
 add_compile_options(-msse2 -mfpmath=sse -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
                     -ftrivial-auto-var-init=zero)
+option(HALO3_THINLTO "Enable ThinLTO (-flto=thin) for optimized builds" ON)
+if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+  add_compile_options(-flto=thin)
+endif()
 
 get_filename_component(HALO3_REPO "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(HALO3_PORT "${HALO3_REPO}/port")
@@ -149,10 +153,14 @@ endforeach()
 file(WRITE "${halo3_cross_unit_inline_rsp}.new" "${halo3_rsp_text}")
 configure_file("${halo3_cross_unit_inline_rsp}.new" "${halo3_cross_unit_inline_rsp}" COPYONLY) # rewritten only when it changes
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HALO3_PORT}/build/cross-unit-inline.txt")
-list(APPEND halo3_flags "@${halo3_cross_unit_inline_rsp}")
+if(halo3_cross_unit_inline)
+  list(APPEND halo3_flags "@${halo3_cross_unit_inline_rsp}")
+endif()
 
 add_library(halo3_game OBJECT ${halo3_sources})
-set_source_files_properties(${halo3_sources} PROPERTIES OBJECT_DEPENDS "${halo3_cross_unit_inline_rsp}")
+if(halo3_cross_unit_inline)
+  set_source_files_properties(${halo3_sources} PROPERTIES OBJECT_DEPENDS "${halo3_cross_unit_inline_rsp}")
+endif()
 target_compile_definitions(halo3_game PRIVATE ${halo3_defines})
 target_compile_options(halo3_game PRIVATE ${halo3_flags})
 target_include_directories(halo3_game PRIVATE ${halo3_includes})
@@ -165,6 +173,24 @@ list(FILTER halo3_runtime_sources EXCLUDE REGEX "_(windows|linux)\\.c$")
 file(GLOB halo3_runtime_target_sources CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/*/*_${HALO3_PORT_TARGET}.c")
 list(APPEND halo3_runtime_sources ${halo3_runtime_target_sources})
 add_library(halo3_runtime OBJECT ${halo3_runtime_sources})
+# Some compiler caches omit C23 #embed inputs from their direct-mode cache key.
+foreach(face IN ITEMS halo3 halo3_body)
+  set(otf "${HALO3_PORT}/data/fonts/${face}.otf")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${otf}")
+  file(SHA256 "${otf}" digest)
+  list(APPEND hd_font_digests "PORT_${face}_DIGEST=${digest}")
+endforeach()
+set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_font.c"
+  PROPERTIES COMPILE_OPTIONS -std=c23 COMPILE_DEFINITIONS "${hd_font_digests}")
+if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND HALO3_PORT_TARGET STREQUAL "windows")
+  # crt_windows.c / crt_divide.c define symbols emitted by LLVM lowering after LTO (_fltused, _tls_index,
+  # __atomic_*, __chkstk) and the PE .tls directory (_tls_used); entry_windows.c uses .CRT$XI*/XC* sentinels.
+  set_source_files_properties(
+    "${HALO3_PORT}/sdk/runtime/crt_windows.c"
+    "${HALO3_PORT}/sdk/runtime/crt_divide.c"
+    "${HALO3_PORT}/sdk/runtime/entry_windows.c"
+    PROPERTIES COMPILE_OPTIONS -fno-lto)
+endif()
 option(HALO3_RELEASE_BUILD "Hide debug/developer-only Guide settings and CLI options" OFF)
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR HALO3_RELEASE_BUILD)
   target_compile_definitions(halo3_runtime PRIVATE HALO3_RELEASE_BUILD=1)
@@ -178,19 +204,9 @@ if(HALO3_PORT_TARGET STREQUAL "linux")
   # The game's MS-ABI code keeps the stack 4-byte aligned; the System V ABI promises 16. Host code realigns on entry.
   target_compile_options(halo3_runtime PRIVATE -mstackrealign)
   # Only the host ABI sees FreeType's headers. The shared library is optional at run time.
-  find_path(HALO3_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2)
-  if(HALO3_FREETYPE_INCLUDE_DIR)
-    include(CheckIncludeFile)
-    set(CMAKE_REQUIRED_INCLUDES "${HALO3_FREETYPE_INCLUDE_DIR}")
-    check_include_file(freetype/freetype.h HALO3_FREETYPE_HEADERS_USABLE)
-    unset(CMAKE_REQUIRED_INCLUDES)
-    if(HALO3_FREETYPE_HEADERS_USABLE)
-      set_source_files_properties(
-        "${HALO3_PORT}/sdk/runtime/hd_font.c" "${HALO3_PORT}/sdk/runtime/hd_font_linux.c"
-        PROPERTIES COMPILE_DEFINITIONS PORT_HAVE_FREETYPE_HEADERS=1
-                   INCLUDE_DIRECTORIES "${HALO3_FREETYPE_INCLUDE_DIR}")
-    endif()
-  endif()
+  find_path(HALO3_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
+  set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_font_linux.c"
+    PROPERTIES INCLUDE_DIRECTORIES "${HALO3_FREETYPE_INCLUDE_DIR}")
 endif()
 
 # Load-time data conversion (port/data: cache-file byte order, Xenos texture untiling and transcoding): host C++ for

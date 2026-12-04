@@ -2715,8 +2715,13 @@ static __forceinline long hs_function_pin_long(long value, long lower, long uppe
 }
 static __forceinline void hs_function_render_texture_camera_set_resolution(long width, long height)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    g_render_texture_camera_globals->width = hs_function_pin_long(width, 1, 4096);
+    g_render_texture_camera_globals->height = hs_function_pin_long(height, 1, 4096);
+#else
     g_render_texture_camera_globals->width = hs_function_pin_long(width, 1, 384);
     g_render_texture_camera_globals->height = hs_function_pin_long(height, 1, 384);
+#endif
 }
 }
 

@@ -270,11 +270,8 @@ static void port_sync_parent(const char *path)
     }
 }
 
-unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+static unsigned long write_and_close(int fd, const void *data, unsigned long size)
 {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
-    if (fd < 0)
-        return port_file_error(errno);
     unsigned long done = 0;
     int err = 0;
     while (done < size) {
@@ -291,12 +288,39 @@ unsigned long port_host_write_file_durable(const char *path, const void *data, u
         err = errno;
     if (close(fd) != 0 && err == 0)
         err = errno;
-    if (err != 0) {
+    return port_file_error(err);
+}
+
+unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return port_file_error(errno);
+    unsigned long error = write_and_close(fd, data, size);
+    if (error != PORT_ERROR_SUCCESS)
         unlink(path);
-        return port_file_error(err);
+    else
+        port_sync_parent(path);
+    return error;
+}
+
+unsigned long port_host_create_file_atomic(const char *path, const void *data, unsigned long size)
+{
+    char temporary[PORT_STORAGE_PATH];
+    if (snprintf(temporary, sizeof(temporary), "%s.XXXXXX", path) >= (int)sizeof(temporary))
+        return PORT_ERROR_GEN_FAILURE;
+    int fd = mkstemp(temporary);
+    if (fd < 0)
+        return port_file_error(errno);
+    unsigned long error = write_and_close(fd, data, size);
+    if (error == PORT_ERROR_SUCCESS && renameat2(AT_FDCWD, temporary, AT_FDCWD, path, RENAME_NOREPLACE) == 0) {
+        port_sync_parent(path);
+        return PORT_ERROR_SUCCESS;
     }
-    port_sync_parent(path);
-    return PORT_ERROR_SUCCESS;
+    if (error == PORT_ERROR_SUCCESS)
+        error = errno == EEXIST ? 183ul : port_file_error(errno);
+    unlink(temporary);
+    return error;
 }
 
 unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)

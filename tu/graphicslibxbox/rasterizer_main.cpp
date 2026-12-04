@@ -674,8 +674,12 @@ static __forceinline void release_texture(c_rasterizer_texture_ref &texture) {
 }
 static __forceinline void dynamic_dispose() {
  if(g_dynamic_render_targets) g_dynamic_render_targets->valid=false;
+#if !defined(_XBOX) || defined(__clang__)
+ c_dynamic_render_targets::dispose_global_temporary_buffers();
+#else
  release_texture(g_rasterizer_accumulation_texture);
  release_texture(g_rasterizer_normal_texture);
+#endif
 }
 static __forceinline void clear_all(s_occlusion_pool *table) {
  table->entry_count=0;
@@ -747,6 +751,85 @@ void rasterizer_main_compute_surface_overlaps(void)
 
 extern "C" {
 // @address 0x738d20 k_render_surface_group_descriptions
+#if !defined(_XBOX) || defined(__clang__)
+// PC: logical render targets map to independent host VRAM images without 10 MB EDRAM tile packing or tail-packed RAM pools.
+// Only genuine shared logical-target families share `base`:
+//   display (1):     1, 20, 59..66, 67
+//   scene depth (3): 3, 4, 5, 6, 7, 8
+//   LDR accum (13):  13, 15, 17, 18
+//   HDR accum (14):  14, 16
+// Texture alias chains only connect surfaces that resolve into one header and sample through another: {8->3, 15/17/18->13, 16->14, 54->53}.
+s_surface_group_description k_render_surface_group_descriptions[68] = {
+    { 0x00000000, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 1.0f, 1.0f, 0x1A2201BF, 5, 0, 0, 1.0f, 1.0f, 0x28280136, 0, 0, 0, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 1, 512.0f, 512.0f, 0x2D200196, 0, 0, 0, 512.0f, 512.0f, 0x2D200196, 0, 0, 0, 2, 0xFFFFFFFF, 0, 0 },
+    { 0x00000007, 1, 1.0f, 1.0f, 0x1A220197, 0, 0, 0, 1.0f, 1.0f, 0x1A220197, 0, 0, 0, 3, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 1, 2.0f, 2.0f, 0x1A220197, 0, 0, 2, 2.0f, 2.0f, 0x1A220197, 0, 0, 0, 3, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 1, 576.0f, 320.0f, 0x1A220197, 0, 0, 2, 576.0f, 320.0f, 0x1A220197, 0, 0, 0, 3, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 1, 432.0f, 320.0f, 0x1A220197, 0, 0, 2, 432.0f, 320.0f, 0x1A220197, 0, 0, 0, 3, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 1, 1.0f, 1.0f, 0x1A220197, 0, 0, 0, 1.0f, 1.0f, 0x1A220197, 0, 0, 0, 3, 0xFFFFFFFF, 0, 0 },
+    { 0x00000017, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 3, 0xFFFFFFFF, 3, 0 },
+    { 0x00000001, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 9, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 10, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 1.0f, 1.0f, 0x18280186, 0, 0, 0, 11, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 1.0f, 0x1A20AB55, 0, 0, 0, 1.0f, 1.0f, 0x1A20015A, 0, 0, 0, 12, 0xFFFFFFFF, 0, 0 },
+    { 0x0000000F, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 13, 0xFFFFFFFF, 0, 0 },
+    { 0x0000000F, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 14, 0xFFFFFFFF, 0, 0 },
+    { 0x00000029, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 13, 0xFFFFFFFF, 13, 0 },
+    { 0x00000029, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 14, 0xFFFFFFFF, 14, 0 },
+    { 0x00000007, 0, 1.0f, 1.0f, 0x18280186, 0, 1, 0, 1.0f, 1.0f, 0x18280186, 0, 1, 0, 13, 0xFFFFFFFF, 13, 0 },
+    { 0x00000007, 0, 1.0f, 1.0f, 0x18280186, 0, 1, 0, 1.0f, 1.0f, 0x18280186, 0, 1, 0, 13, 0xFFFFFFFF, 13, 0 },
+    { 0x00000007, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 19, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 1.0f, 0x1A2201BF, 5, 0, 0, 1.0f, 1.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 4.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 4.0f, 0x1A22AB5D, 0, 0, 0, 21, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 22, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 8.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 8.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 23, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 5.33333349f, 8.0f, 0x1A22AB60, 0, 0, 0, 5.33333349f, 8.0f, 0x1A22AB5D, 0, 0, 0, 24, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 16.0f, 16.0f, 0x18280186, 0, 0, 0, 16.0f, 16.0f, 0x18280186, 0, 0, 0, 25, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 4.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 4.0f, 0x1A22AB5D, 0, 0, 0, 26, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 27, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 8.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 8.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 28, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 5.33333349f, 8.0f, 0x1A22AB60, 0, 0, 0, 5.33333349f, 8.0f, 0x1A22AB5D, 0, 0, 0, 29, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 4.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 4.0f, 0x1A22AB5D, 0, 0, 0, 30, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 4.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 4.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 31, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 8.0f, 8.0f, 0x1A22AB60, 0, 0, 0, 8.0f, 8.0f, 0x1A22AB5D, 0, 0, 0, 32, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 5.33333349f, 8.0f, 0x1A22AB60, 0, 0, 0, 5.33333349f, 8.0f, 0x1A22AB5D, 0, 0, 0, 33, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 16.0f, 16.0f, 0x1A22AB60, 0, 0, 0, 16.0f, 16.0f, 0x1A22AB5D, 0, 0, 0, 34, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 16.0f, 32.0f, 0x1A22AB60, 0, 0, 0, 16.0f, 32.0f, 0x1A22AB5D, 0, 0, 0, 35, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 32.0f, 32.0f, 0x1A22AB60, 0, 0, 0, 32.0f, 32.0f, 0x1A22AB5D, 0, 0, 0, 36, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 21.333334f, 32.0f, 0x1A22AB60, 0, 0, 0, 21.333334f, 32.0f, 0x1A22AB5D, 0, 0, 0, 37, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 64.0f, 64.0f, 0x1A22AB60, 0, 0, 0, 64.0f, 64.0f, 0x1A22AB5D, 0, 0, 0, 38, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 64.0f, 128.0f, 0x1A22AB60, 0, 0, 0, 64.0f, 128.0f, 0x1A22AB5D, 0, 0, 0, 39, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 128.0f, 128.0f, 0x1A22AB60, 0, 0, 0, 128.0f, 128.0f, 0x1A22AB5D, 0, 0, 0, 40, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 85.3333359f, 128.0f, 0x1A22AB60, 0, 0, 0, 85.3333359f, 128.0f, 0x1A22AB5D, 0, 0, 0, 41, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 42, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 43, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 44, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 45, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 46, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 47, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 48, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 1.0f, 1.0f, 0x1A22AB60, 0, 0, 0, 1.0f, 1.0f, 0x1A22AB5D, 0, 0, 0, 49, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 2.0f, 2.0f, 0x18280186, 0, 1, 0, 2.0f, 2.0f, 0x18280186, 0, 1, 0, 50, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 4.0f, 4.0f, 0x18280186, 0, 1, 0, 4.0f, 4.0f, 0x18280186, 0, 1, 0, 51, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 2.0f, 2.0f, 0x2D20AB8D, 0, 0, 2, 2.0f, 2.0f, 0x2D200199, 0, 0, 0xFFFFFFFB, 52, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 1, 320.0f, 192.0f, 0x1A220197, 0, 0, 0, 320.0f, 192.0f, 0x1A220197, 0, 0, 0, 53, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 320.0f, 192.0f, 0x18280186, 0, 0, 0, 320.0f, 192.0f, 0x18280186, 0, 0, 0, 54, 0xFFFFFFFF, 53, 0 },
+    { 0x00000000, 0, 288.0f, 160.0f, 0x2D22AB9F, 0, 1, 0, 288.0f, 160.0f, 0x2D20014A, 0, 1, 0, 55, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 800.0f, 800.0f, 0x2D20AB8D, 0, 0, 0, 800.0f, 800.0f, 0x2D22AB9F, 0, 0, 0, 56, 0xFFFFFFFF, 0, 0 },
+    { 0x00000000, 0, 800.0f, 800.0f, 0x18280186, 0, 0, 0, 800.0f, 800.0f, 0x18280186, 0, 0, 0, 57, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 2.0f, 2.0f, 0x1A2201BF, 0, 0, 0, 2.0f, 2.0f, 0x1A2001B6, 0, 0, 0, 58, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 1.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 1.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.33333325f, 2.0f, 0x1A2201BF, 5, 0, 0, 1.33333325f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 1.33333325f, 2.0f, 0x1A2201BF, 5, 0, 0, 1.33333325f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 2.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 2.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 2.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 2.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 2.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 2.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000001, 0, 2.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 2.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1, 0xFFFFFFFF, 0, 0 },
+    { 0x00000021, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 1, 0xFFFFFFFF, 0, 0 },
+};
+#else
 s_surface_group_description k_render_surface_group_descriptions[68] = {
     { 0x00000000, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0.0f, 0.0f, 0xFFFFFFFF, 0, 0, 0, 0, 0xFFFFFFFF, 0, 0 },
     { 0x00000021, 0, 1.0f, 1.0f, 0x1A2201BF, 5, 0, 0, 1.0f, 1.0f, 0x28280136, 0, 0, 0, 1216, 0xFFFFFFFF, 0, 0 },
@@ -817,6 +900,7 @@ s_surface_group_description k_render_surface_group_descriptions[68] = {
     { 0x00000041, 0, 2.0f, 2.0f, 0x1A2201BF, 5, 0, 0, 2.0f, 2.0f, 0x282801B6, 0, 0, 0xFFFFFFFB, 1216, 0xFFFFFFFF, 56, 0 },
     { 0x00000021, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 1.0f, 1.0f, 0x1A200187, 0, 0, 0, 1216, 0xFFFFFFFF, 14, 0 },
 };
+#endif
 // @address 0x832a68 g_rasterizer_resolved_surface_mask
 unsigned long g_rasterizer_resolved_surface_mask[7];
 // @address 0x81daac g_rasterizer_stencil_mode
@@ -876,8 +960,6 @@ bool c_rasterizer::initialize_after_device_creation_or_reset()
 }
 
 #if !defined(_XBOX) || defined(__clang__)
-extern "C" void rasterizer_render_targets_clear_backing_sizes(void);
-
 extern "C" void rasterizer_main_release_surfaces_for_resize(void)
 {
     c_rasterizer::cleanup_d3d_states(true);
@@ -887,7 +969,6 @@ extern "C" void rasterizer_main_release_surfaces_for_resize(void)
     for (long i = 0; i < 68; i++)
         g_rasterizer_surface_groups[i].release();
     g_rasterizer_surface_count = 0;
-    rasterizer_render_targets_clear_backing_sizes();
     c_render_surfaces_interface::initialized() = false;
     g_rasterizer_video_mode_needs_init = true;
 }
@@ -895,24 +976,6 @@ extern "C" void rasterizer_main_release_surfaces_for_resize(void)
 extern "C" void rasterizer_main_recreate_surfaces_for_resize(void)
 {
     rasterizer_main_initialize_surfaces();
-    if (g_rasterizer_surface_groups[14].surfaces && g_rasterizer_surface_groups[14].surfaces->resource) {
-        const unsigned int new_base = g_rasterizer_surface_groups[14].surfaces->resource->words[8] & 0xfffff000u;
-        if (g_rasterizer_normal_texture.valid()) {
-            unsigned int *tex_words = (unsigned int *)g_rasterizer_normal_texture.get_d3d_texture();
-            if (tex_words)
-                tex_words[8] = (tex_words[8] & 0xfffu) | new_base;
-        }
-        if (g_dynamic_render_targets && g_dynamic_render_targets->valid && g_dynamic_render_targets->data) {
-            s_dynamic_render_target *targets = (s_dynamic_render_target *)g_dynamic_render_targets->data;
-            for (long i = 0; i < g_dynamic_render_targets->first_unallocated; i++) {
-                if (targets[i].identifier != 0 && targets[i].normal_texture.valid()) {
-                    unsigned int *tex_words = (unsigned int *)targets[i].normal_texture.get_d3d_texture();
-                    if (tex_words)
-                        tex_words[8] = (tex_words[8] & 0xfffu) | new_base;
-                }
-            }
-        }
-    }
 }
 #endif
 

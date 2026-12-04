@@ -25,6 +25,103 @@
 #if !defined(_XBOX) || defined(__clang__)
 #include "input/input_abstraction_keyboard.h"
 #include "rasterizer/rasterizer_globals.h"
+#include "camera/director_globals_types.h"
+#include "game/game_state_accessors.h"
+#include "game/game_engine_sandbox.h"
+#include "game/player_mapping_types.h"
+#include "game/player_access.h"
+#include "game/players.h"
+#include "interface/c_controller.h"
+#include "interface/c_gui_screen_widget.h"
+#include "interface/user_interface_window_manager.h"
+#include "interface/gui_screens/scoreboard/gui_screen_scoreboard.h"
+#include "interface/gui_screens/main_menu/gui_screen_main_menu.h"
+#include "tag_files/string_ids.h"
+
+static bool keyboard_scoreboard(const c_gui_screen_widget *screen)
+{
+    return screen->m_name == _string_id_scoreboard || screen->m_name == _string_id_scoreboard_half;
+}
+
+c_gui_screen_widget *input_abstraction_keyboard_screen(e_window_index *window)
+{
+    if (!g_window_manager.m_active_screens)
+        return 0;
+    c_gui_screen_widget *screen = tls_game_globals() && tls_player_mapping_globals()
+        ? g_window_manager.get_responding_screen(_controller0, window)
+        : g_window_manager.get_responding_screen_in_window(_controller0, _console_window);
+    if (screen && keyboard_scoreboard(screen) &&
+        !gui_screen_scoreboard_is_interactive(reinterpret_cast<c_gui_screen_scoreboard *>(screen)))
+        return 0;
+    return screen;
+}
+
+static e_kbm_context input_abstraction_keyboard_context(unsigned *weapons, long *unit)
+{
+    if (game_in_progress() && game_is_ui_shell() && g_window_manager.m_active_screens) {
+        c_gui_screen_widget *screen = g_window_manager.get_responding_screen_in_window(_controller0, _console_window);
+        return screen && screen->get_name() == _main_menu_string_main_menu ? k_kbm_main_menu : k_kbm_menu;
+    }
+    if (!game_in_progress() || !tls_player_mapping_globals() ||
+        !g_window_manager.m_active_screens)
+        return k_kbm_menu;
+    if (c_gui_screen_widget *screen = input_abstraction_keyboard_screen(0))
+        return keyboard_scoreboard(screen) ? k_kbm_scoreboard : k_kbm_menu;
+    if (window_manager_is_controller_input_suppressed(&g_window_manager, _controller0))
+        return k_kbm_menu;
+
+    long user = controller_get(_controller0)->user_index;
+    if ((unsigned long)user >= 4 || !tls_director_globals())
+        return k_kbm_menu;
+    long director = tls_director_globals()->slots[user].director_type;
+    if (director == _director_mode_saved_film)
+        return k_kbm_theater;
+    if (director == _director_mode_editor)
+        return k_kbm_editor_camera;
+
+    long player = tls_player_mapping_globals()->user_controller_mapping[_controller0];
+    if (player != NONE && tls_player_data()) {
+        *unit = player_get(player)->unit_index;
+        *weapons = player_control_keyboard_context(*unit);
+        if (tls_game_engine_globals() && game_engine_sandbox_is_active())
+            return game_engine_sandbox_is_player_in_edit_mode(player) ? k_kbm_monitor : k_kbm_forge_player;
+    }
+    return (*weapons & (PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED)) ? k_kbm_vehicle : k_kbm_gameplay;
+}
+
+void input_abstraction_report_keyboard_context()
+{
+    unsigned weapons = PORT_KBM_CONTEXT_FOOT;
+    long unit = NONE;
+    e_kbm_context context = input_abstraction_keyboard_context(&weapons, &unit);
+    port_input_keyboard_report(context, weapons, unit);
+}
+
+// Directors integrate stick velocities over elapsed time. A raw mouse supplies an angular
+// displacement for this frame, including when a film is paused.
+static real_euler_angles2d g_camera_mouse;
+static bool g_camera_mouse_moved;
+
+void input_abstraction_editor_mouse(long controller, float dt, float *yaw, float *pitch)
+{
+    // rotate_object consumes a normalized angular velocity. The player camera uses radians per poll.
+    if (controller == _controller0 && g_camera_mouse_moved && dt > 0.0f) {
+        const float full_deflection = 2.0f * dt;
+        *yaw = PIN(g_camera_mouse.yaw / full_deflection, -1.0f, 1.0f);
+        *pitch = PIN(g_camera_mouse.pitch / full_deflection, -1.0f, 1.0f);
+    }
+}
+
+bool input_abstraction_apply_camera_mouse(long controller, real_euler_angles2d *angles, float scale)
+{
+    if (controller != _controller0 || !g_camera_mouse_moved)
+        return false;
+    angles->yaw += g_camera_mouse.yaw * scale;
+    angles->pitch += g_camera_mouse.pitch * scale;
+    g_camera_mouse_moved = false;
+    return true;
+}
+
 
 static const long k_input_abstraction_frame_rate = 60;
 static bool g_input_abstraction_frame_advanced = true;
@@ -241,6 +338,7 @@ void input_abstraction_update(void)
 {
 #if !defined(_XBOX) || defined(__clang__)
     input_abstraction_advance_frame_clock();
+    g_camera_mouse_moved = false;
 #endif
     for (e_controller_index controller_index = first_controller();
         controller_index != _controller_index_none;
@@ -418,6 +516,9 @@ void input_abstraction_update(void)
             // tmp/probe (GAME-CHANGES M3): raw mouse look (invert_mouse_y applied by port_input_mouse_look).
             float mouse_right, mouse_up;
             if (port_input_mouse_look(controller_index, &mouse_right, &mouse_up)) {
+                g_camera_mouse.yaw = -mouse_right;
+                g_camera_mouse.pitch = mouse_up;
+                g_camera_mouse_moved = true;
                 const float horizontal = settings->preferences.horizontal_look_sensitivity;
                 const float vertical = settings->preferences.vertical_look_sensitivity;
                 input->raw_look = true;

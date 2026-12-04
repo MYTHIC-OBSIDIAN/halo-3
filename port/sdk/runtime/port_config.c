@@ -15,6 +15,7 @@
 #include "../kernel/storage_host.h"
 
 #define CONFIG_ERROR_SUCCESS 0ul
+#define CONFIG_ERROR_ALREADY_EXISTS 183ul
 #define CONFIG_ERROR_FILE_NOT_FOUND 2ul
 #define CONFIG_ERROR_PATH_NOT_FOUND 3ul
 #define CONFIG_ERROR_NOT_SUPPORTED 50ul
@@ -80,21 +81,21 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "3440x1440, ... (res_scale is then 1)" },
     { k_section_display, "res_scale", "HALO3_RES_SCALE", k_kind_number, 0, 1, 3, 0, "1",
       "with resolution = native: 1 (the game's own 1152x640), 2 (about 1440p) or 3 (about 4K)" },
-    { k_section_display, "fps_cap", "HALO3_FPS", k_kind_rate, 1, 30, 1000, 0, "30",
+    { k_section_display, "fps_cap", "HALO3_FPS", k_kind_rate, 1, 30, 1000, 0, "60",
       "frames a second: 30 (as on the console), 60, 120, 144, 240 (up to 1000), or 0 for no cap" },
     { k_section_display, "vsync", "HALO3_VSYNC", k_kind_choice, 1, 0, 0, k_vsync_modes, "auto",
       "vertical sync: auto (on at 30 frames a second, off above), 1 (on) or 0 (off)" },
     { k_section_display, "renderer", "HALO3_RENDERER", k_kind_choice, 0, 0, 0, k_renderers, "auto",
       "the graphics API: auto (Vulkan), vulkan, or d3d12 (Direct3D 12, Windows; Vulkan when it cannot start)" },
     { k_section_display, "hd_text", "HALO3_HD_TEXT", k_kind_flag, 1, 0, 0, 0, "1",
-      "1: use high-resolution menu and Guide fonts where available (Linux); 0: use the original fonts" },
-    { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "1",
+      "1: use high-resolution menu and Guide fonts where available; 0: use the original fonts" },
+    { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
       "object and decorator draw distance: 1 (original), 2 (high), or 4 (ultra)" },
-    { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "0",
+    { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "16",
       "anisotropic texture filtering: 0 (original), 4 (4x), 8 (8x), or 16 (16x)" },
-    { k_section_display, "shadow_resolution", "HALO3_SHADOW_RES", k_kind_choice, 0, 0, 0, k_shadow_resolutions, "512",
+    { k_section_display, "shadow_resolution", "HALO3_SHADOW_RES", k_kind_choice, 0, 0, 0, k_shadow_resolutions, "1024",
       "shadow map resolution: 512 (original), 1024 (high), or 2048 (ultra)" },
-    { k_section_display, "splitscreen_quality", "HALO3_SPLITSCREEN_QUALITY", k_kind_flag, 1, 0, 0, 0, "0",
+    { k_section_display, "splitscreen_quality", "HALO3_SPLITSCREEN_QUALITY", k_kind_flag, 1, 0, 0, 0, "1",
       "split-screen graphics quality: 0 (original console reductions) or 1 (full single-player quality)" },
     { k_section_display, "splitscreen_symmetric_hud", "HALO3_SPLITSCREEN_SYMMETRIC_HUD", k_kind_flag, 1, 0, 0, 0, "1",
       "split-screen HUD margins: 0 (retail TV overscan) or 1 (symmetric margins in each player's view)" },
@@ -160,18 +161,18 @@ static int exported(int setting)
 }
 
 static const char k_file_comment[] =
-    "Halo 3 settings, read as the game starts. The Guide's Settings page (the Guide button, or Home on the\n"
-    "keyboard) changes the display, System Link and keyboard and mouse settings and saves them here.\n"
+    "Halo 3 reads these settings when it starts. Open the Start Menu (Start or Esc) and choose Settings\n"
+    "to edit PC options and keyboard and mouse bindings. Changes are saved here.\n"
     "A launch option wins over this file: a HALO3_* environment variable that is set (HALO3_FPS=60, ...)\n"
     "replaces the setting it names for that launch.";
 static const char k_paths_comment[] = "empty: found by the game. A relative path starts at this file's folder.";
 static const char k_input_comment[] =
-    "the keyboard and mouse (the Guide: Settings > Keyboard & Mouse). A controller keeps its own button layout.";
+    "the keyboard and mouse (Start Menu > Settings > Keyboard & Mouse). A controller keeps its own button layout.";
 static const char k_bindings_comment[] =
     "the keyboard and mouse bindings: a key (a..z, 0..9, f1..f12, space, return, escape, tab, backspace, lshift,\n"
     "rshift, lctrl, rctrl, lalt, ralt, up, down, left, right, ...) or mouse_left, mouse_right, mouse_middle, mouse4,\n"
     "mouse5, wheel_up, wheel_down, wheel (either way); two, comma-separated, for an alternate; none for no input.\n"
-    "pause (the pause menu) is always escape, which also cancels a rebinding in the Guide.";
+    "pause (the pause menu) is always escape, which also cancels binding capture.";
 
 // ---- state ----
 
@@ -186,7 +187,7 @@ static struct {
     char path[PORT_STORAGE_PATH];      // halo3.ini, "" when none is in use
     char directory[PORT_STORAGE_PATH]; // its folder: where a relative path starts
     char root[PORT_STORAGE_PATH];      // the portable game folder, "" when not portable
-    char value[PORT_SETTING_COUNT][PORT_CONFIG_VALUE];  // as the player chose it (halo3.ini, the Guide)
+    char value[PORT_SETTING_COUNT][PORT_CONFIG_VALUE];  // as the player chose it (halo3.ini, the Start Menu)
     char launch[PORT_SETTING_COUNT][PORT_CONFIG_VALUE]; // in effect since the launch
     unsigned char locked[PORT_SETTING_COUNT];           // the launch set its variable
     unsigned char given[PORT_SETTING_COUNT];            // halo3.ini has it (a binding it lacks takes the preset's)
@@ -362,7 +363,7 @@ static int resolution_of(const char *text, config_size length, unsigned long *wi
     return 1;
 }
 
-// `text` (`length` bytes, as halo3.ini, a variable or the Guide gives it) as setting `setting` keeps it, in `out`.
+// `text` (`length` bytes, as halo3.ini, a variable or the Start Menu gives it) as setting `setting` keeps it, in `out`.
 // Returns 0 for a value the setting cannot take.
 static int normalize(int setting, const char *text, config_size length, char out[PORT_CONFIG_VALUE])
 {
@@ -427,7 +428,7 @@ static int normalize(int setting, const char *text, config_size length, char out
         if (!port_kbm_parse(text, length, codes))
             return 0;
         port_kbm_format(codes, out, PORT_CONFIG_VALUE);
-        // a fixed action (the pause menu) keeps its input: escape is also the Guide's cancel
+        // a fixed action (the pause menu) keeps its input: escape is also the menu's cancel
         return !port_kbm_action_fixed(setting - PORT_SETTING_BINDING_FIRST) || same(out, k_settings[setting].fallback);
     }
     case k_kind_text:
@@ -550,6 +551,8 @@ static void warn(const char *path, unsigned long line, const char *what, const c
 // The section a [section] line names: k_section_*, or -1 for one halo3.ini does not have.
 static int section_of(const char *name, config_size length)
 {
+    if (equals_word(name, length, "kbm"))
+        return k_section_bindings;
     for (int i = 0; i < k_section_count; i++)
         if (equals_word(name, length, k_sections[i]))
             return i;
@@ -846,10 +849,12 @@ static void render(config_out *out, const char *old, config_size old_size, int h
 }
 
 // Writes halo3.ini with `values` (under g_save_busy). Returns 0 or a Win32 error.
-static unsigned long write_file(const char values[][PORT_CONFIG_VALUE])
+static unsigned long write_file(const char values[][PORT_CONFIG_VALUE], int create_only)
 {
     unsigned int size = 0;
-    unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
+    unsigned long error = CONFIG_ERROR_FILE_NOT_FOUND;
+    if (!create_only)
+        error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
     const int have_old = error == CONFIG_ERROR_SUCCESS;
     if (!have_old && error != CONFIG_ERROR_FILE_NOT_FOUND && error != CONFIG_ERROR_PATH_NOT_FOUND)
         return error; // (a file too large to read is left as it is)
@@ -862,6 +867,8 @@ static unsigned long write_file(const char values[][PORT_CONFIG_VALUE])
         if (error != CONFIG_ERROR_SUCCESS)
             return error;
     }
+    if (create_only)
+        return port_host_create_file_atomic(g_config.path, out.text, out.size);
     return port_host_write_file_atomic(g_config.path, out.text, out.size);
 }
 
@@ -1018,6 +1025,63 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
     port_write_error("); set [paths] shaders_pack in halo3.ini\n");
 }
 
+// Seed only the saved values. Launch overrides stay in g_config.launch and never leak into the INI.
+static void first_display_defaults(void)
+{
+    port_display_mode mode = { 0 };
+    port_config_host_display_mode(&mode);
+    char text[32];
+    number_text(mode.width, text);
+    config_size at = length_of(text);
+    text[at++] = 'x';
+    number_text(mode.height, text + at);
+    // An explicit native render scale also requests the game's original frame.
+    if (!set_other_than_1("HALO3_RES_SCALE"))
+        normalize_string(PORT_SETTING_RESOLUTION, text, g_config.value[PORT_SETTING_RESOLUTION]);
+    if (mode.hz != 0) {
+        const config_setting *rate = &k_settings[PORT_SETTING_FPS_CAP];
+        unsigned long hz = mode.hz;
+        if (hz < rate->minimum) hz = rate->minimum;
+        if (hz > rate->maximum) hz = rate->maximum;
+        number_text(hz, text);
+        normalize_string(PORT_SETTING_FPS_CAP, text, g_config.value[PORT_SETTING_FPS_CAP]);
+    }
+}
+
+static const char *load_or_create(void)
+{
+    unsigned int size = 0;
+    unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
+    if (error == CONFIG_ERROR_FILE_NOT_FOUND || error == CONFIG_ERROR_PATH_NOT_FOUND) {
+        if (g_config.interactive)
+            first_display_defaults();
+        bindings_from_preset();
+        error = write_file(g_config.value, 1);
+        if (error == CONFIG_ERROR_ALREADY_EXISTS) {
+            // Read the winner's file. Even keys it omitted take their ordinary compiled defaults.
+            copy_string(g_config.value[PORT_SETTING_RESOLUTION], PORT_CONFIG_VALUE, k_settings[PORT_SETTING_RESOLUTION].fallback);
+            copy_string(g_config.value[PORT_SETTING_FPS_CAP], PORT_CONFIG_VALUE, k_settings[PORT_SETTING_FPS_CAP].fallback);
+            error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
+        } else {
+            if (g_config.interactive && error == CONFIG_ERROR_SUCCESS) {
+                port_write_error("port: config: first-boot display defaults: resolution = ");
+                port_write_error(g_config.value[PORT_SETTING_RESOLUTION]);
+                port_write_error(", fps_cap = ");
+                port_write_error(g_config.value[PORT_SETTING_FPS_CAP]);
+                port_write_error("\n");
+            }
+            return error == CONFIG_ERROR_SUCCESS ? "created" : "cannot be created";
+        }
+    }
+    if (error == CONFIG_ERROR_SUCCESS) {
+        g_config.crlf = 0;
+        parse(g_file, size);
+    }
+    bindings_from_preset();
+    if (error == CONFIG_ERROR_SUCCESS) return "read";
+    return error == CONFIG_ERROR_INSUFFICIENT_BUFFER ? "too large; not read" : "cannot be read";
+}
+
 void port_config_init(void)
 {
     if (g_config.initialized)
@@ -1032,8 +1096,9 @@ void port_config_init(void)
     }
     // a player's launch: a desktop, and a launch that left the window to the game (scripts, test harnesses, gdb and
     // Xvfb runs set HALO3_WINDOW, to 0 or 1: they start as they always have, whatever the player's halo3.ini says)
-    g_config.interactive = port_config_host_display() && port_config_host_getenv("HALO3_WINDOW") == 0 &&
-                           !set_other_than_1("HALO3_VULKAN");
+    const char *headless = port_config_host_getenv("HALO3_HEADLESS");
+    g_config.interactive = !(headless && same(headless, "1")) && port_config_host_display() &&
+                           port_config_host_getenv("HALO3_WINDOW") == 0 && !set_other_than_1("HALO3_VULKAN");
     // 2. where things are
     char exe_directory[PORT_STORAGE_PATH] = "", current[PORT_STORAGE_PATH] = "", data_directory[PORT_STORAGE_PATH] = "";
     if (!port_host_executable_directory(exe_directory, sizeof(exe_directory)))
@@ -1072,25 +1137,10 @@ void port_config_init(void)
 #endif
     // 3. halo3.ini: read, or written with the defaults when it does not exist
     const char *state = "none";
-    if (!g_config.active)
+    if (g_config.active)
+        state = load_or_create();
+    else
         bindings_from_preset();
-    if (g_config.active) {
-        unsigned int size = 0;
-        const unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
-        if (error == CONFIG_ERROR_SUCCESS) {
-            g_config.crlf = 0;
-            parse(g_file, size);
-            bindings_from_preset();
-            state = "read";
-        } else if (error == CONFIG_ERROR_FILE_NOT_FOUND || error == CONFIG_ERROR_PATH_NOT_FOUND) {
-            bindings_from_preset();
-            const unsigned long written = write_file((const char (*)[PORT_CONFIG_VALUE])g_config.value);
-            state = written == CONFIG_ERROR_SUCCESS ? "created" : "cannot be created";
-        } else {
-            state = error == CONFIG_ERROR_INSUFFICIENT_BUFFER ? "too large; not read" : "cannot be read";
-            bindings_from_preset();
-        }
-    }
     // 4. the launch's values, and the variables it left unset from halo3.ini
     int applied = 0;
     for (int i = 0; i < PORT_SETTING_COUNT; i++) {
@@ -1240,7 +1290,7 @@ unsigned long port_config_save(void)
     config_lock();
     __builtin_memcpy(values, g_config.value, sizeof(values));
     config_unlock();
-    const unsigned long error = write_file((const char (*)[PORT_CONFIG_VALUE])values);
+    const unsigned long error = write_file((const char (*)[PORT_CONFIG_VALUE])values, 0);
     __atomic_clear(&g_save_busy, __ATOMIC_RELEASE);
     if (error != CONFIG_ERROR_SUCCESS) {
         char number[12];
@@ -1335,7 +1385,7 @@ unsigned long port_config_fps_cap(void)
     current(PORT_SETTING_FPS_CAP, value);
     config_unlock();
     unsigned long n;
-    return number_of(value, length_of(value), &n) && (n == 0 || (n >= 30 && n <= 1000)) ? n : 30;
+    return number_of(value, length_of(value), &n) && (n == 0 || (n >= 30 && n <= 1000)) ? n : 60;
 }
 
 int port_config_vsync(void)
@@ -1365,7 +1415,7 @@ PORT_MS_ABI float port_config_draw_distance(void)
     config_lock();
     current(PORT_SETTING_DRAW_DISTANCE, value);
     config_unlock();
-    return same(value, "2") ? 2.0f : same(value, "4") ? 4.0f : 1.0f;
+    return same(value, "1") ? 1.0f : same(value, "4") ? 4.0f : 2.0f;
 }
 
 PORT_MS_ABI unsigned int port_config_anisotropy(void)
@@ -1374,7 +1424,7 @@ PORT_MS_ABI unsigned int port_config_anisotropy(void)
     config_lock();
     current(PORT_SETTING_ANISOTROPY, value);
     config_unlock();
-    return same(value, "4") ? 4u : same(value, "8") ? 8u : same(value, "16") ? 16u : 0u;
+    return same(value, "0") ? 0u : same(value, "4") ? 4u : same(value, "8") ? 8u : 16u;
 }
 
 PORT_MS_ABI unsigned int port_config_shadow_resolution(void)
@@ -1390,10 +1440,10 @@ PORT_MS_ABI unsigned int port_config_shadow_resolution(void)
         copy_string(value, PORT_CONFIG_VALUE, g_config.launch[PORT_SETTING_SHADOW_RES]);
         config_unlock();
     }
-    return same(value, "1024") ? 1024u : same(value, "2048") ? 2048u : 512u;
+    return same(value, "512") ? 512u : same(value, "2048") ? 2048u : 1024u;
 }
 
-PORT_MS_ABI int port_config_splitscreen_full_quality(void) { return flag_now(PORT_SETTING_SPLITSCREEN_QUALITY, 0); }
+PORT_MS_ABI int port_config_splitscreen_full_quality(void) { return flag_now(PORT_SETTING_SPLITSCREEN_QUALITY, 1); }
 PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void) { return flag_now(PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, 1); }
 
 PORT_MS_ABI int port_config_coop_4p(void) { return flag_now(PORT_SETTING_COOP_4P, 1); }

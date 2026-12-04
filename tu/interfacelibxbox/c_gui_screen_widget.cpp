@@ -148,6 +148,19 @@ struct s_screen_widget_definition
     short script_index;
 };
 
+#if !defined(_XBOX) || defined(__clang__)
+// Retrieve the authored groups without allocating or showing the donor screen.
+const s_tag_block *port_get_screen_widget_groups(long name)
+{
+    long index = c_window_manager::locate_screen_definition_tag_by_name(name);
+    if (index == -1)
+        return 0;
+    const s_screen_widget_definition *screen = (const s_screen_widget_definition *)
+        ((cache_file_tag_instance *)global_tag_instances)[(unsigned short)index].definition;
+    return &screen->groups;
+}
+#endif
+
 inline s_runtime_screen_widget_definition::s_runtime_screen_widget_definition() :
         string_list_index(-1),
         initial_button_key_name(-1),

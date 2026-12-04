@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include "port_window.h"
+#include "display_linux.h"
 #include "port_config.h"
 #include "port_runtime.h"
 #include "../input/port_input.h"
@@ -142,10 +143,10 @@ static enum e_port_key key_of_x11(unsigned long keysym)
     case 0x20: return k_port_key_space;
     case 0xff0d: case 0xff8d: return k_port_key_return; // Return, KP_Enter
     case 0xff08: return k_port_key_backspace;
-    case 0xff52: return k_port_key_up;
-    case 0xff54: return k_port_key_down;
-    case 0xff51: return k_port_key_left;
-    case 0xff53: return k_port_key_right;
+    case 0xff52: case 0xff97: return k_port_key_up;
+    case 0xff54: case 0xff99: return k_port_key_down;
+    case 0xff51: case 0xff96: return k_port_key_left;
+    case 0xff53: case 0xff98: return k_port_key_right;
     case 0xffe1: return k_port_key_lshift;
     case 0xffe2: return k_port_key_rshift;
     case 0xffe3: return k_port_key_lctrl;
@@ -153,12 +154,12 @@ static enum e_port_key key_of_x11(unsigned long keysym)
     case 0xffe9: case 0xffe7: return k_port_key_lalt; // Alt_L, Meta_L
     case 0xffea: case 0xffe8: case 0xfe03: return k_port_key_ralt; // Alt_R, Meta_R, ISO_Level3_Shift (AltGr)
     case 0xffe5: return k_port_key_capslock;
-    case 0xff50: return k_port_key_home; // Home: the Guide button
+    case 0xff50: case 0xff95: return k_port_key_home; // Home: the Guide button
     case 0xff57: return k_port_key_end;
     case 0xff63: return k_port_key_insert;
     case 0xffff: return k_port_key_delete;
-    case 0xff55: return k_port_key_pageup;   // Prior
-    case 0xff56: return k_port_key_pagedown; // Next
+    case 0xff55: case 0xff9a: return k_port_key_pageup;   // Prior
+    case 0xff56: case 0xff9b: return k_port_key_pagedown; // Next
     case 0x60: return k_port_key_grave;
     case 0x2d: return k_port_key_minus;
     case 0x3d: return k_port_key_equals;
@@ -977,6 +978,8 @@ static struct {
     unsigned int req_width, req_height;
     unsigned int width, height;
     unsigned int saved_width, saved_height;
+    unsigned int bounds_width, bounds_height;
+    unsigned int output_width, output_height;
     unsigned int pub_width, pub_height;
     unsigned long extent_revision;
     int has_viewport;
@@ -1134,6 +1137,163 @@ static struct wl_proxy *wl_registry_bind_obj(struct wl_proxy *registry, uint32_t
     return g_wl_api.proxy_marshal_constructor_versioned(registry, 0u, iface, version, name, iface->name, version, NULL);
 }
 
+// First-boot output snapshot on a private display connection, before creating a window.
+// wl_output modes are physical pixels, even on a fractionally scaled desktop.
+typedef struct wl_probe_mode {
+    port_display_mode mode;
+    struct wl_probe_mode *next;
+} wl_probe_mode;
+
+typedef struct wl_probe_output {
+    linux_output output;
+    struct wl_proxy *proxy;
+    uint32_t id;
+    int at_origin;
+    wl_probe_mode *modes;
+    struct wl_probe_output *next;
+} wl_probe_output;
+
+typedef struct {
+    wl_probe_output *outputs;
+    struct wl_proxy *order;
+    char primary[64];
+    int first_name;
+} wl_probe;
+
+static void probe_name(char dest[64], const char *name)
+{
+    size_t len = strlen(name);
+    if (len < 64) memcpy(dest, name, len + 1);
+}
+
+// wl_proxy_add_dispatcher passes the listener's implementation pointer and the event's wire arguments.
+union probe_arg { int32_t i; uint32_t u; const char *s; void *object; };
+typedef int (*probe_dispatcher)(const void *, void *, uint32_t, const struct wl_message *, union probe_arg *);
+static int (*probe_listen)(struct wl_proxy *, probe_dispatcher, const void *, void *);
+
+static int probe_output_event(const void *data, void *proxy, uint32_t event, const struct wl_message *message,
+                              union probe_arg *args)
+{
+    (void)proxy; (void)message;
+    wl_probe_output *out = (wl_probe_output *)data;
+    if (event == 0) { // geometry
+        out->at_origin = args[0].i == 0 && args[1].i == 0;
+        out->output.rotated = args[7].i & 1; // quarter turns, including reflected ones
+    } else if (event == 1 && args[1].i > 0 && args[2].i > 0) { // mode(flags, width, height, refresh_mHz)
+        port_display_mode mode = { args[1].u, args[2].u, args[3].i > 0 ? (args[3].u + 500) / 1000 : 0 };
+        if (args[0].u & 1) out->output.mode = mode; // WL_OUTPUT_MODE_CURRENT
+        wl_probe_mode *entry = malloc(sizeof(*entry));
+        if (entry) {
+            entry->mode = mode;
+            entry->next = out->modes;
+            out->modes = entry;
+        }
+    } else if (event == 4) { // wl_output.name (v4)
+        probe_name(out->output.connector, args[0].s);
+    }
+    return 0;
+}
+
+static int probe_order_event(const void *data, void *proxy, uint32_t event, const struct wl_message *message,
+                             union probe_arg *args)
+{
+    (void)proxy; (void)message;
+    wl_probe *probe = (wl_probe *)data;
+    if (event == 1) { // done: the next list starts with the new primary
+        probe->first_name = 1;
+    } else if (probe->first_name) {
+        probe_name(probe->primary, args[0].s);
+        probe->first_name = 0;
+    }
+    return 0;
+}
+
+static void probe_global(void *data, struct wl_proxy *registry, uint32_t id, const char *iface, uint32_t version)
+{
+    wl_probe *probe = data;
+    if (!strcmp(iface, "wl_output")) {
+        wl_probe_output *out = calloc(1, sizeof(*out));
+        if (!out) return;
+        version = min_u32(version, min_u32(4, g_wl_api.output_iface->version));
+        out->proxy = wl_registry_bind_obj(registry, id, g_wl_api.output_iface, version);
+        if (out->proxy) probe_listen(out->proxy, probe_output_event, out, NULL);
+        out->id = id;
+        out->next = probe->outputs;
+        probe->outputs = out;
+    } else if (!strcmp(iface, "kde_output_order_v1") && !probe->order) {
+        static const struct wl_message requests[] = { { "destroy", "", NULL } };
+        static const struct wl_message events[] = { { "output", "s", NULL }, { "done", "", NULL } };
+        static const struct wl_interface order = { "kde_output_order_v1", 1, 1, requests, 2, events };
+        probe->order = wl_registry_bind_obj(registry, id, &order, 1);
+        if (probe->order) probe_listen(probe->order, probe_order_event, probe, NULL);
+    }
+}
+
+static void probe_remove(void *data, struct wl_proxy *registry, uint32_t id)
+{
+    (void)registry;
+    for (wl_probe_output *p = ((wl_probe *)data)->outputs; p; p = p->next)
+        if (p->id == id) p->id = 0;
+}
+
+static wl_probe_output *probe_primary(wl_probe *probe)
+{
+    wl_probe_output *only = NULL, *origin = NULL;
+    int count = 0, origins = 0;
+    for (wl_probe_output *p = probe->outputs; p; p = p->next) {
+        if (!p->id || !p->output.mode.width) continue;
+        if (probe->primary[0] && !strcmp(p->output.connector, probe->primary)) return p;
+        only = p;
+        ++count;
+        if (p->at_origin) { origin = p; ++origins; }
+    }
+    if (count <= 1) return only;
+    // Core Wayland has no primary flag. Xwayland may expose the compositor's primary connector through RandR.
+    linux_output x11 = {0};
+    if (port_x11_primary_output(&x11) && x11.connector[0]) {
+        for (wl_probe_output *p = probe->outputs; p; p = p->next)
+            if (p->id && !strcmp(p->output.connector, x11.connector)) return p;
+    }
+    return origins == 1 ? origin : NULL;
+}
+
+int port_wayland_primary_output(linux_output *out)
+{
+    if (!load_wayland()) return 0;
+    probe_listen = dlsym(g_wl_api.library, "wl_proxy_add_dispatcher");
+    if (!probe_listen) return 0;
+    struct wl_display *display = g_wl_api.display_connect(NULL);
+    if (!display) return 0;
+    struct wl_proxy *registry = g_wl_api.proxy_marshal_constructor((struct wl_proxy *)display, 1u, g_wl_api.registry_iface, NULL);
+    static void (*listener[])(void) = { (void (*)(void))probe_global, (void (*)(void))probe_remove };
+    wl_probe probe = { .first_name = 1 };
+    if (registry && !g_wl_api.proxy_add_listener(registry, listener, &probe) &&
+        g_wl_api.display_roundtrip(display) >= 0 && g_wl_api.display_roundtrip(display) >= 0) {
+        wl_probe_output *p = probe_primary(&probe);
+        if (p) {
+            *out = p->output;
+            for (wl_probe_mode *m = p->modes; m; m = m->next)
+                if (m->mode.width == out->mode.width && m->mode.height == out->mode.height && m->mode.hz > out->mode.hz)
+                    out->mode.hz = m->mode.hz;
+        }
+    }
+    while (probe.outputs) {
+        wl_probe_output *p = probe.outputs;
+        probe.outputs = p->next;
+        while (p->modes) {
+            wl_probe_mode *m = p->modes;
+            p->modes = m->next;
+            free(m);
+        }
+        if (p->proxy) g_wl_api.proxy_destroy(p->proxy);
+        free(p);
+    }
+    if (probe.order) g_wl_api.proxy_destroy(probe.order);
+    if (registry) g_wl_api.proxy_destroy(registry);
+    g_wl_api.display_disconnect(display);
+    return out->mode.width && out->mode.height;
+}
+
 static void wl_destroy_request(struct wl_proxy **proxy, uint32_t destroy_opcode)
 {
     if (*proxy != 0) {
@@ -1227,34 +1387,23 @@ static void wl_guide_key_event(unsigned int evdev, int action)
         const unsigned int state = (g_wl.shift_down ? 1u : 0u) | (g_wl.ctrl_down ? 4u : 0u);
         key = guide_host_x11_key((unsigned long)sym, state, typed, typed_count, &character);
     } else {
+        key = guide_host_navigation_key(key_of_evdev(evdev), g_wl.shift_down);
         switch (evdev) {
-        case KEY_UP: key = GUIDE_KEY_UP; break;
-        case KEY_DOWN: key = GUIDE_KEY_DOWN; break;
-        case KEY_LEFT: key = GUIDE_KEY_LEFT; break;
-        case KEY_RIGHT: key = GUIDE_KEY_RIGHT; break;
-        case KEY_PAGEUP: key = GUIDE_KEY_PAGE_UP; break;
-        case KEY_PAGEDOWN: key = GUIDE_KEY_PAGE_DOWN; break;
-        case KEY_HOME: key = GUIDE_KEY_CLOSE; break;
         case KEY_INSERT:
             if (g_wl.shift_down)
                 key = GUIDE_KEY_PASTE;
             break;
-        case KEY_KP8: if (!g_wl.num_lock) key = GUIDE_KEY_UP; break;
-        case KEY_KP2: if (!g_wl.num_lock) key = GUIDE_KEY_DOWN; break;
-        case KEY_KP4: if (!g_wl.num_lock) key = GUIDE_KEY_LEFT; break;
-        case KEY_KP6: if (!g_wl.num_lock) key = GUIDE_KEY_RIGHT; break;
-        case KEY_KP9: if (!g_wl.num_lock) key = GUIDE_KEY_PAGE_UP; break;
-        case KEY_KP3: if (!g_wl.num_lock) key = GUIDE_KEY_PAGE_DOWN; break;
-        case KEY_KP7: if (!g_wl.num_lock) key = GUIDE_KEY_CLOSE; break;
+        case KEY_KP8: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_up, 0); break;
+        case KEY_KP2: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_down, 0); break;
+        case KEY_KP4: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_left, 0); break;
+        case KEY_KP6: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_right, 0); break;
+        case KEY_KP9: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_pageup, 0); break;
+        case KEY_KP3: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_pagedown, 0); break;
+        case KEY_KP7: if (!g_wl.num_lock) key = guide_host_navigation_key(k_port_key_home, 0); break;
         case KEY_KP0:
             if (!g_wl.num_lock && g_wl.shift_down)
                 key = GUIDE_KEY_PASTE;
             break;
-        case KEY_ENTER:
-        case KEY_KPENTER: key = GUIDE_KEY_ACCEPT; break;
-        case KEY_ESC: key = GUIDE_KEY_BACK; break;
-        case KEY_BACKSPACE: key = GUIDE_KEY_ERASE; break;
-        case KEY_TAB: key = g_wl.shift_down ? GUIDE_KEY_PREVIOUS_TAB : GUIDE_KEY_NEXT_TAB; break;
         case KEY_V:
             if (g_wl.ctrl_down)
                 key = GUIDE_KEY_PASTE;
@@ -1666,6 +1815,38 @@ static void (*g_wl_wm_base_listener[1])(void) = {
     (void (*)(void))wl_wm_base_ping,
 };
 
+static void wl_clamp_windowed_size(unsigned int *w, unsigned int *h)
+{
+    unsigned int max_w = g_wl.bounds_width;
+    unsigned int max_h = g_wl.bounds_height;
+    if (max_w == 0u || max_h == 0u) {
+        max_w = g_wl.output_width;
+        max_h = g_wl.output_height;
+    }
+    if (max_w == 0u || max_h == 0u || *w == 0u || *h == 0u)
+        return;
+    // Leave comfortable margin around the work area when the requested render size
+    // (e.g. physical 3840x2160 on a scaled Wayland desktop) would fill or overflow it.
+    const unsigned int cap_w = (max_w * 4u) / 5u;
+    const unsigned int cap_h = (max_h * 4u) / 5u;
+    if (*w < max_w && *h < max_h)
+        return;
+    if (cap_w == 0u || cap_h == 0u)
+        return;
+    unsigned int nw = *w, nh = *h;
+    if ((uint64_t)nw * cap_h > (uint64_t)cap_w * nh) {
+        nw = cap_w;
+        nh = (unsigned int)(((uint64_t)*h * cap_w + *w / 2u) / *w);
+    } else {
+        nh = cap_h;
+        nw = (unsigned int)(((uint64_t)*w * cap_h + *h / 2u) / *h);
+    }
+    if (nw < 320u) nw = 320u;
+    if (nh < 200u) nh = 200u;
+    *w = nw & ~1u;
+    *h = nh & ~1u;
+}
+
 static void wl_xdg_surface_configure(void *data, struct wl_proxy *xdg_surface, uint32_t serial)
 {
     (void)data;
@@ -1674,19 +1855,27 @@ static void wl_xdg_surface_configure(void *data, struct wl_proxy *xdg_surface, u
     if (g_wl.pending_width > 0 && g_wl.pending_height > 0) {
         new_w = (unsigned int)g_wl.pending_width;
         new_h = (unsigned int)g_wl.pending_height;
-        if (!g_wl.pending_fullscreen && !g_wl.pending_maximized) {
+        if (g_wl.pending_fullscreen) {
+            g_wl.output_width = new_w;
+            g_wl.output_height = new_h;
+        } else if (!g_wl.pending_maximized) {
             g_wl.saved_width = new_w;
             g_wl.saved_height = new_h;
         }
     } else if (!g_wl.configured) {
         new_w = g_wl.req_width;
         new_h = g_wl.req_height;
+        if (!g_wl.pending_fullscreen && !g_wl.pending_maximized)
+            wl_clamp_windowed_size(&new_w, &new_h);
         g_wl.saved_width = new_w;
         g_wl.saved_height = new_h;
     } else if (!g_wl.pending_fullscreen && !g_wl.pending_maximized &&
                g_wl.saved_width > 0u && g_wl.saved_height > 0u) {
         new_w = g_wl.saved_width;
         new_h = g_wl.saved_height;
+        wl_clamp_windowed_size(&new_w, &new_h);
+        g_wl.saved_width = new_w;
+        g_wl.saved_height = new_h;
     }
     if (new_w != g_wl.width || new_h != g_wl.height || !g_wl.configured) {
         wl_publish_extent(new_w, new_h);
@@ -1751,7 +1940,11 @@ static void wl_xdg_toplevel_close(void *data, struct wl_proxy *toplevel)
 
 static void wl_xdg_toplevel_bounds(void *data, struct wl_proxy *toplevel, int32_t width, int32_t height)
 {
-    (void)data; (void)toplevel; (void)width; (void)height;
+    (void)data; (void)toplevel;
+    if (width > 0 && height > 0) {
+        g_wl.bounds_width = (unsigned int)width;
+        g_wl.bounds_height = (unsigned int)height;
+    }
 }
 
 static void (*g_wl_xdg_toplevel_listener[3])(void) = {
@@ -1867,8 +2060,6 @@ static void wl_pointer_button(void *data, struct wl_proxy *pointer, uint32_t ser
     const int code = wl_button_code(button, &guide_btn);
     port_input_mouse_position(g_wl.pointer_x, g_wl.pointer_y, (int)g_wl.width, (int)g_wl.height);
     if (press && g_wl.guide) {
-        if (code != PORT_KBM_NONE && guide_capture(code))
-            return;
         if (guide_btn != 0)
             guide_ingame_pointer(GUIDE_POINTER_PRESS, guide_btn, g_wl.pointer_x, g_wl.pointer_y,
                                  (int)g_wl.width, (int)g_wl.height);
@@ -1883,10 +2074,8 @@ static void wl_pointer_button(void *data, struct wl_proxy *pointer, uint32_t ser
 static void wl_emit_wheel_notches(int down, int count)
 {
     for (int i = 0; i < count; i++) {
-        const int code = down ? PORT_KBM_WHEEL_DOWN : PORT_KBM_WHEEL_UP;
         if (g_wl.guide) {
-            if (!guide_capture(code))
-                guide_ingame_pointer(GUIDE_POINTER_WHEEL, down ? 1 : -1, g_wl.pointer_x, g_wl.pointer_y,
+            guide_ingame_pointer(GUIDE_POINTER_WHEEL, down ? 1 : -1, g_wl.pointer_x, g_wl.pointer_y,
                                      (int)g_wl.width, (int)g_wl.height);
         } else {
             port_input_mouse_wheel(down ? -1 : 1);
@@ -2078,8 +2267,6 @@ static void wl_dispatch_key(unsigned int evdev, int press, int repeat)
     }
 
     const enum e_port_key pk = wl_port_key(evdev);
-    if (g_wl.guide && press && !repeat && guide_capture(pk))
-        return;
     if (g_wl.guide)
         wl_guide_key_event(evdev, !press ? GUIDE_KEY_RELEASED : repeat ? GUIDE_KEY_REPEATED : GUIDE_KEY_PRESSED);
     if (!g_wl.guide || !press) {
@@ -3116,8 +3303,6 @@ static void x11_handle_input(x_event *event)
         key_bit_set(g_x.keys_down, keycode, press);
         if (!press)
             key_bit_set(g_x.keys_held_over, keycode, 0);
-        if (g_x.guide && press && !repeat && guide_capture(key_of_x11(g_x.XLookupKeysym(event, 0))))
-            break;
         if (g_x.guide)
             x11_guide_key_event(event, !press ? GUIDE_KEY_RELEASED : repeat ? GUIDE_KEY_REPEATED : GUIDE_KEY_PRESSED);
         if (!g_x.guide || !press) {
@@ -3133,8 +3318,6 @@ static void x11_handle_input(x_event *event)
         port_input_mouse_position(event->input.x, event->input.y, (int)g_x.width, (int)g_x.height);
         const int code = x11_button_code(button);
         if (event->type == X_BUTTON_PRESS && g_x.guide) {
-            if (code != PORT_KBM_NONE && guide_capture(code))
-                break;
             if (button >= 1 && button <= 3)
                 guide_ingame_pointer(GUIDE_POINTER_PRESS, (int)button, event->input.x, event->input.y, (int)g_x.width,
                                      (int)g_x.height);

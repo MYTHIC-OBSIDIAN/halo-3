@@ -26,6 +26,9 @@ int guide_host_thread_start(void (*entry)(void *argument), void *argument);
 // guide's Account item, before the game closes.
 void guide_host_open_launcher(void);
 
+void guide_host_footer(char *text, unsigned long capacity, int closes);
+int guide_host_navigation_key(int code, int shift);
+
 // The guide's keys on this host's keyboard, for the guide's window and for the game window while the in-game guide
 // shows (guide_ingame.h): guide_key's key, or -1 for a key the guide does not use.
 #ifdef _WIN32

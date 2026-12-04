@@ -82,6 +82,7 @@ typedef char chud_metagame_state_time_offset[(offsetof(chud_metagame_state, time
 typedef char chud_metagame_state_bonus_round_offset[(offsetof(chud_metagame_state, bonus_round) == 0x50) ? 1 : -1];
 typedef char chud_metagame_state_bonus_round_timer_offset[(offsetof(chud_metagame_state, bonus_round_timer) == 0x58) ? 1 : -1];
 class c_chud_update_user_data;
+struct s_chud_widget_conditions;
 class c_chud_update_user_data {
  friend c_chud_update_user_data *::chud_update_user_data_build(c_chud_update_user_data *update_data, long user_index, long last_unit_index, bool force);
 public:
@@ -149,6 +150,7 @@ public:
   return impulse;
  }
  long compute_desired_widget_state(long user_index, long collection_tag_index, long collection_index, long widget_index, long object_index, bool *hidden);
+ long compute_desired_widget_state(long user_index, long collection_tag_index, long collection_index, long widget_index, long object_index, bool *hidden, const s_chud_widget_conditions &conditions);
  long compute_actual_widget_state(long, long, long, long, long, long, long);
  unsigned long get_sound_flags();
  float evaluate_external_input(long input_type, long weapon_index, long state_index, float value);

@@ -63,7 +63,7 @@ Sampler_Variant :: enum u32 {
 
 // XeSystem member indices (std140 offsets in the comment)
 Sys :: enum u32 {
-	Ndc_Scale = 0, //  0 vec4: oPos.xyz *= scale        (identity 1,1,1)
+	Ndc_Scale = 0, //  0 vec4: oPos.xyz *= scale; w = original mask pixels per guest pixel
 	Ndc_Offset, //    16 vec4: oPos.xyz += offset * oPos.w  (half-pixel offset in NDC; independent of host size)
 	Pixel_Scale, //   32 vec4: xy = guest pixels per host pixel (1/resolution scale), zw = guest window offset
 	Alpha_Test, //    48 uvec4: x = Xenos CompareFunction (7 always), y = alpha reference (float bits), z = flags (SYS_FLAG_*)

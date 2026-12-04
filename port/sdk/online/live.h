@@ -184,8 +184,9 @@ PORT_MS_ABI int port_live_session_leave(const unsigned char xnkid[8], const unsi
 PORT_MS_ABI int port_live_session_start(const unsigned char xnkid[8]);
 PORT_MS_ABI int port_live_session_end(const unsigned char xnkid[8]);
 PORT_MS_ABI int port_live_session_delete(const unsigned char xnkid[8]);
+PORT_MS_ABI void port_live_session_demote(const unsigned char xnkid[8]);
 PORT_MS_ABI int port_live_session_migrate(const unsigned char xnkid[8], unsigned int user_index, unsigned long long host_xuid,
-    const unsigned char xnaddr[36], const unsigned char xnkey[16]);
+    const unsigned char xnaddr[36], const unsigned char xnkey[16], const unsigned char previous_key[16]);
 PORT_MS_ABI int port_live_session_arbitrate(const unsigned char xnkid[8], unsigned long long nonce,
     port_live_arb_machine *machines, unsigned int max_machines, unsigned int *machine_count_out,
     unsigned int *total_players_out);

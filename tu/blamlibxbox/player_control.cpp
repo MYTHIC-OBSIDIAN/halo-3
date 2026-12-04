@@ -970,7 +970,7 @@ typedef c_input_action player_control_action;
 // Where the player is, as the keyboard's bindings ask (kbm_bindings.h: PORT_KBM_CONTEXT_*): Forge's monitor, dual
 // wielding, in a vehicle's seat with or without a weapon in hand (what a tap of the action button does there: reload,
 // or leave the seat; players.cpp player_submit_actions), or on foot.
-static unsigned player_control_keyboard_context(long unit_index)
+unsigned player_control_keyboard_context(long unit_index)
 {
     if (unit_index == -1)
         return PORT_KBM_CONTEXT_FOOT;
@@ -1032,11 +1032,8 @@ void player_control_get_controller_input(long input_user_index, e_controller_ind
     // GAME-CHANGES "Keyboard and mouse": each game action as the controller's button preset and the keyboard's own
     // bindings press it
     c_input_actions actions(controller_index, input_state);
-    if (controller_index == _controller0) // where the keyboard's player is: which of its bindings apply
-    {
-        port_input_keyboard_report_player(player_control_keyboard_context(state->unit_index), state->unit_index);
+    if (controller_index == _controller0)
         port_input_keyboard_report_zoom(state->unit_index != -1 && state->action.zoom >= 0);
-    }
 #else
     s_game_input_state *actions = input_state;
 #endif
@@ -1051,6 +1048,9 @@ void player_control_get_controller_input(long input_user_index, e_controller_ind
         state->action.byte = true;
         state->action.extra.x = input_state->look.i;
         state->action.extra.y = input_state->look.j;
+#if !defined(_XBOX) || defined(__clang__)
+        input_abstraction_editor_mouse(controller_index, world_seconds_elapsed, &state->action.extra.x, &state->action.extra.y);
+#endif
     }
     else
     {
@@ -1585,9 +1585,6 @@ static void player_control_diag_presets()
 void player_control_update(float world_seconds_elapsed, float game_seconds_elapsed)
 {
 #if !defined(_XBOX) || defined(__clang__)
-    // GAME-CHANGES "Keyboard and mouse": the keyboard is in play unless a menu or screen has controller 0's input
-    // (port_input.h)
-    port_input_keyboard_report_game(!window_manager_is_controller_input_suppressed(&g_window_manager, _controller0));
     player_control_diag_presets();
 #endif
     unsigned long user_mask = 0;

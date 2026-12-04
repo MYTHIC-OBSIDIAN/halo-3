@@ -12,7 +12,6 @@ __declspec(dllimport) char *__cdecl getenv(const char *name);
 
 PORT_HOST_IMPORT(void *, LoadLibraryA, 4, (const char *name));
 PORT_HOST_IMPORT(void *, GetProcAddress, 8, (void *module, const char *name));
-PORT_HOST_IMPORT(unsigned long, GetModuleFileNameW, 12, (void *module, unsigned short *buf, unsigned long size));
 PORT_HOST_IMPORT(unsigned long, GetEnvironmentVariableW, 12, (const unsigned short *name, unsigned short *buf,
                                                               unsigned long size));
 PORT_HOST_IMPORT(unsigned long, GetFileAttributesW, 4, (const unsigned short *name));
@@ -35,7 +34,8 @@ PORT_HOST_IMPORT(unsigned long, GetFileAttributesW, 4, (const unsigned short *na
 #define HD_TA_TOP 0u
 #define HD_TA_NOUPDATECP 0u
 
-#define HD_DIB_SIZE 256
+#define HD_DIB_SIZE 512
+#define HD_MAX_PIXEL_HEIGHT 223
 #define HD_FONT_CACHE_SLOTS 32
 
 typedef struct s_hd_textmetricw {
@@ -87,6 +87,7 @@ typedef struct s_hd_bitmapinfo {
 } s_hd_bitmapinfo;
 
 typedef struct s_hd_cached_size {
+    e_port_hd_font_family family;
     uint32_t pixel_height;
     void *hfont;
     int32_t ascender;
@@ -94,6 +95,8 @@ typedef struct s_hd_cached_size {
     int32_t line_height;
 } s_hd_cached_size;
 
+typedef void *(__stdcall *pfn_AddFontMemResourceEx)(void *, unsigned long, void *, unsigned long *);
+typedef int (__stdcall *pfn_GetTextFaceW)(void *, int, unsigned short *);
 typedef int (__stdcall *pfn_AddFontResourceExW)(const unsigned short *, unsigned long, void *);
 typedef void *(__stdcall *pfn_CreateCompatibleDC)(void *);
 typedef void *(__stdcall *pfn_CreateDIBSection)(void *, const s_hd_bitmapinfo *, unsigned int, void **, void *,
@@ -116,6 +119,8 @@ typedef int (__stdcall *pfn_GdiFlush)(void);
 
 static struct {
     pfn_AddFontResourceExW add_font_resource_ex_w;
+    pfn_AddFontMemResourceEx add_font_mem_resource_ex;
+    pfn_GetTextFaceW get_text_face_w;
     pfn_CreateCompatibleDC create_compatible_dc;
     pfn_CreateDIBSection create_dib_section;
     pfn_CreateFontW create_font_w;
@@ -132,35 +137,20 @@ static struct {
     void *hdc;
     void *hdib;
     uint32_t *dib_bits;
-    unsigned short family[64];
+    int loaded[PORT_HD_FONT_FAMILY_COUNT];
     s_hd_cached_size sizes[HD_FONT_CACHE_SLOTS];
     uint32_t size_count;
     uint32_t next_evict;
-    uint32_t current_height;
-    int32_t current_ascender;
+    void *current_hfont;
     int env_checked;
     int env_force_guide;
     int initialized;
     int available;
 } g_font;
 
-static size_t wlen(const unsigned short *s)
-{
-    size_t n = 0;
-    while (s[n] != 0)
-        n++;
-    return n;
-}
-
-static void wcopy(unsigned short *dst, size_t cap, const unsigned short *src)
-{
-    size_t i = 0;
-    while (i + 1 < cap && src[i] != 0) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = 0;
-}
+static const unsigned short *const family_names[PORT_HD_FONT_FAMILY_COUNT] = {
+    L"Halo 3 Display", L"Halo 3 Body"
+};
 
 static int try_load_font_file(const unsigned short *path)
 {
@@ -181,61 +171,16 @@ static int try_load_env_font(const unsigned short *var)
     return try_load_font_file(path);
 }
 
-static int load_bundled_font(void)
+static int load_bundled_font(e_port_hd_font_family family)
 {
-    static const unsigned short k_family_halo3[] = L"Halo 3 Conduit";
-    static const unsigned short k_family_fallback[] = L"Segoe UI";
-
-    if (try_load_env_font(L"HALO3_HD_FONT") || try_load_env_font(L"HALO3_GUIDE_FONT")) {
-        wcopy(g_font.family, sizeof(g_font.family) / sizeof(g_font.family[0]), k_family_halo3);
+    if (family == PORT_HD_FONT_DISPLAY &&
+        (try_load_env_font(L"HALO3_HD_FONT") || try_load_env_font(L"HALO3_GUIDE_FONT")))
         return 1;
-    }
 
-    unsigned short exe[520];
-    unsigned long len = host_GetModuleFileNameW(0, exe, (unsigned long)(sizeof(exe) / sizeof(exe[0])));
-    if (len > 0 && len < (unsigned long)(sizeof(exe) / sizeof(exe[0]))) {
-        unsigned long slash = len;
-        for (unsigned long i = 0; i < len; i++) {
-            if (exe[i] == L'\\' || exe[i] == L'/')
-                slash = i;
-        }
-        if (slash < len)
-            exe[slash] = 0;
-    } else {
-        exe[0] = 0;
-    }
-
-    static const unsigned short *const rels[] = {
-        L"\\fonts\\halo3.otf",
-        L"\\..\\share\\halo3\\fonts\\halo3.otf",
-        L"\\..\\port\\data\\fonts\\halo3.otf",
-        L"\\..\\..\\port\\data\\fonts\\halo3.otf",
-    };
-    if (exe[0]) {
-        size_t exe_len = wlen(exe);
-        for (size_t i = 0; i < sizeof(rels) / sizeof(rels[0]); i++) {
-            unsigned short path[520];
-            size_t rel_len = wlen(rels[i]);
-            if (exe_len + rel_len + 1 < sizeof(path) / sizeof(path[0])) {
-                __builtin_memcpy(path, exe, exe_len * sizeof(unsigned short));
-                __builtin_memcpy(path + exe_len, rels[i], (rel_len + 1) * sizeof(unsigned short));
-                if (try_load_font_file(path)) {
-                    wcopy(g_font.family, sizeof(g_font.family) / sizeof(g_font.family[0]), k_family_halo3);
-                    return 1;
-                }
-            }
-        }
-    }
-
-    if (try_load_font_file(L"port\\data\\fonts\\halo3.otf")) {
-        wcopy(g_font.family, sizeof(g_font.family) / sizeof(g_font.family[0]), k_family_halo3);
-        return 1;
-    }
-
-    // No halo3.otf loaded: missing, or on a path GDI will not load fonts from (a network share such as \\wsl.localhost).
-    port_write_error("port: HD text: could not load fonts\\halo3.otf beside the game (or HALO3_HD_FONT); using Segoe UI\n");
-    wcopy(g_font.family, sizeof(g_font.family) / sizeof(g_font.family[0]), k_family_fallback);
-    return 1;
+    uint32_t length;
+    const uint8_t *bytes = port_hd_font_data(family, &length);
+    unsigned long count = 0;
+    return g_font.add_font_mem_resource_ex((void *)bytes, length, 0, &count) && count > 0;
 }
 
 PORT_MS_ABI int port_hd_font_available(void)
@@ -255,6 +200,8 @@ PORT_MS_ABI int port_hd_font_available(void)
     if (!gdi)
         return 0;
     g_font.add_font_resource_ex_w = (pfn_AddFontResourceExW)host_GetProcAddress(gdi, "AddFontResourceExW");
+    g_font.add_font_mem_resource_ex = (pfn_AddFontMemResourceEx)host_GetProcAddress(gdi, "AddFontMemResourceEx");
+    g_font.get_text_face_w = (pfn_GetTextFaceW)host_GetProcAddress(gdi, "GetTextFaceW");
     g_font.create_compatible_dc = (pfn_CreateCompatibleDC)host_GetProcAddress(gdi, "CreateCompatibleDC");
     g_font.create_dib_section = (pfn_CreateDIBSection)host_GetProcAddress(gdi, "CreateDIBSection");
     g_font.create_font_w = (pfn_CreateFontW)host_GetProcAddress(gdi, "CreateFontW");
@@ -268,7 +215,7 @@ PORT_MS_ABI int port_hd_font_available(void)
     g_font.get_glyph_indices_w = (pfn_GetGlyphIndicesW)host_GetProcAddress(gdi, "GetGlyphIndicesW");
     g_font.ext_text_out_w = (pfn_ExtTextOutW)host_GetProcAddress(gdi, "ExtTextOutW");
     g_font.gdi_flush = (pfn_GdiFlush)host_GetProcAddress(gdi, "GdiFlush");
-    if (!g_font.add_font_resource_ex_w || !g_font.create_compatible_dc || !g_font.create_dib_section ||
+    if (!g_font.add_font_mem_resource_ex || !g_font.get_text_face_w || !g_font.add_font_resource_ex_w || !g_font.create_compatible_dc || !g_font.create_dib_section ||
         !g_font.create_font_w || !g_font.select_object || !g_font.delete_object || !g_font.set_bk_mode ||
         !g_font.set_text_color || !g_font.set_text_align || !g_font.get_text_metrics_w ||
         !g_font.get_text_extent_point32_w || !g_font.get_glyph_indices_w || !g_font.ext_text_out_w ||
@@ -298,21 +245,24 @@ PORT_MS_ABI int port_hd_font_available(void)
     g_font.set_text_color(g_font.hdc, 0x00fffffful);
     g_font.set_text_align(g_font.hdc, HD_TA_LEFT | HD_TA_TOP | HD_TA_NOUPDATECP);
 
-    g_font.available = load_bundled_font();
+    for (int i = 0; i < PORT_HD_FONT_FAMILY_COUNT; ++i) {
+        g_font.loaded[i] = load_bundled_font(i);
+        g_font.available |= g_font.loaded[i];
+    }
     return g_font.available;
 }
 
-static s_hd_cached_size *select_cached_size(uint32_t pixel_height)
+static s_hd_cached_size *select_cached_size(e_port_hd_font_family family, uint32_t pixel_height)
 {
-    if (!pixel_height || !port_hd_font_available())
+    if ((unsigned)family >= PORT_HD_FONT_FAMILY_COUNT || !pixel_height || pixel_height > 65535 ||
+        !port_hd_font_available() || !g_font.loaded[family])
         return 0;
 
     for (uint32_t i = 0; i < g_font.size_count; i++) {
-        if (g_font.sizes[i].pixel_height == pixel_height) {
-            if (g_font.current_height != pixel_height) {
+        if (g_font.sizes[i].family == family && g_font.sizes[i].pixel_height == pixel_height) {
+            if (g_font.current_hfont != g_font.sizes[i].hfont) {
                 g_font.select_object(g_font.hdc, g_font.sizes[i].hfont);
-                g_font.current_height = pixel_height;
-                g_font.current_ascender = g_font.sizes[i].ascender;
+                g_font.current_hfont = g_font.sizes[i].hfont;
             }
             return &g_font.sizes[i];
         }
@@ -320,15 +270,22 @@ static s_hd_cached_size *select_cached_size(uint32_t pixel_height)
 
     void *hfont = g_font.create_font_w(-(int)pixel_height, 0, 0, 0, HD_FW_NORMAL, 0, 0, 0,
                                        HD_DEFAULT_CHARSET, HD_OUT_DEFAULT_PRECIS, HD_CLIP_DEFAULT_PRECIS,
-                                       HD_ANTIALIASED_QUALITY, HD_DEFAULT_PITCH_DONTCARE, g_font.family);
+                                       HD_ANTIALIASED_QUALITY, HD_DEFAULT_PITCH_DONTCARE, family_names[family]);
     if (!hfont)
         return 0;
 
-    g_font.select_object(g_font.hdc, hfont);
+    void *previous = g_font.select_object(g_font.hdc, hfont);
+    unsigned short selected[64] = { 0 };
+    int length = g_font.get_text_face_w(g_font.hdc, 64, selected);
     s_hd_textmetricw tm;
-    if (!g_font.get_text_metrics_w(g_font.hdc, &tm)) {
+    const unsigned short *expected = family_names[family];
+    unsigned i = 0;
+    while (i + 1 < 64 && expected[i] && selected[i] == expected[i])
+        ++i;
+    if (!previous || !length || expected[i] != selected[i] || !g_font.get_text_metrics_w(g_font.hdc, &tm)) {
+        if (previous)
+            g_font.select_object(g_font.hdc, previous);
         g_font.delete_object(hfont);
-        g_font.current_height = 0;
         return 0;
     }
 
@@ -343,21 +300,21 @@ static s_hd_cached_size *select_cached_size(uint32_t pixel_height)
     }
 
     s_hd_cached_size *entry = &g_font.sizes[slot];
+    entry->family = family;
     entry->pixel_height = pixel_height;
     entry->hfont = hfont;
     entry->ascender = tm.tmAscent;
     entry->descender = -tm.tmDescent;
     entry->line_height = tm.tmHeight + tm.tmExternalLeading;
-    g_font.current_height = pixel_height;
-    g_font.current_ascender = entry->ascender;
+    g_font.current_hfont = hfont;
     return entry;
 }
 
-PORT_MS_ABI int port_hd_font_metrics(uint32_t pixel_height, int32_t *out_ascender, int32_t *out_descender,
+PORT_MS_ABI int port_hd_font_metrics(e_port_hd_font_family family, uint32_t pixel_height, int32_t *out_ascender, int32_t *out_descender,
                                      int32_t *out_line_height)
 {
-    s_hd_cached_size *entry = select_cached_size(pixel_height);
-    if (!entry)
+    s_hd_cached_size *entry = select_cached_size(family, pixel_height);
+    if (!entry || !out_ascender || !out_descender || !out_line_height)
         return 0;
     *out_ascender = entry->ascender;
     *out_descender = entry->descender;
@@ -365,13 +322,13 @@ PORT_MS_ABI int port_hd_font_metrics(uint32_t pixel_height, int32_t *out_ascende
     return 1;
 }
 
-PORT_MS_ABI int port_hd_font_glyph(uint32_t pixel_height, uint32_t codepoint, s_port_hd_glyph *out,
+PORT_MS_ABI int port_hd_font_glyph(e_port_hd_font_family family, uint32_t pixel_height, uint32_t codepoint, s_port_hd_glyph *out,
                                    uint8_t *alpha_buf, uint32_t alpha_buf_size)
 {
-    if (codepoint > 0xFFFFu || pixel_height >= HD_DIB_SIZE - 32)
+    if (!out || codepoint > 0xFFFFu || pixel_height > HD_MAX_PIXEL_HEIGHT)
         return 0;
 
-    s_hd_cached_size *entry = select_cached_size(pixel_height);
+    s_hd_cached_size *entry = select_cached_size(family, pixel_height);
     if (!entry)
         return 0;
 
@@ -386,7 +343,7 @@ PORT_MS_ABI int port_hd_font_glyph(uint32_t pixel_height, uint32_t codepoint, s_
         return 0;
 
     const int origin_x = (int)(pixel_height / 2) + 8;
-    const int origin_y = 8;
+    const int origin_y = (int)(pixel_height / 4) + 8;
     int region_w = origin_x + ext.cx + (int)(pixel_height / 2) + 8;
     int region_h = origin_y + ext.cy + 16;
     if (region_w > HD_DIB_SIZE)
@@ -421,7 +378,7 @@ PORT_MS_ABI int port_hd_font_glyph(uint32_t pixel_height, uint32_t codepoint, s_
 
     const uint32_t bw = (uint32_t)(max_x - min_x + 1);
     const uint32_t bh = (uint32_t)(max_y - min_y + 1);
-    if (bh > alpha_buf_size / bw)
+    if (!alpha_buf || bh > alpha_buf_size / bw)
         return 0;
 
     for (uint32_t y = 0; y < bh; y++) {

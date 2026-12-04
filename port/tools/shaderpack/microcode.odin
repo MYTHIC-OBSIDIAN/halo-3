@@ -37,6 +37,7 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import xenos "../xenos_spirv"
 
 // D3DXREGISTER_SET
 REGSET_BOOL :: 0
@@ -79,6 +80,25 @@ Microcode_Shader :: struct {
 	// virtual part, and the physical part (the hashed bytes)
 	object:  []u8,
 	ucode:   []u8,
+}
+
+// Resolve the authored mask binding from each compiled permutation's Xbox constant table.
+guest_grid :: proc(s: ^Microcode_Shader) -> xenos.Guest_Grid {
+	if s.stage != .PS {return {}}
+	for src in s.sources {
+		if !strings.has_prefix(src.name, "shaders\\cortana_templates\\") {continue}
+		grid: xenos.Guest_Grid
+		has_xform := false
+		for c in src.constants {
+			if c.set == REGSET_SAMPLER && c.name == "scanline_map" && c.reg < 32 {grid.sampler_mask = 1 << c.reg}
+			if c.set == REGSET_FLOAT4 && c.name == "scanline_map_xform" && c.reg < 256 {
+				grid.xform = u32(c.reg)
+				has_xform = true
+			}
+		}
+		if grid.sampler_mask != 0 && has_xform {return grid}
+	}
+	return {}
 }
 
 Microcode_Set :: struct {

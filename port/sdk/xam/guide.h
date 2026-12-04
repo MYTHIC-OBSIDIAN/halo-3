@@ -4,17 +4,6 @@
 // achievements, friends, game invites, gamercards, player review, ...). Game invites and lobby codes are
 // port/sdk/online/invite.h's; the host clipboard they use is clipboard.h.
 //
-// The menu's Settings page (no sign-in needed) changes the game's own settings, saved to halo3.ini
-// (port/sdk/runtime/port_config.h): the window mode, the resolution scale, the frame rate cap, vsync and System Link. A
-// setting's value cycles with D-pad / arrow left and right (A, Enter or a click: the next value); the window mode, the
-// frame rate cap and vsync apply at once, the others show "restart required" until the game starts again; a setting
-// the launch set (its HALO3_* variable) cannot be changed. Reset to Defaults puts the page's settings back. Its
-// Keyboard & Mouse row opens a page of its own ([input] and [bindings]): Preset (MCC Modern / MCC Classic: choosing one
-// applies its bindings), Mouse Sensitivity (0.1 steps), Raw Mouse, Invert Mouse Y, Crouch Mode (Hold / Toggle), all
-// applied at once, then a row per binding (port/sdk/input/kbm_bindings.h): left / right pick its key or its alternate,
-// A / Enter waits for the next key or mouse button pressed (guide_capture; Escape cancels, Delete unbinds), which an
-// action that cannot share it gives up in exchange for the old one, and Reset to MCC Defaults puts the preset's back.
-//
 // One guide dialog shows at a time, the virtual keyboard included (xam_ui.h): opening one posts XN_SYS_UI (1) and
 // closing it XN_SYS_UI (0), and while it shows the title reads every controller as idle (xam.c). It is operated two ways
 // at once, as on a console:
@@ -27,7 +16,7 @@
 //   - the game window's keyboard and mouse, when the game has a window: the guide is drawn into the game's frame by
 //     Halo 3's own UI code (guide_ingame.h, HALO3_GUIDE_RENDER=ingame, the default) or, with HALO3_GUIDE_RENDER=window
 //     and until the game has drawn a frame, in a window of its own over the game's (guide_host.h). The keys are a
-//     controller's: the arrows the D-pad, Enter (and Space outside a text field) A, Escape (and Backspace outside a text
+//     controller's: the arrows or WASD the D-pad, Enter (and Space outside a text field) A, Escape (and Backspace outside a text
 //     field) B, Tab / Shift+Tab (and E / Q outside a text field) RB / LB, Page Up / Page Down LT / RT, Home the Guide
 //     button; with several panes, Left / Right and Tab / Shift+Tab move between them.
 // Halo 3's menu feel (tu/interfacelibxbox: user_interface_controller.cpp, c_gui_list_widget.cpp, c_gui_screen_widget.cpp,
@@ -92,8 +81,62 @@ enum guide_blade {
     GUIDE_BLADE_FRIEND_REQUEST, // XShowFriendRequestUI
     GUIDE_BLADE_GAMERCARD,      // XShowGamerCardUI
     GUIDE_BLADE_REVIEW,         // XShowPlayerReviewUI
-    GUIDE_BLADE_SETTINGS,       // the game's settings (halo3.ini: port/sdk/runtime/port_config.h); the menu's only
     GUIDE_BLADE_COUNT
+};
+
+enum guide_page {
+    GUIDE_PAGE_MENU,
+    GUIDE_PAGE_SIGNIN_GRID,
+    GUIDE_PAGE_SIGNIN,
+    GUIDE_PAGE_CREATE,
+    GUIDE_PAGE_LIVE_CONNECT,
+    GUIDE_PAGE_MESSAGE_BOX,
+    GUIDE_PAGE_DEVICES,
+    GUIDE_PAGE_BLADE,
+    GUIDE_PAGE_LOBBY_CODE, // the lobby's code
+    GUIDE_PAGE_JOIN_CODE,  // a lobby code to join
+    GUIDE_PAGE_INVITE,     // a game invite received
+    GUIDE_PAGE_FRIEND,     // a Live friend
+    GUIDE_PAGE_CATEGORY,   // Settings subpage
+    GUIDE_PAGE_KEYBOARD,   // XShowKeyboardUI: in-game virtual keyboard
+};
+
+enum guide_item_id {
+    GUIDE_ITEM_INFO,       // shown, nothing to choose (an achievement)
+    GUIDE_ITEM_RESUME,
+    GUIDE_ITEM_PROFILES,
+    GUIDE_ITEM_SIGNIN_SLOT, // arg: player slot 0..3 on GUIDE_PAGE_SIGNIN_GRID
+    GUIDE_ITEM_BLADE,      // arg: guide_blade
+    GUIDE_ITEM_SIGN_OUT,
+    GUIDE_ITEM_CLOSE_GAME,
+    GUIDE_ITEM_PROFILE,    // arg: catalog index
+    GUIDE_ITEM_CONNECT_LIVE,
+    GUIDE_ITEM_CONNECT_LIVE_CONFIRM,
+    GUIDE_ITEM_GUEST,
+    GUIDE_ITEM_CREATE,
+    GUIDE_ITEM_CREATE_CONFIRM,
+    GUIDE_ITEM_CREATE_OFFLINE,
+    GUIDE_ITEM_BUTTON,     // arg: button index
+    GUIDE_ITEM_DEVICE,     // arg: device index
+    GUIDE_ITEM_REVIEW,     // arg: k_review_choices index
+    GUIDE_ITEM_LOBBY_CODE, // the lobby code page
+    GUIDE_ITEM_JOIN_CODE,  // the join code page
+    GUIDE_ITEM_COPY,       // the lobby code to the clipboard again
+    GUIDE_ITEM_PASTE,      // the clipboard into the field
+    GUIDE_ITEM_JOIN,       // the field's code accepted
+    GUIDE_ITEM_INVITE,     // arg: an inbox index (port_invite_inbox, newest first)
+    GUIDE_ITEM_ACCEPT,     // the invite page's invite accepted
+    GUIDE_ITEM_DECLINE,    // ... declined
+    GUIDE_ITEM_FRIEND,     // arg: a friends list index
+    GUIDE_ITEM_SEND_INVITE, // the friend page's friend invited
+    GUIDE_ITEM_SETTING,    // arg: port_setting (the Settings page)
+    GUIDE_ITEM_RESET,      // the Settings page's settings back to their defaults
+    GUIDE_ITEM_CATEGORY,   // arg: index in port_settings_categories
+    GUIDE_ITEM_BINDING,    // arg: port_kbm_action (the Keyboard & Mouse page): choosing it captures the next input
+    GUIDE_ITEM_KBM_RESET,  // the Keyboard & Mouse page's bindings back to the preset's
+    GUIDE_ITEM_KEYBOARD_OK,     // XShowKeyboardUI: accept entered text
+    GUIDE_ITEM_KEYBOARD_CANCEL, // XShowKeyboardUI: cancel
+    GUIDE_ITEM_ACCOUNT,    // the menu's Account (the main menu only): the launcher, then the game closes
 };
 
 // How a request ended (guide_request::done).
@@ -159,6 +202,7 @@ PORT_MS_ABI unsigned int guide_open(const guide_request *request);
 int guide_button(unsigned long user);
 // Whether the guide shows (an interactive request is open).
 PORT_MS_ABI int guide_showing(void);
+int guide_keyboard_has_field(void);
 // The opening of the guide that shows (guide_view::session); 0 when it is closed.
 unsigned long guide_showing_session(void);
 // A poll of controller `user` while the guide shows: its XINPUT_GAMEPAD buttons (the Guide button 0x0400 included),
@@ -188,8 +232,6 @@ enum guide_key {
     GUIDE_KEY_PREVIOUS_TAB, // Shift+Tab (Q outside a text field): LB
     GUIDE_KEY_SCROLL_UP,    // the mouse wheel: the selection moves without wrapping round the list's end
     GUIDE_KEY_SCROLL_DOWN,
-    GUIDE_KEY_VALUE_PREVIOUS, // a click on a setting's left / right mark: its value steps once (left / right that
-    GUIDE_KEY_VALUE_NEXT,     // never repeat: no release follows a click)
 };
 
 // What happened to a key (guide_key_action).
@@ -200,24 +242,16 @@ enum guide_key_action {
     GUIDE_KEY_RELEASED, // went up (an arrow stops repeating)
 };
 
-// guide_view_item::setting: the item is one of the Settings page's settings (its detail is its value: left / right and A
-// change it), and whether a change waits for the next launch.
-enum guide_setting_state {
-    GUIDE_SETTING_NONE,         // not a setting
-    GUIDE_SETTING_VALUE,        // a setting: the in-game guide shows its value in capitals, as Halo 3's option lists
-    GUIDE_SETTING_RESTART,      // ... changed since the game started, and applied only the next time it starts
-};
-
 typedef struct guide_view_item {
+    int id, arg;                // guide_item_id and its argument (setting, binding, blade or category)
     unsigned int image_id;      // SPA image ID (achievement icon), 0 for none
     char text[GUIDE_LABEL];
     char detail[GUIDE_LABEL];   // a right-aligned note ("Signed in", "20 G"), a setting's value ("Fullscreen")
     unsigned char enabled, checked;
     unsigned char name;         // the text is a player's name (a gamertag), shown as it is; else a menu option, which
                                 // the in-game guide shows in capitals, as Halo 3's menus show theirs
-    unsigned char setting;      // guide_setting_state
 } guide_view_item;
-typedef char guide_view_item_layout[sizeof(guide_view_item) == 2 * GUIDE_LABEL + 8 ? 1 : -1]; // no 64-bit member: alike in both ABIs
+typedef char guide_view_item_layout[sizeof(guide_view_item) == 2 * GUIDE_LABEL + 16 ? 1 : -1]; // no 64-bit member: alike in both ABIs
 
 typedef struct guide_view_pane {
     char heading[GUIDE_LABEL];  // "Controller 2"
@@ -230,6 +264,7 @@ typedef struct guide_view_pane {
     int item_count, selected;   // selected: -1 none
     int has_field, focused;
     int field_readonly;         // the field shows text to read (a lobby code, '\n' between its lines), not to type
+    int page, page_arg;         // guide_page and the blade or category index
     int depth;                  // pages over the request's first: 0 when going back closes the guide
     // LB / RB (Shift+Tab / Tab) switch the page between these (the blades the menu leads to that it can open now, in
     // its order), the one shown tab_current; tab_count 0 when they switch none
@@ -249,7 +284,7 @@ typedef struct guide_view {
 } guide_view;
 typedef char guide_view_layout[
     __builtin_offsetof(guide_view, pane_count) == 80 && __builtin_offsetof(guide_view, panes) == 84
-    && sizeof(guide_view) == 60372 ? 1 : -1];
+    && sizeof(guide_view) == 63476 ? 1 : -1];
 
 // The view counter and key code points cross between the game and host.
 #if defined(HALO3_64BIT) || (defined(__x86_64__) && !defined(_WIN32))
@@ -272,12 +307,6 @@ unsigned long guide_page_serial(void);
 void guide_key_action(int key, unsigned long character, int action);
 // A key pressed (guide_key_action's GUIDE_KEY_PRESSED): the mouse's wheel and buttons, the window's close button.
 PORT_MS_ABI void guide_key(int key, guide_view_word character);
-// A key or mouse button pressed on the game window or the guide's own (`code`: a port_kbm_code, a wheel notch
-// PORT_KBM_WHEEL_UP / DOWN; port/sdk/input/kbm_bindings.h), offered first, before it is the guide's key: the
-// Keyboard & Mouse page waiting for a binding's new input takes it (returns 1, and nothing else may act on that
-// press: the hosts drop the character it types too). Escape cancels, Delete unbinds; Home (the Guide button) cancels
-// and is not taken (it closes the guide). Returns 0 when nothing waits.
-PORT_MS_ABI int guide_capture(int code);
 // Every key of the window's is up (its focus lost, the guide shown or hidden there): no arrow repeats.
 void guide_keys_released(void);
 // A click on item `item` of pane `pane` (-1: the pane only, focused): selects it, and chooses it when `choose`.

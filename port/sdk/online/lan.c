@@ -55,8 +55,10 @@ int port_host_random(void *buffer, unsigned long size);
 #define RELAY_DATA_HEADER_SIZE 18
 #define RELAY_FRAME_LIMIT (RELAY_DATA_HEADER_SIZE + 1500)
 #define RELAY_TOKEN_LIMIT 128
-#define RELAY_REGISTER_INTERVAL_US 15000000ull
-#define RELAY_DIRECT_LIFETIME_US 15000000ull
+#define RELAY_REGISTER_INTERVAL_US 5000000ull
+#define RELAY_REGISTER_RETRY_US 2000000ull
+// Keep the direct silence threshold below the game's disconnect deadline.
+#define RELAY_DIRECT_LIFETIME_US 2000000ull
 #define RELAY_PUNCH_INTERVAL_US 2000000ull
 #define RELAY_PING_INTERVAL_US 50000ull
 #define RELAY_FALLBACK_US 350000ull
@@ -148,6 +150,9 @@ _Static_assert(sizeof(lan_xnqosinfo) == (sizeof(void *) == 8 ? 28 : PORT_LAN_XNQ
 #define LAN_CONNECT_TRIES 25 // 5 s, then the peer reads as lost
 #define LAN_QOS_PROBE_SPACING_US 2000ull
 #define LAN_QOS_ATTEMPT_US 400000ull
+#define LAN_QOS_WAN_SECOND_RETRY_US 2400000ull
+#define LAN_QOS_WAN_LAST_RETRY_US 6400000ull
+#define LAN_QOS_WAN_LAST_REPLY_US 1600000ull
 #define LAN_TARGETS_REFRESH_US 5000000ull
 #define LAN_LINK_BITS_PER_SECOND 100000000u // what QoS reports for a LAN host: the 100 Mbit/s link XNet reports
 
@@ -195,7 +200,7 @@ typedef struct lan_endpoint {
     u8 used, mac[6], local, pings_left;
     u32 address, public_address;
     u16 port, public_port;
-    u64 seen_us, direct_seen_us, fallback_us, next_punch_us, next_ping_us;
+    u64 seen_us, direct_seen_us, fallback_us, next_punch_us, next_ping_us, punch_until_us;
 } lan_endpoint;
 
 typedef struct lan_relay {
@@ -226,7 +231,7 @@ typedef struct lan_qos_target {
 typedef struct lan_qos_lookup {
     u8 *memory; // 0: free; the XNQOS the title holds, then the data blocks, then the targets
     u32 memory_size, id, count, pending;
-    u64 started_us; // HALO3_LAN_LOG: how long the lookup took
+    u64 started_us;
     lan_qos_target *targets;
     u8 *data;
     void *event;
@@ -1007,11 +1012,8 @@ static int relay_send(const u8 *wire, u32 size)
 static void relay_register(u64 now)
 {
     lan_relay *relay = &g_lan.relay;
-    if (relay->awaiting_ack) {
+    if (relay->awaiting_ack && relay->missed_acks < 3)
         relay->missed_acks++;
-        if (relay->missed_acks >= 3)
-            relay->ready = 0;
-    }
     u8 wire[30 + RELAY_TOKEN_LIMIT];
     relay_header(wire, RELAY_REGISTER);
     put64(wire + 12, relay->xuid);
@@ -1020,7 +1022,12 @@ static void relay_register(u64 now)
     put16(wire + 28, relay->token_size);
     copy(wire + 30, relay->token, relay->token_size);
     relay->awaiting_ack = relay_send(wire, 30 + relay->token_size) == LAN_HOST_OK;
-    relay->next_register_us = now + RELAY_REGISTER_INTERVAL_US;
+    if (!relay->awaiting_ack && relay->missed_acks < 3)
+        relay->missed_acks++;
+    if (relay->missed_acks >= 3)
+        relay->ready = 0;
+    // An ACK restores the normal refresh period. Until it arrives, retry sooner.
+    relay->next_register_us = now + RELAY_REGISTER_RETRY_US;
 }
 
 static void relay_punch_request(lan_endpoint *e, u64 now)
@@ -1067,13 +1074,18 @@ static int frame_send_peer(u8 kind, u16 source_port, u16 destination_port, const
             e->fallback_us = now + RELAY_FALLBACK_US;
         if (can_relay) {
             relay_punch_request(e, now);
-            if (now >= e->fallback_us)
-                return relay_data_send(wire, size, mac);
+            if (now >= e->fallback_us) {
+                int result = relay_data_send(wire, size, mac);
+                if (result != LAN_HOST_UNREACHABLE)
+                    return result;
+                // The relay leg has no route. Give the direct candidate one send.
+                can_relay = 0;
+            }
         }
     }
     int result = unicast_ipv4(to.address) ? lan_host_send(g_lan.host, inner, size, to.address, to.port)
                                          : LAN_HOST_UNREACHABLE;
-    if (result != LAN_HOST_OK && can_relay) {
+    if (result == LAN_HOST_UNREACHABLE && can_relay) {
         e = endpoint_get(mac, now);
         e->direct_seen_us = 0;
         e->fallback_us = now;
@@ -1534,6 +1546,15 @@ static void qos_probe_send(lan_qos_lookup *lookup, u32 index, u32 probe, u64 now
     put64(payload + 8, now);
     payload[16] = target->have_data ? 0 : 1; // the first probes ask for the data too
     copy(payload + 17, xnaddr_mac(target->xnaddr), 6);
+    // A recently working direct path can go silent before its route expires.
+    // Try the final unanswered probe round through the registered relay.
+    const lan_endpoint *e = endpoint_find(xnaddr_mac(target->xnaddr));
+    if (g_lan.relay.ready && e != 0 && !e->local && direct_fresh(e, now)
+        && e->direct_seen_us <= lookup->started_us && !target->contacted && target->attempt != 0
+        && target->attempt == g_lan.qos_retries) {
+        frame_reply(LAN_KIND_QOS_PROBE, target->kid, payload, sizeof(payload), 0, 0, xnaddr_mac(target->xnaddr));
+        return;
+    }
     frame_send_peer(LAN_KIND_QOS_PROBE, 0, 0, target->kid, payload, sizeof(payload), target->xnaddr, now);
 }
 
@@ -1557,6 +1578,20 @@ static void qos_tick(lan_qos_lookup *lookup, u32 index, u64 now)
         target->next_us = now + LAN_QOS_ATTEMPT_US;
         // Even with one retry configured, give the relay a chance after the direct attempt expires.
         const lan_endpoint *e = endpoint_find(xnaddr_mac(target->xnaddr));
+        // On a silent Internet route, reserve a probe after the registration refresh or a six-second blackout.
+        // Keep short explicit retry budgets and already-contacted peers on the fast schedule.
+        if (g_lan.qos_retries >= 3 && (g_lan.live_enabled || g_lan.relay.port != 0)
+            && !target->contacted && (e == 0 || !e->local)) {
+            u64 deadline = 0;
+            if (target->attempt + 2u == g_lan.qos_retries)
+                deadline = lookup->started_us + LAN_QOS_WAN_SECOND_RETRY_US;
+            else if (target->attempt + 1u == g_lan.qos_retries)
+                deadline = lookup->started_us + LAN_QOS_WAN_LAST_RETRY_US;
+            else if (target->attempt == g_lan.qos_retries)
+                deadline = now + LAN_QOS_WAN_LAST_REPLY_US;
+            if (target->next_us < deadline)
+                target->next_us = deadline;
+        }
         if (g_lan.relay.ready && target->attempt + 1u == g_lan.qos_retries && e != 0 && !e->local
             && target->next_us < e->fallback_us)
             target->next_us = e->fallback_us;
@@ -1637,6 +1672,13 @@ static void qos_replied(const lan_frame *frame, u32 address, u16 port, u64 now)
             || !same(target->kid, frame->kid, PORT_LAN_XNKID_SIZE))
             return;
         frame_learn(frame, address, port, now, 1);
+        if (port == 0 && target->attempt != 0 && !target->contacted) {
+            lan_endpoint *e = endpoint_find(xnaddr_mac(target->xnaddr));
+            if (e != 0 && !e->local && e->direct_seen_us <= lookup->started_us) {
+                e->direct_seen_us = 0;
+                e->fallback_us = now;
+            }
+        }
         target->answered_mask |= 1u << probe;
         target->answered++;
         target->rtt_us[probe] = now > sent ? (u32)(now - sent) : 1;
@@ -1766,6 +1808,7 @@ static void receive_datagram(const u8 *wire, u32 size, u32 address, u16 port, u6
         relay->ready = 1;
         relay->awaiting_ack = 0;
         relay->missed_acks = 0;
+        relay->next_register_us = now + RELAY_REGISTER_INTERVAL_US;
         touch();
         return;
     }
@@ -1782,6 +1825,7 @@ static void receive_datagram(const u8 *wire, u32 size, u32 address, u16 port, u6
         lan_endpoint *e = endpoint_get(mac, now);
         e->public_address = peer_ip;
         e->public_port = peer_port;
+        e->punch_until_us = now + RELAY_PUNCH_INTERVAL_US;
         relay_punch_direct(RELAY_PUNCH_PING, peer_ip, peer_port);
         e->pings_left = 3;
         e->next_ping_us = now + RELAY_PING_INTERVAL_US;
@@ -1790,7 +1834,12 @@ static void receive_datagram(const u8 *wire, u32 size, u32 address, u16 port, u6
     case RELAY_PUNCH_PING:
     case RELAY_PUNCH_PONG:
         if (!from_relay && size == RELAY_PEER_HEADER_SIZE) {
-            endpoint_learn(mac, address, port, now, 1, 0);
+            lan_endpoint *e = endpoint_find(mac);
+            // A peer-specific NAT mapping can use a different port from the relay-observed one.
+            if (e != 0 && e->public_address == address && now < e->punch_until_us) {
+                endpoint_learn(mac, address, port, now, 1, 0);
+                e->punch_until_us = 0;
+            }
             if (wire[5] == RELAY_PUNCH_PING)
                 relay_punch_direct(RELAY_PUNCH_PONG, address, port);
         }
@@ -2073,6 +2122,20 @@ void port_lan_set_relay(unsigned int ipv4_host_order, unsigned short port, unsig
         size++;
     lan_host_lock();
     lan_relay *relay = &g_lan.relay;
+    if (xuid != 0 && xuid == relay->xuid && port != 0 && port == relay->port && ipv4_host_order == relay->address
+        && size != 0 && size <= RELAY_TOKEN_LIMIT) {
+        // The same account renewed its ticket at the same relay. Keep live routes while registering the new ticket.
+        zero(relay->token, sizeof(relay->token));
+        copy(relay->token, token, size);
+        relay->token_size = size;
+        if (g_lan.running) {
+            relay->awaiting_ack = 0;
+            relay_register(now_us());
+            touch();
+        }
+        lan_host_unlock();
+        return;
+    }
     zero(relay, sizeof(*relay));
     if (unicast_ipv4(ipv4_host_order) && port != 0 && size <= RELAY_TOKEN_LIMIT) {
         relay->address = ipv4_host_order;
@@ -2084,6 +2147,7 @@ void port_lan_set_relay(unsigned int ipv4_host_order, unsigned short port, unsig
     for (int i = 0; i < LAN_ENDPOINT_LIMIT; i++) {
         lan_endpoint *e = &g_lan.endpoints[i];
         e->public_port = 0;
+        e->punch_until_us = 0;
         e->pings_left = 0;
         e->fallback_us = 0;
         e->next_punch_us = 0;
@@ -2106,11 +2170,8 @@ void port_lan_clear_relay(void)
     port_lan_set_relay(0, 0, 0, 0);
 }
 
-int port_lan_register_key(const void *xnkid, const void *xnkey)
+static int register_key_locked(const void *xnkid, const void *xnkey)
 {
-    if (xnkid == 0 || xnkey == 0)
-        return PORT_LAN_WSAEFAULT;
-    lan_host_lock();
     int result = 0;
     u32 used = 0;
     for (int i = 0; i < LAN_KEY_LIMIT; i++)
@@ -2129,20 +2190,22 @@ int port_lan_register_key(const void *xnkid, const void *xnkey)
                 copy(g_lan.keys[i].key, xnkey, PORT_LAN_XNKEY_SIZE);
                 break;
             }
+    return result;
+}
+
+int port_lan_register_key(const void *xnkid, const void *xnkey)
+{
+    if (xnkid == 0 || xnkey == 0)
+        return PORT_LAN_WSAEFAULT;
+    lan_host_lock();
+    int result = register_key_locked(xnkid, xnkey);
     lan_host_unlock();
     return result;
 }
 
-int port_lan_unregister_key(const void *xnkid)
+static void unregister_key_locked(lan_key *key)
 {
-    if (xnkid == 0)
-        return PORT_LAN_WSAEFAULT;
-    lan_host_lock();
-    lan_key *key = key_find((const u8 *)xnkid);
-    if (key == 0) {
-        lan_host_unlock();
-        return PORT_LAN_WSAEINVAL;
-    }
+    const u8 *xnkid = key->kid;
     key->used = 0;
     lan_listener *listener = listener_find((const u8 *)xnkid);
     if (listener != 0)
@@ -2151,8 +2214,38 @@ int port_lan_unregister_key(const void *xnkid)
         if (g_lan.peers[i].secure != 0 && same(g_lan.peers[i].kid, xnkid, PORT_LAN_XNKID_SIZE))
             peer_drop(&g_lan.peers[i]);
     touch();
+}
+
+int port_lan_unregister_key(const void *xnkid)
+{
+    if (xnkid == 0)
+        return PORT_LAN_WSAEFAULT;
+    lan_host_lock();
+    lan_key *key = key_find((const u8 *)xnkid);
+    if (key)
+        unregister_key_locked(key);
     lan_host_unlock();
-    return 0;
+    return key ? 0 : PORT_LAN_WSAEINVAL;
+}
+
+PORT_MS_ABI int port_lan_migrate_key(const void *old_kid, const void *new_kid, const void *new_key, int shared)
+{
+    lan_host_lock();
+    int result = 0;
+    if (g_lan.running) {
+        lan_key *old = key_find(old_kid);
+        lan_key *next = key_find(new_kid);
+        // A stable session ID keeps the same secure addresses, QoS listener and route history.
+        // For a changed ID the last owner can reuse its old slot even at the XNet key limit.
+        if (old && old != next && !shared)
+            unregister_key_locked(old);
+        if (next)
+            copy(next->key, new_key, PORT_LAN_XNKEY_SIZE);
+        else
+            result = register_key_locked(new_kid, new_key);
+    }
+    lan_host_unlock();
+    return result;
 }
 
 int port_lan_xnaddr_to_inaddr(const void *xnaddr, const void *xnkid, unsigned int *secure)

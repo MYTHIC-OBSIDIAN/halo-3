@@ -585,6 +585,7 @@ enum e_gpu_clear_flags {
     k_gpu_clear_color = 1,
     k_gpu_clear_depth = 2,
     k_gpu_clear_stencil = 4,
+    k_gpu_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
 };
 
 struct s_gpu_clear {

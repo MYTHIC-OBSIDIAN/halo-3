@@ -49,6 +49,8 @@ extern "C" {
 
 // ---- users ----
 
+// Number of local player slots explicitly requested at launch (HALO3_LOCAL_PLAYERS), or zero.
+unsigned int port_requested_local_players(void);
 // Whether `user_index` (0..3) is signed in (a profile or a guest).
 PORT_MS_ABI int port_profile_signed_in(unsigned int user_index);
 // A bit per signed-in user: XN_SYS_SIGNINCHANGED's dwValid.

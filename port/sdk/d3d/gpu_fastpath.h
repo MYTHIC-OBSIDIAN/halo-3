@@ -56,8 +56,6 @@ void gpu_fp_bind_group(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, uint3
                        uint32_t dyn_count, const uint32_t *dyn_offsets);
 void gpu_fp_bind_group_pair(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, gpu_bind_group set0,
                             uint32_t dyn_count, const uint32_t *dyn_offsets, gpu_bind_group set1);
-void gpu_fp_bind_group_with_bindless(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, gpu_bind_group set0,
-                                     uint32_t dyn_count, const uint32_t *dyn_offsets);
 void gpu_fp_bind_vertex_buffer(s_gpu_fastpath *fp, uint32_t slot, s_gpu_buffer *buffer, uint64_t offset,
                                uint32_t stride);
 void gpu_fp_draw_indexed_u32(s_gpu_fastpath *fp, s_gpu_buffer *index_buffer, uint64_t offset, uint32_t index_count,
@@ -67,8 +65,9 @@ void gpu_fp_dispatch(s_gpu_fastpath *fp, uint32_t groups_x, uint32_t groups_y, u
 void gpu_fp_flush_memexports(s_gpu_fastpath *fp);
 void gpu_fp_dispatch_memexport(s_gpu_fastpath *fp, uint32_t groups, const s_gpu_fp_memexport_range *ranges,
                                uint32_t count);
-void gpu_fp_push_xenos_v6(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const void *push_bytes,
-                          uint32_t push_size, uint32_t chunks_offset, uint32_t textures_offset);
+struct xe_push_v6;
+void gpu_fp_bind_xenos_v6(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const s_gpu_fp_dynamic_state *dynamic,
+                          const xe_push_v6 *push, gpu_bind_group set0, const uint32_t offsets[4]);
 
 s_gpu_fp_buffer *gpu_fp_create_upload_storage_buffer(s_gpu_fastpath *fp, uint64_t size, void **out_mapped,
                                                      uint64_t *out_address);

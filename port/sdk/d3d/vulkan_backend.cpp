@@ -19,7 +19,7 @@ struct s_memexport_sync_range {
 };
 
 struct s_memexport_batch {
-    static constexpr uint32_t capacity = 256;
+    static constexpr uint32_t capacity = 512;
     uint32_t count;
     bool active;
     s_memexport_sync_range ranges[capacity];
@@ -1996,6 +1996,7 @@ extern "C" void vulkan_buffer_destroy(s_vulkan_backend *backend, s_vulkan_buffer
 {
     if (buffer == 0)
         return;
+    backend->image_pass_epoch++;
     if (backend->buffer_addresses)
         vulkan_log(backend, "vulkan: buffer %p destroyed", buffer);
     backend->vk.vkDestroyBuffer(backend->device, buffer->buffer, 0);
@@ -2072,8 +2073,10 @@ static void destroy_retired(s_vulkan_backend *backend, s_vulkan_frame &frame)
 
 extern "C" void vulkan_buffer_retire(s_vulkan_backend *backend, s_vulkan_buffer *buffer)
 {
-    if (buffer != 0)
+    if (buffer != 0) {
+        backend->image_pass_epoch++;
         retire(backend, buffer, 0);
+    }
 }
 
 extern "C" void vulkan_image_retire(s_vulkan_backend *backend, s_vulkan_image *image)
@@ -2081,6 +2084,7 @@ extern "C" void vulkan_image_retire(s_vulkan_backend *backend, s_vulkan_image *i
     if (image != 0) {
         if ((image->desc.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
             backend->view_epoch++; // texture sets holding its views must not be bound again (vulkan_texture_sets_reset)
+        backend->image_pass_epoch++;
         retire(backend, 0, image);
     }
 }
@@ -2306,7 +2310,9 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     memory_offset = (VkDeviceSize)image->memory_page * 65536u;
 #endif
     result = vk.vkBindImageMemory(backend->device, image->image, image->memory, memory_offset);
-    if (result == VK_SUCCESS) {
+    // Transfer-only scratch images are addressed directly by copy commands.
+    const uint32_t transfer_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (result == VK_SUCCESS && (create.usage & ~transfer_usage) != 0) {
         VkImageViewCreateInfo view = {};
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image->image;
@@ -2343,6 +2349,7 @@ extern "C" void vulkan_image_destroy(s_vulkan_backend *backend, s_vulkan_image *
         return;
     if ((image->desc.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
         backend->view_epoch++; // vulkan_image_retire
+    backend->image_pass_epoch++;
     image_destroy_now(backend, image);
 }
 
@@ -3839,13 +3846,6 @@ static_assert(offsetof(s_vulkan_dynamic_state, stencil_front) + sizeof(s_vulkan_
                   offsetof(s_vulkan_dynamic_state, stencil_back) &&
                   sizeof(s_vulkan_stencil_face) == 7u * sizeof(uint32_t),
               "stencil_front and stencil_back are 56 contiguous bytes with no padding");
-
-enum e_dynamic_state_valid {
-    k_dynamic_common = 1u << 0,
-    k_dynamic_depth_bias = 1u << 1,
-    k_dynamic_depth_test = 1u << 2,
-    k_dynamic_stencil = 1u << 3,
-};
 
 static bool same_stencil_ops(const s_vulkan_stencil_face &a, const s_vulkan_stencil_face &b)
 {
@@ -5451,6 +5451,7 @@ extern "C" void vulkan_surface_destroy(s_vulkan_backend *backend)
 
 static void release_swapchain_images(s_vulkan_backend *backend)
 {
+    backend->image_pass_epoch++;
     for (uint32_t i = 0; i < backend->swapchain_image_count; i++)
         backend->vk.vkDestroySemaphore(backend->device, backend->present_semaphores[i], 0);
     free(backend->swapchain_images);
@@ -5830,12 +5831,14 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
             continue;
         }
         const bool cleared = (flags & k_vulkan_clear_color) != 0 && (clear->color_mask & (1u << i)) != 0;
+        const bool discard = (flags & k_vulkan_discard_color) && (clear->color_mask & (1u << i));
         transition(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                   cleared && covers_whole_2d_image(image, width, height));
+                   (cleared || discard) && covers_whole_2d_image(image, width, height));
         image->attachment_dirty = 1; // STORE, including an empty pass
         ci.imageView = image->view;
         ci.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        ci.loadOp = cleared ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        ci.loadOp = cleared ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                            : discard ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
         ci.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         if (cleared)
             memcpy(ci.clearValue.color.float32, clear->color, sizeof(clear->color));
@@ -6245,6 +6248,39 @@ static bool image_pass_pipeline(s_vulkan_backend *backend, const char *name, s_v
     return true;
 }
 
+static VkDescriptorSet image_pass_descriptor_set(s_vulkan_backend *backend, s_vulkan_image_pass &state,
+                                                 VkImageView src_view, VkImageView dst_view, VkBuffer ubuf,
+                                                 uint32_t uoff, VkDeviceSize urange, bool *out_write)
+{
+    // A set can be rebound while its descriptors are in flight. Rewriting it must
+    // wait for the fence of the last recording that used it.
+    s_vulkan_image_pass_slot *slot = nullptr;
+    for (auto &cached : state.cache) {
+        if (cached.set != VK_NULL_HANDLE && cached.epoch == backend->image_pass_epoch &&
+            cached.src_view == src_view && cached.dst_view == dst_view && cached.buf == ubuf &&
+            cached.offset == uoff && cached.range == urange) {
+            cached.last_use = backend->bindless_serial;
+            *out_write = false;
+            return cached.set;
+        }
+        if (cached.last_use <= backend->bindless_completed && (!slot || cached.last_use < slot->last_use))
+            slot = &cached;
+    }
+    const VkDescriptorSetLayout set_layout = vulkan_pipeline_set_layout(state.pipeline, 0);
+    if (slot != nullptr) {
+        VkDescriptorSet set = slot->set;
+        if (set == VK_NULL_HANDLE)
+            set = vulkan_descriptor_set_allocate(backend, set_layout, 0);
+        if (set != VK_NULL_HANDLE) {
+            *slot = { set, src_view, dst_view, ubuf, urange, uoff, backend->image_pass_epoch, backend->bindless_serial };
+            *out_write = true;
+            return set;
+        }
+    }
+    *out_write = true;
+    return vulkan_descriptor_set_allocate(backend, set_layout, 1);
+}
+
 static void image_pass(s_vulkan_backend *backend, const char *name, uint32_t pass, const uint32_t *spirv,
                        size_t spirv_size, s_vulkan_image *source, s_vulkan_image *destination, s_vulkan_buffer *uniforms,
                        uint32_t uniform_offset, uint32_t uniform_size, uint32_t width, uint32_t height)
@@ -6264,42 +6300,49 @@ static void image_pass(s_vulkan_backend *backend, const char *name, uint32_t pas
     s_vulkan_image_pass &state = backend->image_passes[pass];
     if (!image_pass_pipeline(backend, name, &state, spirv, spirv_size, bindings, uniforms != 0 ? 3u : 2u))
         return;
-    VkDescriptorSet set = vulkan_descriptor_set_allocate(backend, vulkan_pipeline_set_layout(state.pipeline, 0), 1);
+    VkBuffer ubuf = uniforms != 0 ? uniforms->buffer : VK_NULL_HANDLE;
+    uint32_t uoff = uniforms != 0 ? uniform_offset : 0u;
+    VkDeviceSize urange = uniforms != 0 ? (uniform_size != 0 ? (VkDeviceSize)uniform_size : VK_WHOLE_SIZE) : 0ull;
+    bool need_write = true;
+    VkDescriptorSet set =
+        image_pass_descriptor_set(backend, state, source->view, destination->view, ubuf, uoff, urange, &need_write);
     if (set == VK_NULL_HANDLE)
         return;
-    VkDescriptorImageInfo img_infos[2] = {};
-    img_infos[0].imageView = source->view;
-    img_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    img_infos[1].imageView = destination->view;
-    img_infos[1].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkDescriptorBufferInfo buf_info = {};
-    VkWriteDescriptorSet writes[3] = {};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = set;
-    writes[0].dstBinding = 0;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    writes[0].pImageInfo = &img_infos[0];
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = set;
-    writes[1].dstBinding = 1;
-    writes[1].descriptorCount = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    writes[1].pImageInfo = &img_infos[1];
-    uint32_t write_count = 2;
-    if (uniforms != 0) {
-        buf_info.buffer = uniforms->buffer;
-        buf_info.offset = uniform_offset;
-        buf_info.range = uniform_size != 0 ? (VkDeviceSize)uniform_size : VK_WHOLE_SIZE;
-        writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[2].dstSet = set;
-        writes[2].dstBinding = 2;
-        writes[2].descriptorCount = 1;
-        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        writes[2].pBufferInfo = &buf_info;
-        write_count = 3;
+    if (need_write) {
+        VkDescriptorImageInfo img_infos[2] = {};
+        img_infos[0].imageView = source->view;
+        img_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        img_infos[1].imageView = destination->view;
+        img_infos[1].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkDescriptorBufferInfo buf_info = {};
+        VkWriteDescriptorSet writes[3] = {};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[0].pImageInfo = &img_infos[0];
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = set;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[1].pImageInfo = &img_infos[1];
+        uint32_t write_count = 2;
+        if (uniforms != 0) {
+            buf_info.buffer = ubuf;
+            buf_info.offset = uoff;
+            buf_info.range = urange;
+            writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[2].dstSet = set;
+            writes[2].dstBinding = 2;
+            writes[2].descriptorCount = 1;
+            writes[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            writes[2].pBufferInfo = &buf_info;
+            write_count = 3;
+        }
+        backend->vk.vkUpdateDescriptorSets(backend->device, write_count, writes, 0, 0);
     }
-    backend->vk.vkUpdateDescriptorSets(backend->device, write_count, writes, 0, 0);
     if (backend->rendering)
         vulkan_cmd_end_rendering(backend);
     vulkan_cmd_flush_memexports(backend);

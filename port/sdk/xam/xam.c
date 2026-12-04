@@ -498,8 +498,9 @@ PORT_MS_ABI port_dword XUserSetPropertyEx(port_dword user_index, port_dword prop
 // ---- controllers (port/sdk/input/port_input.h) ----
 //
 // Controller 0 is the game window's keyboard and mouse merged with hardware gamepad 0 (either can play); 1..3 are
-// hardware gamepads. A controller is connected while one of its sources is. The packet number changes whenever the
-// state does, as XInput's does. The Guide button (XINPUT_GAMEPAD_GUIDE, 0x0400: a gamepad's, Home on the keyboard) is
+// hardware gamepads. Explicitly requested players start with an idle controller until a source connects.
+// The packet number changes whenever the state does, as XInput's does. The Guide button (XINPUT_GAMEPAD_GUIDE,
+// 0x0400: a gamepad's, Home on the keyboard) is
 // the system's: no title sees it; a press opens the guide's menu (guide.h). While a guide dialog shows (the guide, the
 // virtual keyboard) a connected controller reads as idle: the guide has the input, and each poll passes the
 // controller's buttons, triggers and left stick to the guide. When one closes, what a controller holds then (as of its
@@ -545,6 +546,7 @@ static struct {
     port_input_gamepad last;
     port_dword packet_number;
     int guide_down; // the Guide button at the last poll
+    int had_input_source;
 } g_controllers[PORT_INPUT_USER_COUNT];
 static int g_keyboard_present;            // the keyboard was present at the last poll of controller 0
 static port_dword g_last_used_controller; // the controller whose buttons changed last (the guide's)
@@ -612,8 +614,8 @@ static int controller_state(port_dword user, port_input_gamepad *out)
         out->thumb_ry = stronger(pad.thumb_ry, keyboard.thumb_ry);
     } else if (has_pad) {
         *out = pad;
-    } else if (has_keyboard) {
-        *out = keyboard;
+    } else {
+        *out = keyboard; // both keyboard readers return a zeroed state when absent
     }
     return has_pad || has_keyboard;
 }
@@ -626,14 +628,24 @@ static int keyboard_present(port_dword user)
     return user == 0 ? g_keyboard_present : port_input_script_state(user, &scripted, 0);
 }
 
-// Whether something is connected to controller `user`, without consuming input: its gamepad now, or the keyboard
-// layout's (keyboard_present).
+// --players signs these slots in before a device has necessarily arrived. Give an empty slot
+// an idle controller until its first input source takes over. Subsequent unplugs must reach the game.
+static int controller_attached(port_dword user, int has_source)
+{
+    if (has_source) {
+        __atomic_store_n(&g_controllers[user].had_input_source, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return user < port_requested_local_players() &&
+        !__atomic_load_n(&g_controllers[user].had_input_source, __ATOMIC_RELAXED);
+}
+
+// Check attachment without consuming presses or mouse motion.
 static int controller_connected(port_dword user)
 {
-    if (__atomic_load_n(&g_sim_gamepad[user].active, __ATOMIC_ACQUIRE))
-        return 1;
     port_input_gamepad pad;
-    return port_input_hardware_state(user, &pad, 0) || keyboard_present(user);
+    return controller_attached(user, __atomic_load_n(&g_sim_gamepad[user].active, __ATOMIC_ACQUIRE) ||
+        port_input_hardware_state(user, &pad, 0) || keyboard_present(user));
 }
 
 int port_xam_controller_connected(unsigned long user)
@@ -647,7 +659,7 @@ port_dword XamInputGetState(port_dword user_index, port_dword flags, void *state
     if (user_index >= PORT_INPUT_USER_COUNT || state == 0)
         return PORT_ERROR_BAD_ARGUMENTS;
     port_input_gamepad gamepad;
-    if (!controller_state(user_index, &gamepad)) {
+    if (!controller_attached(user_index, controller_state(user_index, &gamepad))) {
         g_controllers[user_index].guide_down = 0;
         __atomic_store_n(&g_held[user_index], 0, __ATOMIC_RELEASE);
         guide_controller_lost(user_index);
@@ -733,9 +745,9 @@ PORT_MS_ABI port_dword XamInputSetState(port_dword user_index, port_dword flags,
     const unsigned short *motors = (const unsigned short *)vibration;
     const unsigned short left = port_window_is_focused() ? motors[0] : 0;
     const unsigned short right = port_window_is_focused() ? motors[1] : 0;
-    if (!port_input_hardware_vibration(user_index, left, right) && !keyboard_present(user_index))
-        return PORT_ERROR_DEVICE_NOT_CONNECTED;
-    return PORT_ERROR_SUCCESS;
+    const int has_source = port_input_hardware_vibration(user_index, left, right) || keyboard_present(user_index) ||
+        __atomic_load_n(&g_sim_gamepad[user_index].active, __ATOMIC_ACQUIRE);
+    return controller_attached(user_index, has_source) ? PORT_ERROR_SUCCESS : PORT_ERROR_DEVICE_NOT_CONNECTED;
 }
 
 // ---- the sign-in UI (port/sdk/xam/xam_profile.h) ----

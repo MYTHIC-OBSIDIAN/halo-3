@@ -232,6 +232,19 @@ void c_matchmaking_seeker::update_tracked_sessions(void)
         {
             if (session_data.qos_status.ping_msec_median > search.query.maximum_latency)
             {
+#if !defined(_XBOX) || defined(__clang__)
+                // While the undesirable flag is clear, remember one pending latency confirmation.
+                // Clearing completion keeps this candidate out of join selection until fresh QoS arrives.
+                s_session_tracker_session_data &tracked =
+                    reinterpret_cast<s_session_tracker_session_data *>(session_tracker_globals.sessions)[session_index];
+                if (tracked.undesirable_reason != _session_undesirable_latency)
+                {
+                    tracked.undesirable_reason = _session_undesirable_latency;
+                    tracked.qos_complete[_transport_qos_type_default] = false;
+                    tracked.flags.set(_session_tracker_session_retry_qos_bit, true);
+                    continue;
+                }
+#endif
                 reason = _session_undesirable_latency;
                 joinable = false;
             }

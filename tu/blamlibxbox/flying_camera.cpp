@@ -23,6 +23,9 @@
 #include "physics/collision_types.h"
 #include "physics/collision_feature_types.h"
 #include "input/input_abstraction.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "input/input_abstraction_keyboard.h"
+#endif
 #include "input/input_abstraction_types.h"
 #include "math/real_math.h"
 #include "physics/collision_result_types.h"
@@ -157,12 +160,17 @@ void c_flying_camera::update(long user_index, float elapsed_time, s_observer_com
 
         if (m_flags.test(_orientation_enabled))
         {
-            m_angles.yaw = input_state->look.i * (m_flags.test(_zoomed) ? g_camera_globals.flying_camera_look_scale : k_flying_camera_one) *
-                    g_camera_globals.yaw_scale * angular_velocity.yaw * elapsed_time +
-                m_angles.yaw;
-            m_angles.pitch = input_state->look.j * (m_flags.test(_zoomed) ? g_camera_globals.flying_camera_look_scale : k_flying_camera_one) *
-                    g_camera_globals.pitch_scale * angular_velocity.pitch * elapsed_time +
-                m_angles.pitch;
+#if !defined(_XBOX) || defined(__clang__)
+            if (!input_abstraction_apply_camera_mouse(controller_index, &m_angles, m_flags.test(_zoomed) ? g_camera_globals.flying_camera_look_scale : 1.0f))
+#endif
+            {
+                m_angles.yaw = input_state->look.i * (m_flags.test(_zoomed) ? g_camera_globals.flying_camera_look_scale : k_flying_camera_one) *
+                        g_camera_globals.yaw_scale * angular_velocity.yaw * elapsed_time +
+                    m_angles.yaw;
+                m_angles.pitch = input_state->look.j * (m_flags.test(_zoomed) ? g_camera_globals.flying_camera_look_scale : k_flying_camera_one) *
+                        g_camera_globals.pitch_scale * angular_velocity.pitch * elapsed_time +
+                    m_angles.pitch;
+            }
             m_angles.pitch = PIN(m_angles.pitch, -1.4922565f, 1.4922565f);
         }
 

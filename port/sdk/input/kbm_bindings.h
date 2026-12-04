@@ -1,6 +1,6 @@
 // port/sdk/input (both hosts): the keyboard and mouse bindings, one table for everything that uses them
 // (kbm_bindings.c): the input poll (keyboard_mouse.c), halo3.ini's [bindings] section (port/sdk/runtime/port_config.c)
-// and the Guide's Settings > Keyboard & Mouse page (port/sdk/xam/guide.c).
+// and the Start Menu's Settings > Keyboard & Mouse page (port/sdk/xam/guide.c).
 //
 // A binding is a gameplay action of the keyboard and mouse (PORT_KBM_ACTIONS) and the inputs that press it: up to
 // PORT_KBM_BINDS keys or mouse buttons (port_kbm_code), a primary and an alternate. The actions drive Halo 3's own game
@@ -8,12 +8,12 @@
 // beside the controller: a controller's button preset (Default, Bumper Jumper, ...) maps its buttons onto those actions
 // and never sees the keyboard, and the keyboard's bindings never see the preset (port_input.h). Two presets are
 // defined, after Halo 3's keyboard layouts in the Master Chief Collection on PC: MCC Modern (the default) and MCC
-// Classic (grenade on the right mouse button, zoom on the middle one). A preset is where the bindings start: the Guide
+// Classic (grenade on the right mouse button, zoom on the middle one). A preset is where the bindings start: the menu
 // applies one, and a binding halo3.ini leaves out takes the preset's.
 //
 // Two bindings may share an input only when Halo 3 never wants both at once (port_kbm_compatible): the actions of the
 // left hand (Fire Left Weapon) exist only while dual wielding, when nothing zooms and no grenade is thrown, and Vehicle
-// Boost only in a vehicle's seat. Otherwise the Guide's capture moves the input: the action that had it takes the
+// Boost only in a vehicle's seat. Otherwise the menu's capture moves the input: the action that had it takes the
 // rebound action's old input in exchange, or none (port_kbm_assign).
 //
 // Everything here is plain data and pure functions: no state, no host calls (the unit tests link it alone).
@@ -74,7 +74,7 @@ enum port_kbm_code {
 // The code halo3.ini and HALO3_INPUT_SCRIPT spell `name` (`length` bytes; any case: "space", "lctrl", "mouse_left",
 // "mouse4", "wheel_up", "wheel"; a few other spellings too: "ctrl", "enter", "esc", "lmb"), or -1.
 int port_kbm_code_of(const char *name, unsigned long length);
-// The code's name as halo3.ini writes it ("" for none), and as the Guide shows it ("LEFT CTRL", "LMB", "WHEEL UP").
+// The code's name as halo3.ini writes it ("" for none), and as the menu shows it ("LEFT CTRL", "LMB", "WHEEL UP").
 const char *port_kbm_code_name(int code);
 const char *port_kbm_code_label(int code);
 // Two codes name the same input (equal, or the wheel and one of its directions).
@@ -82,8 +82,8 @@ int port_kbm_codes_overlap(int a, int b);
 
 // ---- the actions ----
 
-// PORT_KBM_ACTIONS(X): X(ID, key, label, modern, classic), in the order the Guide lists them and halo3.ini writes them.
-// ID names PORT_KBM_<ID>; key is halo3.ini's [bindings] key; label the Guide's row; modern / classic the presets'
+// PORT_KBM_ACTIONS(X): X(ID, key, label, modern, classic), in the order the menu lists them and halo3.ini writes them.
+// ID names PORT_KBM_<ID>; key is halo3.ini's [bindings] key; label the menu's row; modern / classic the presets'
 // bindings as halo3.ini writes them ("1, wheel": a primary and an alternate).
 #define PORT_KBM_ACTIONS(X)                                                                                         \
     X(MOVE_FORWARD, "move_forward", "Move Forward", "w", "w")                                                       \
@@ -134,16 +134,16 @@ enum port_kbm_preset {
     PORT_KBM_PRESET_COUNT
 };
 
-// The preset halo3.ini's [input] kbm_preset names ("modern", "classic"; any case), or -1; and its name and the Guide's
+// The preset halo3.ini's [input] kbm_preset names ("modern", "classic"; any case), or -1; and its name and the menu's
 // label ("MCC Modern").
 int port_kbm_preset_of(const char *name, unsigned long length);
 const char *port_kbm_preset_name(int preset);
 const char *port_kbm_preset_label(int preset);
 
 const char *port_kbm_action_key(int action);   // halo3.ini's [bindings] key
-const char *port_kbm_action_label(int action); // the Guide's row
+const char *port_kbm_action_label(int action); // the menu's row
 const char *port_kbm_action_default(int preset, int action); // the preset's binding, as halo3.ini writes it
-// The action cannot be rebound (Pause Menu: Escape, which also cancels the Guide's capture).
+// The action cannot be rebound (Pause Menu: Escape, which also cancels the menu's capture).
 int port_kbm_action_fixed(int action);
 
 // Halo 3's game actions (the input abstraction's e_input_action, 28 of them: what a controller's button preset maps its
@@ -176,7 +176,7 @@ enum port_halo_action {
 };
 
 // Where a binding applies (port_kbm_action_contexts), as the player is now (the game reports it each frame:
-// port_input_keyboard_report_player). Exactly one holds at a time.
+// port_input_keyboard_report). Exactly one holds at a time.
 #define PORT_KBM_CONTEXT_FOOT 0x1u        // on foot, one weapon (or none)
 #define PORT_KBM_CONTEXT_DUAL 0x2u        // dual wielding
 #define PORT_KBM_CONTEXT_SEAT 0x4u        // in a vehicle's seat, no weapon in hand (driving, a turret)
@@ -216,7 +216,7 @@ typedef struct port_kbm_bindings {
 int port_kbm_parse(const char *text, unsigned long length, unsigned char codes[PORT_KBM_BINDS]);
 // Writes "space", "1, wheel" or "none" into `out` (at most `capacity` bytes, NUL included). Returns its length.
 unsigned long port_kbm_format(const unsigned char codes[PORT_KBM_BINDS], char *out, unsigned long capacity);
-// The Guide's view of a binding: "SPACE", "1 / WHEEL", "UNBOUND".
+// The menu's view of a binding: "SPACE", "1 / WHEEL", "UNBOUND".
 unsigned long port_kbm_format_label(const unsigned char codes[PORT_KBM_BINDS], char *out, unsigned long capacity);
 
 // The preset's bindings.

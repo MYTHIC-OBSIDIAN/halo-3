@@ -189,6 +189,16 @@ public:
         return mirror_count > 0 && m_mirrors[m_mirror_readers.peek() % mirror_count].valid.peek() != 0;
     }
 
+#if !defined(_XBOX) || defined(__clang__)
+    // mirror_contents writes this slot. The consumer advances m_primary_readers
+    // when it claims a snapshot and m_mirror_readers when it finishes drawing.
+    bool has_unclaimed_mirror() const
+    {
+        const long mirror_count = m_mirror_count;
+        return mirror_count > 0 && m_mirrors[m_primary_readers.peek() % mirror_count].valid.peek() != 0;
+    }
+#endif
+
     long add_member(const char *name, const char *type, unsigned int size, long alignment_bits,
         field_proc_t construct, field_proc_t pre_overwrite, field_proc_t post_copy);
 

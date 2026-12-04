@@ -23,7 +23,14 @@ Instr :: struct {
 	vf_full:   Vertex_Fetch, // the vfetch_full a vfetch_mini reuses (src, constant, stride)
 }
 
+// Binding of Cortana's raster-space mask and its affine VPOS transform in this permutation.
+Guest_Grid :: struct {
+	sampler_mask: u32,
+	xform:        u32,
+}
+
 Program :: struct {
+	guest_grid: Guest_Grid,
 	stage:        Stage,
 	cf:           [dynamic]Cf,
 	instrs:       [dynamic]Instr, // per exec in cf order

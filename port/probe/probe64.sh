@@ -21,11 +21,21 @@ if [ -f "$psrc/extra/h3_test_ipc.cpp" ] && [ -f "$psrc/ipc/hooks.cmake" ]; then
   cmake -Drepo="$repo" -Dout="$ipc_src" -P "$psrc/ipc/hooks.cmake"
 fi
 
+opt_level=2
+if grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$build/CMakeCache.txt" 2>/dev/null; then
+  opt_level=3
+fi
+has_bitcode=0
+if [ -s "$build/stage1/objects.txt" ] && grep -q 'LLVM.*bitcode' < <(file -f "$build/stage1/objects.txt" 2>/dev/null); then
+  has_bitcode=1
+fi
+
 # 1. IPC hook wrappers + optional -O0 bisection overrides (PROBE_O0_UNITS=<extended regex over tu/-relative paths>).
 #    Normal builds use stage-1's tu/ and include/ objects directly without recompiling overrides.
 : > "$out/subst.txt"
+: > "$out/subst-raw.txt"
 o0=${PROBE_O0_UNITS:-}
-{ if [ "$has_ipc" = 1 ]; then echo blamlibxbox/game.cpp; echo blamlibxbox/cache_files.cpp; fi
+{ if [ "$has_ipc" = 1 ]; then printf 'blamlibxbox/%s.cpp\n' game cache_files game_state_xenon async_helpers; fi
   [ -z "$o0" ] || grep -o "^build CMakeFiles/halo3_game.dir$repo/tu/[^:]*\.cpp\.o:" build.ninja \
     | sed "s|^build CMakeFiles/halo3_game.dir$repo/tu/||; s|\.o:\$||" | grep -E "$o0" || true; } | sort -u > "$out/units.txt"
 while IFS= read -r rel <&3; do
@@ -33,8 +43,7 @@ while IFS= read -r rel <&3; do
   src=$orig
   if [ "$has_ipc" = 1 ]; then
     case $rel in
-      blamlibxbox/game.cpp) src=$ipc_src/game.cpp ;;
-      blamlibxbox/cache_files.cpp) src=$ipc_src/cache_files.cpp ;;
+      blamlibxbox/game.cpp|blamlibxbox/cache_files.cpp|blamlibxbox/game_state_xenon.cpp|blamlibxbox/async_helpers.cpp) src=$ipc_src/${rel##*/} ;;
     esac
   fi
   objrel=CMakeFiles/halo3_game.dir$repo/tu/$rel.o
@@ -46,16 +55,20 @@ while IFS= read -r rel <&3; do
   mkdir -p "$(dirname "$obj")" "$(dirname "$elf")"
   recipe="$src$optimize $(get FLAGS)"
   if [ ! "$obj" -nt "$src" ] || [ "$(cat "$obj.recipe" 2>/dev/null)" != "$recipe" ] ||
-     [[ ($rel == blamlibxbox/game.cpp || $rel == blamlibxbox/cache_files.cpp) && $psrc/ipc/hooks.h -nt $obj ]] ||
+     [[ $has_ipc == 1 && $src == "$ipc_src/"* && $psrc/ipc/hooks.h -nt $obj ]] ||
      [ "$(find "$repo/include" "$repo/port/sdk/include" "$repo/port/sdk/xbox-api/include" -newer "$obj" -name '*.h' | head -1)" ]; then
     echo "probe64: compile $rel${optimize:+ ($optimize)}"
     eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) -iquote $(dirname "$orig") $(get INCLUDES) $(get FLAGS)$optimize -c '$src' -o '$obj'"
     printf '%s\n' "$recipe" > "$obj.recipe"
   fi
-  "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
-  printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$elf" >> "$out/subst.txt"
+  if [ "$has_bitcode" = 1 ]; then
+    printf '%s\t%s\n' "$build/$objrel" "$obj" >> "$out/subst-raw.txt"
+  else
+    "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
+    printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$elf" >> "$out/subst.txt"
+  fi
 done 3< "$out/units.txt"
-echo "probe64: $(wc -l < "$out/subst.txt") overrides (tu/ and include/ built directly by stage-1)"
+echo "probe64: $(wc -l < "$out/units.txt") overrides (tu/ and include/ built directly by stage-1)"
 
 # Probe-only objects (port/probe/extra/*.cpp).
 ref=CMakeFiles/halo3_game.dir$repo/tu/blamlibxbox/particle_system.cpp.o
@@ -83,15 +96,18 @@ compile_extra_one() {
   obj=$probe/obj/extra_$name.o
   elf=$probe/elf/extra_$name.o
   if [ ! "$obj" -nt "$src" ] || deps_stale "$obj" "$obj.d" ||
-     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs" ]; then
+     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs $extra_flags" ]; then
     echo "probe64: compile extra $name"
     eval "clang++ --target=x86_64-linux-gnu $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -MMD -MF '$obj.d' -c '$src' -o '$obj'"
-    printf '%s\n' "$extra_defs" > "$obj.defs"
+    printf '%s\n' "$extra_defs $extra_flags" > "$obj.defs"
   fi
-  "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
+  if [ "$has_bitcode" = 0 ]; then
+    "$repo/port/build/elf-names.sh" "$obj" "$elf" "$ms_map"
+  fi
 }
 pids=()
 : > "$out/extra.txt"
+: > "$out/extra-raw.txt"
 for src in "$psrc"/extra/*.cpp; do
   [ -e "$src" ] || continue
   compile_extra_one "$src" &
@@ -100,6 +116,7 @@ for src in "$psrc"/extra/*.cpp; do
     wait "${pids[0]}"
     pids=("${pids[@]:1}")
   fi
+  echo "$probe/obj/extra_$(basename "$src").o" >> "$out/extra-raw.txt"
   echo "$probe/elf/extra_$(basename "$src").o" >> "$out/extra.txt"
 done
 for pid in "${pids[@]}"; do
@@ -118,6 +135,7 @@ if [ "$has_ipc" = 1 ]; then
     echo "probe64: compile ${unit##*/} (IPC hook)"
     eval "clang++ --target=x86_64-linux-gnu $(get DEFINES) $(get INCLUDES) $(get FLAGS) -iquote '$(dirname "$repo/$unit")' -c '$src' -o '$obj'"
   fi
+  printf '%s\t%s\n' "$build/$objrel" "$obj" >> "$out/subst-raw.txt"
   printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$obj" >> "$out/subst.txt"
 
   obj=$ipc_src/server.o
@@ -126,27 +144,71 @@ if [ "$has_ipc" = 1 ]; then
     clang++ --target=x86_64-linux-gnu -std=c++17 -O2 -g -mstackrealign -MMD -MF "$obj.d" -c "$psrc/ipc/server.cpp" -o "$obj"
   fi
   echo "$obj" >> "$out/extra.txt"
+  echo "$obj" >> "$out/extra-raw.txt"
 fi
 
-{ cat "$out/extra.txt"
-  if [ -s "$out/subst.txt" ]; then
-    awk -F'\t' 'FNR == NR { s[$1] = $2; next } ($0 in s) { print s[$0]; next } { print }' \
-      "$out/subst.txt" "$build/stage1/objects-elf.txt"
-  else
-    cat "$build/stage1/objects-elf.txt"
-  fi; } > "$out/objects-elf.txt"
-objects=$out/objects-elf.txt
 printf '{\n  global: _IO_stdin_used;\n  local: *;\n};\n' > "$out/hide.ver"
 stdcxx=()
 if [ -f "$(clang++ --target=x86_64-linux-gnu -print-file-name=libstdc++.a)" ]; then
   stdcxx=(-static-libstdc++ -static-libgcc)
 fi
 
-# Verify no relocation resolves against a host glibc symbol on port/sdk/runtime/host-deny-linux.txt.
-xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
-xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
-awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
-  "$repo/port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt" | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
+lto_link_flags=()
+if [ "$has_bitcode" = 1 ]; then
+  if [ -s "$out/subst-raw.txt" ]; then
+    awk -F'\t' 'FNR == NR { s[$1] = $2; next } ($0 in s) { print s[$0]; next } { print }' \
+      "$out/subst-raw.txt" "$build/stage1/objects.txt" > "$out/raw-objects.txt"
+  else
+    cp "$build/stage1/objects.txt" "$out/raw-objects.txt"
+  fi
+  { grep -v 'ipc/server\.o$' "$out/extra-raw.txt" || true
+    grep -E "($build/CMakeFiles/(halo3_game|halo3_sdk)\\.dir/|$probe/obj(-O0)?/)" "$out/raw-objects.txt" || true
+  } > "$out/ms-objects.txt"
+  { grep -vE "($build/CMakeFiles/(halo3_game|halo3_sdk)\\.dir/|$probe/obj(-O0)?/)" "$out/raw-objects.txt" || true
+    grep 'ipc/server\.o$' "$out/extra-raw.txt" || true
+  } > "$out/host-objects.txt"
+  "$repo/port/build/lto-ms-elf.sh" \
+    --ms-list "$out/ms-objects.txt" \
+    --host-list "$out/host-objects.txt" \
+    --out-dir "$out/lto-ms" \
+    --out-list "$out/ms-elf.txt" \
+    --cache-dir "$build/stage1/lto-cache-ms" \
+    --opt "$opt_level" \
+    --jobs "$jobs" \
+    --ms-map "$ms_map" \
+    --deny-list "$repo/port/sdk/runtime/host-deny-linux.txt" \
+    --keep-exports 0
+  cat "$out/ms-elf.txt" "$out/host-objects.txt" > "$out/objects-elf.txt"
+  objects=$out/objects-elf.txt
+  mkdir -p "$build/stage1/lto-cache-host"
+  lto_link_flags=(-Wl,--thinlto-jobs="$jobs",--thinlto-cache-dir="$build/stage1/lto-cache-host",--lto-O"$opt_level",--undefined=port_stub_called)
+  { cat "$out/ms-elf.txt"
+    grep 'ipc/server\.o$' "$out/host-objects.txt" || true
+  } > "$out/elf-check.txt"
+  xargs -a "$out/elf-check.txt" llvm-objdump -r > "$out/relocs.txt"
+  xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
+  {
+    awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
+      "$repo/port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt"
+    grep -v 'ipc/server\.o$' "$out/host-objects.txt" \
+      | xargs llvm-nm --undefined-only --format=just-symbols 2>/dev/null \
+      | awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } ($1 in deny) { print $1 }' \
+          "$repo/port/sdk/runtime/host-deny-linux.txt" -
+  } | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
+else
+  { cat "$out/extra.txt"
+    if [ -s "$out/subst.txt" ]; then
+      awk -F'\t' 'FNR == NR { s[$1] = $2; next } ($0 in s) { print s[$0]; next } { print }' \
+        "$out/subst.txt" "$build/stage1/objects-elf.txt"
+    else
+      cat "$build/stage1/objects-elf.txt"
+    fi; } > "$out/objects-elf.txt"
+  objects=$out/objects-elf.txt
+  xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
+  xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
+  awk 'FNR == NR { if ($0 !~ /^#/ && NF) deny[$1] = 1; next } NF >= 3 && ($3 in deny) { print $3 }' \
+    "$repo/port/sdk/runtime/host-deny-linux.txt" "$out/relocs.txt" | sort -u | comm -23 - "$out/defined.txt" > "$out/denied.txt"
+fi
 if [ -s "$out/denied.txt" ]; then
   echo "probe64: denied host symbol(s) referenced without port definition:" >&2
   cat "$out/denied.txt" >&2
@@ -166,6 +228,6 @@ printf 'kind\tname\n' > "$out/stubs.tsv"
 clang++ --target=x86_64-linux-gnu -fuse-ld=lld -no-pie -o "$probe/halo3_probe" @"$objects" "$out/stubs.o" \
   "${stdcxx[@]}" -lpthread -lm -ldl \
   -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main,--build-id="${PROBE64_BUILD_ID:-sha1}" \
-  -Wl,--version-script="$out/hide.ver" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 \
+  "${lto_link_flags[@]}" -Wl,--version-script="$out/hide.ver" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 \
   || { tail -40 "$out/link.log"; exit 1; }
 echo "probe64: $probe/halo3_probe (0 fillers, 0 stubs)"

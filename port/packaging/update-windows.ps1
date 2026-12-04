@@ -9,6 +9,8 @@ param(
     [switch]$Force
 )
 
+if ($env:RECOMPLAUNCHER -eq '1') { exit 0 }
+
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
@@ -148,7 +150,7 @@ try {
     [IO.Directory]::CreateDirectory($Stage) | Out-Null
     [IO.Directory]::CreateDirectory($BackupDir) | Out-Null
     if ($IsInstaller) {
-        $Names = @("Halo3.exe", "bin", "SHADER_ABI", "BUILD_MANIFEST.txt", "Uninstall.exe", "VERSION")
+        $Names = @("Halo3.exe", "bin", "SHADER_ABI", "BUILD_MANIFEST.txt", "recomplauncher.json", "Uninstall.exe", "VERSION")
         $BinDir = Join-Path $InstallDir "bin"
         if (Test-Path -LiteralPath $BinDir -PathType Container) {
             Copy-Item -LiteralPath $BinDir -Destination $Stage -Recurse -Force

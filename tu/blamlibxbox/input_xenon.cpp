@@ -19,6 +19,7 @@ static s_input_globals input_globals;
 #else
 // input_globals.h declares the one definition that shell_xenon initializes.
 #include "input/input_globals.h"
+#include "input/input_abstraction_keyboard.h"
 s_input_globals input_globals;
 #endif
 
@@ -43,6 +44,9 @@ void input_update(void)
         long milliseconds = PIN(current_time - input_globals.last_update_time, 0, 100);
         input_globals.input_suppressed = false;
         input_globals.last_update_time = current_time;
+#if !defined(_XBOX) || defined(__clang__)
+        input_abstraction_report_keyboard_context();
+#endif
         input_xenon_update_gamepads(milliseconds);
         input_update_gamepads_rumble();
     }

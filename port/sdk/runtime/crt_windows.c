@@ -23,12 +23,18 @@ void port_run_atexit(void)
         port_atexit_functions[--port_atexit_count]();
 }
 
-int _fltused = 0x9875;
+#if defined(__clang__) || defined(__GNUC__)
+#define PORT_CRT_USED __attribute__((used))
+#else
+#define PORT_CRT_USED
+#endif
+
+PORT_CRT_USED int _fltused = 0x9875;
 
 // Thread-local storage: the loader reads the directory named by _tls_used, copies .tls (from _tls_start to
 // _tls_end, with the game's __declspec(thread) data between them) for each thread and stores the slot in
 // _tls_index. Compiled code reaches the thread's block through fs:[__tls_array] (offset 0x2c in the TEB).
-unsigned long _tls_index = 0;
+PORT_CRT_USED unsigned long _tls_index = 0;
 #pragma section(".tls", read, write)
 #pragma section(".tls$ZZZ", read, write)
 __declspec(allocate(".tls")) char _tls_start = 0;
@@ -46,7 +52,7 @@ typedef struct port_tls_directory {
     unsigned long size_of_zero_fill;
     unsigned long characteristics;
 } port_tls_directory;
-const port_tls_directory _tls_used = {
+PORT_CRT_USED const port_tls_directory _tls_used = {
     (__UINTPTR_TYPE__)&_tls_start, (__UINTPTR_TYPE__)&_tls_end, (__UINTPTR_TYPE__)&_tls_index,
     (__UINTPTR_TYPE__)(&__xl_a + 1), 0, 0};
 

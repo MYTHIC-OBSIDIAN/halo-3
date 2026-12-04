@@ -94,10 +94,10 @@ compile_extra_one() {
   name=$(basename "$unit")
   obj=$here/obj/extra_$name.obj
   if [ ! "$obj" -nt "$unit" ] || deps_stale "$obj" "$obj.d" ||
-     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs" ]; then
+     [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs $extra_flags" ]; then
     echo "winprobe: compile extra $name"
     eval "clang++ --target=$target $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -MMD -MF '$obj.d' -c '$unit' -o '$obj'"
-    printf '%s\n' "$extra_defs" > "$obj.defs"
+    printf '%s\n' "$extra_defs $extra_flags" > "$obj.defs"
   fi
 }
 pids=()
@@ -131,17 +131,25 @@ dbg_flags=(/debug)
 if [ "${WINPROBE_DEBUG:-1}" = 0 ]; then
   dbg_flags=(/Brepro)
 fi
+opt_level=2
+if grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$build/CMakeCache.txt" 2>/dev/null; then
+  opt_level=3
+fi
+lto_flags=()
+if [ -s "$build/stage1/objects.txt" ] && grep -q 'LLVM.*bitcode' < <(file -f "$build/stage1/objects.txt" 2>/dev/null); then
+  lto_flags=(/opt:lldlto="$opt_level" /opt:lldltojobs="$jobs" /lldltocache:"$build/stage1/lto-cache")
+fi
 res_args=()
 [ -n "${WINPROBE_RES:-}" ] && [ -f "$WINPROBE_RES" ] && res_args=("$WINPROBE_RES")
 if [ "$arch" = x86_64 ]; then
   lld-link /nologo /machine:x64 /subsystem:console /entry:port_entry /nodefaultlib /demangle:no \
-    /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no "${dbg_flags[@]}" /out:"$here/halo3_probe.exe" \
-    @"$objects" "$out/stubs.obj" "${res_args[@]}" /map:"$out/halo3.map" \
+    /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no "${dbg_flags[@]}" "${lto_flags[@]}" \
+    /out:"$here/halo3_probe.exe" @"$objects" "$out/stubs.obj" "${res_args[@]}" /map:"$out/halo3.map" \
     "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a" > "$out/link.log" 2>&1 \
     || { tail -40 "$out/link.log"; exit 1; }
 else
   lld-link /nologo /machine:x86 /subsystem:console /entry:port_entry /nodefaultlib /safeseh:no /demangle:no \
-    /force:multiple /largeaddressaware "${dbg_flags[@]}" /out:"$here/halo3_probe.exe" \
+    /force:multiple /largeaddressaware "${dbg_flags[@]}" "${lto_flags[@]}" /out:"$here/halo3_probe.exe" \
     @"$objects" "$out/stubs.obj" "${res_args[@]}" /map:"$out/halo3.map" \
     "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a" > "$out/link.log" 2>&1 \
     || { tail -40 "$out/link.log"; exit 1; }

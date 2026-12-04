@@ -256,10 +256,22 @@ enum e_vulkan_image_pass {
     k_vulkan_image_pass_count
 };
 
+#define VULKAN_IMAGE_PASS_CACHE_SIZE 16u
+
+struct s_vulkan_image_pass_slot {
+    VkDescriptorSet set;
+    VkImageView src_view, dst_view;
+    VkBuffer buf;
+    VkDeviceSize range;
+    uint32_t offset;
+    uint64_t epoch, last_use;
+};
+
 struct s_vulkan_image_pass {
     VkShaderModule module;
     struct s_vulkan_pipeline *pipeline;
     uint32_t failed;
+    struct s_vulkan_image_pass_slot cache[VULKAN_IMAGE_PASS_CACHE_SIZE];
 };
 
 constexpr VkShaderStageFlags k_vulkan_xenos_push_stages =
@@ -314,6 +326,7 @@ struct s_vulkan_backend {
     uint32_t occlusion_active;        /* record index + 1 of the open occlusion query (this frame), 0 none */
     uint32_t occlusion_running;       /* its slot + 1 while a vkCmdBeginQuery is open in the rendering */
     uint32_t view_epoch;              /* vulkan_backend_view_epoch */
+    uint64_t image_pass_epoch;        /* bumped whenever an image, buffer, or swapchain view may be freed/retired */
     /* Bindings and dynamic state known on the frame command buffer. */
     VkPipeline bound_pipelines[2];    /* by bind point: graphics, compute */
     VkPipelineLayout bound_pipeline_layouts[2];
@@ -526,6 +539,13 @@ inline VkDescriptorSet vulkan_gpu_native_bind_group(gpu_bind_group group)
 /* Translate when the draw state changes. The resulting value can be reused across pipeline binds. */
 void vulkan_gpu_translate_dynamic_state(const s_gpu_graphics_state *state, s_vulkan_dynamic_state *out);
 
+enum e_dynamic_state_valid {
+    k_dynamic_common = 1u << 0,
+    k_dynamic_depth_bias = 1u << 1,
+    k_dynamic_depth_test = 1u << 2,
+    k_dynamic_stencil = 1u << 3,
+};
+
 namespace vulkan_recording {
 
 [[gnu::cold]] VkCommandBuffer command_buffer_diagnostics(s_vulkan_backend *backend, const char *caller);
@@ -559,6 +579,33 @@ inline void invalidate_command_state(s_vulkan_backend *backend, bool preserve_se
 inline bool same_float(float a, float b)
 {
     return __builtin_bit_cast(uint32_t, a) == __builtin_bit_cast(uint32_t, b);
+}
+
+inline bool dynamic_state_matches(const s_vulkan_backend *backend, const s_vulkan_dynamic_state &s)
+{
+    const uint32_t valid = backend->dynamic_valid;
+    if ((valid & k_dynamic_common) == 0)
+        return false;
+    const s_vulkan_dynamic_state &last = backend->dynamic_state;
+    const bool bias = s.depth_bias_enable != 0;
+    const bool depth = s.depth_test != 0;
+    const bool stencil = s.stencil_test != 0;
+    if (last.cull_mode != s.cull_mode || last.front_face != s.front_face ||
+        (last.depth_bias_enable != 0) != bias || (last.depth_test != 0) != depth ||
+        (last.stencil_test != 0) != stencil)
+        return false;
+    if (bias && ((valid & k_dynamic_depth_bias) == 0 ||
+                 !same_float(last.depth_bias_constant, s.depth_bias_constant) ||
+                 !same_float(last.depth_bias_slope, s.depth_bias_slope)))
+        return false;
+    if (depth && ((valid & k_dynamic_depth_test) == 0 ||
+                  (last.depth_write != 0) != (s.depth_write != 0) ||
+                  last.depth_compare != s.depth_compare))
+        return false;
+    if (stencil && ((valid & k_dynamic_stencil) == 0 ||
+                    memcmp(&last.stencil_front, &s.stencil_front, 2 * sizeof(s_vulkan_stencil_face)) != 0))
+        return false;
+    return true;
 }
 
 inline uint32_t bind_point_index(uint32_t bind_point)
@@ -691,7 +738,9 @@ inline void vulkan_cmd_bind_pipeline_native(s_vulkan_backend *backend, const s_v
 {
     using namespace vulkan_recording;
     const uint32_t point = bind_point_index(pipeline->bind_point);
-    if (!pipeline->dynamic && pipeline->null_binding == 0xffffffffu && pipeline_is_bound(backend, pipeline, point)) {
+    const s_vulkan_dynamic_state &desired = state != 0 ? *state : pipeline->dynamic_state;
+    if (pipeline->null_binding == 0xffffffffu && pipeline_is_bound(backend, pipeline, point) &&
+        (!pipeline->dynamic || dynamic_state_matches(backend, desired))) {
         backend->bind_counters.pipelines_skipped++;
         return;
     }
@@ -716,7 +765,7 @@ inline void vulkan_cmd_bind_group_pair_native(s_vulkan_backend *backend, const s
     using namespace vulkan_recording;
     const uint32_t bind_point = pipeline->bind_point;
     const VkPipelineLayout layout = pipeline->layout;
-    const s_vulkan_bound_sets &bound = backend->bound_sets[bind_point_index(bind_point)];
+    s_vulkan_bound_sets &bound = backend->bound_sets[bind_point_index(bind_point)];
     const bool same_layout = command_state_known(backend) && bound.layout == layout;
     const bool same0 = same_layout && descriptor_set_is_bound(bound, 0, set0, offset_count0, offsets0);
     const bool same1 = same_layout && descriptor_set_is_bound(bound, 1, set1, 0, 0);
@@ -730,6 +779,15 @@ inline void vulkan_cmd_bind_group_pair_native(s_vulkan_backend *backend, const s
     if (same0) {
         record_descriptor_sets(backend, command_buffer, bind_point, layout, 1, 1, &set1, 0, 0);
     } else if (same1) {
+        if ((bound.valid_mask & 1u) != 0 && bound.sets[0] == set0 && bound.offset_count[0] == offset_count0 &&
+            offset_count0 <= VULKAN_MAX_DYNAMIC_OFFSETS) {
+            backend->vk.vkCmdBindDescriptorSets(command_buffer, (VkPipelineBindPoint)bind_point, layout, 0, 1, &set0,
+                                                offset_count0, offsets0);
+            backend->bind_counters.sets++;
+            if (offset_count0 != 0)
+                memcpy(bound.offsets[0], offsets0, offset_count0 * sizeof(*offsets0));
+            return;
+        }
         record_descriptor_sets(backend, command_buffer, bind_point, layout, 0, 1, &set0, offset_count0, offsets0);
     } else {
         const VkDescriptorSet sets[2] = { set0, set1 };

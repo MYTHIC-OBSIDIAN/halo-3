@@ -518,8 +518,9 @@ static void guide_paint(guide_window *w, void *target)
     w_rect keys = { GUIDE_MARGIN, w->height - GUIDE_MARGIN - w->line_height, w->width - GUIDE_MARGIN,
                     w->height - GUIDE_MARGIN };
     const int closes = w->view.pane_count > 0 && w->view.panes[0].depth == 0;
-    guide_text(dc, k_dim, closes ? "Enter: Select   Esc: Close" : "Enter: Select   Esc: Back",
-               &keys, W_DT_LEFT | W_DT_SINGLELINE);
+    char footer[64];
+    guide_host_footer(footer, sizeof(footer), closes);
+    guide_text(dc, k_dim, footer, &keys, W_DT_LEFT | W_DT_SINGLELINE);
     g_wg.BitBlt(target, 0, 0, w->width, w->height, dc, 0, 0, W_SRCCOPY);
     g_wg.SelectObject(dc, previous_font);
     g_wg.SelectObject(dc, previous_bitmap);
@@ -562,21 +563,9 @@ static void guide_window_click(guide_window *w, int x, int y)
 
 int guide_host_virtual_key(unsigned int virtual_key, int shift)
 {
-    switch (virtual_key) {
-    case W_VK_UP: return GUIDE_KEY_UP;
-    case W_VK_DOWN: return GUIDE_KEY_DOWN;
-    case W_VK_LEFT: return GUIDE_KEY_LEFT;
-    case W_VK_RIGHT: return GUIDE_KEY_RIGHT;
-    case W_VK_PRIOR: return GUIDE_KEY_PAGE_UP;
-    case W_VK_NEXT: return GUIDE_KEY_PAGE_DOWN;
-    case W_VK_RETURN: return GUIDE_KEY_ACCEPT;
-    case W_VK_ESCAPE: return GUIDE_KEY_BACK;
-    case W_VK_BACK: return GUIDE_KEY_ERASE;
-    case W_VK_TAB: return shift ? GUIDE_KEY_PREVIOUS_TAB : GUIDE_KEY_NEXT_TAB; // Tab: RB, Shift+Tab: LB
-    case W_VK_HOME: return GUIDE_KEY_CLOSE;                            // the Guide button
-    case W_VK_INSERT: return shift ? GUIDE_KEY_PASTE : -1;             // Shift+Insert
-    default: return -1;
-    }
+    if (virtual_key == W_VK_INSERT)
+        return shift ? GUIDE_KEY_PASTE : -1;
+    return guide_host_navigation_key(port_window_key_code(virtual_key, 0), shift);
 }
 
 // The keys above send control characters as WM_CHAR too; those are theirs. Ctrl+V's (0x16, SYN) is the paste.
@@ -586,10 +575,6 @@ int guide_host_typed(unsigned int character)
         return GUIDE_KEY_PASTE;
     return character >= 0x20 && character < 0x7f ? GUIDE_KEY_CHARACTER : -1;
 }
-
-// The binding capture took the last key press: the character it types (WM_CHAR, next) is not the guide's (the window
-// thread's).
-static int g_drop_char;
 
 static w_lresult __stdcall guide_procedure(void *window, unsigned int message, w_wparam wparam, w_lparam lparam)
 {
@@ -615,14 +600,6 @@ static w_lresult __stdcall guide_procedure(void *window, unsigned int message, w
         return 0;
     case W_WM_KEYDOWN:
     case W_WM_KEYUP: { // (lparam bit 30: the key was down already, an auto-repeat)
-        g_drop_char = 0;
-        // a press offered first to the binding capture (guide_capture), which takes the character it types too
-        if (message == W_WM_KEYDOWN && !((w_wparam)lparam >> 30 & 1) &&
-            guide_capture(port_window_key_code(wparam, lparam))) {
-            g_drop_char = 1;
-            guide_window_current(w);
-            return 0;
-        }
         const int key = guide_host_virtual_key((unsigned int)wparam, g_wg.GetKeyState(W_VK_SHIFT) < 0);
         if (key >= 0)
             guide_key_action(key, 0,
@@ -633,48 +610,20 @@ static w_lresult __stdcall guide_procedure(void *window, unsigned int message, w
         return 0;
     }
     case W_WM_CHAR: {
-        if (g_drop_char) {
-            g_drop_char = 0;
-            return 0;
-        }
         const int key = guide_host_typed((unsigned int)wparam);
         if (key >= 0)
             guide_key_action(key, (unsigned int)wparam, ((w_wparam)lparam >> 30 & 1) ? GUIDE_KEY_REPEATED : GUIDE_KEY_PRESSED);
         guide_window_current(w);
         return 0;
     }
-    case W_WM_SYSKEYDOWN: // Alt, F10, a key with Alt held: offered to the binding capture, else the system's (Alt+F4)
-        if (!((w_wparam)lparam >> 30 & 1) && guide_capture(port_window_key_code(wparam, lparam))) {
-            guide_window_current(w);
-            return 0;
-        }
-        break;
     case W_WM_KILLFOCUS: // what is let go meanwhile never reaches this window: nothing stays down
         guide_keys_released();
         break;
-    case W_WM_RBUTTONDOWN:
-    case W_WM_MBUTTONDOWN:
-    case W_WM_XBUTTONDOWN: // only the binding capture has a use for these here
-        guide_capture(message == W_WM_RBUTTONDOWN   ? PORT_KBM_MOUSE(k_port_mouse_right)
-                      : message == W_WM_MBUTTONDOWN ? PORT_KBM_MOUSE(k_port_mouse_middle)
-                      : (wparam >> 16) == 1         ? PORT_KBM_MOUSE(k_port_mouse_4)
-                                                    : PORT_KBM_MOUSE(k_port_mouse_5));
-        guide_window_current(w);
-        return message == W_WM_XBUTTONDOWN;
     case W_WM_LBUTTONDOWN:
-        if (guide_capture(PORT_KBM_MOUSE(k_port_mouse_left))) {
-            guide_window_current(w);
-            return 0;
-        }
         guide_window_click(w, (short)(lparam & 0xffff), (short)((unsigned long)lparam >> 16));
         guide_window_current(w);
         return 0;
     case W_WM_MOUSEWHEEL: {
-        if ((short)(wparam >> 16) != 0 &&
-            guide_capture((short)(wparam >> 16) > 0 ? PORT_KBM_WHEEL_UP : PORT_KBM_WHEEL_DOWN)) {
-            guide_window_current(w);
-            return 0;
-        }
         // the pane under the pointer (its position in screen coordinates) scrolls
         w_point point = { (short)(lparam & 0xffff), (short)((unsigned long)lparam >> 16) };
         const int pane = g_wg.ScreenToClient(window, &point) ? guide_window_pane_at(w, (int)point.x) : -1;

@@ -1929,6 +1929,12 @@ void c_network_session::handle_disconnection()
             c_network_session_membership *membership = &m_session_membership;
             c_network_observer *observer = m_observer;
             long channel_index = membership->m_peer_channels[membership->m_current_membership.host_peer_index].observer_channel_index;
+#if !defined(_XBOX) || defined(__clang__)
+            if (channel_index == -1) {
+                change_local_state_election();
+                return;
+            }
+#endif
             c_network_observer::s_channel_observer *channel_observer = &observer->m_channel_observers[channel_index];
             unsigned char closed = channel_observer->channel.m_state <= 2;
             if (!closed)
@@ -2382,7 +2388,11 @@ __forceinline void c_network_session::idle()
         else if (established())
         {
             long observer_channel_index = m_session_membership.get_host_observer_channel_index();
-            if (m_observer->observer_channel_dead(observer_owner(), observer_channel_index))
+            if (
+#if !defined(_XBOX) || defined(__clang__)
+                observer_channel_index == -1 ||
+#endif
+                m_observer->observer_channel_dead(observer_owner(), observer_channel_index))
                 handle_disconnection();
         }
 

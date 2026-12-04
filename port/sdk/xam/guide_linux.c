@@ -653,7 +653,8 @@ static void guide_draw(guide_window *w)
     for (int i = 0; i < w->view.pane_count; i++)
         guide_draw_pane(w, i, GUIDE_MARGIN + i * (width + GUIDE_PAD), width);
     const int closes = w->view.pane_count > 0 && w->view.panes[0].depth == 0;
-    const char *keys = closes ? "Enter: Select   Esc: Close" : "Enter: Select   Esc: Back";
+    char keys[64];
+    guide_host_footer(keys, sizeof(keys), closes);
     g_xg.XSetForeground(w->display, w->gc, w->dim);
     guide_draw_text(w, GUIDE_MARGIN, w->height - GUIDE_MARGIN - w->font->descent, keys, strlen(keys));
     g_xg.XCopyArea(w->display, w->buffer, w->window, w->gc, 0, 0, (unsigned)w->width, (unsigned)w->height, 0, 0);
@@ -808,19 +809,11 @@ int guide_host_x11_key(unsigned long keysym, unsigned int state, const char *typ
                        unsigned long *character)
 {
     *character = 0;
+    int navigation = guide_host_navigation_key(port_window_key_code(keysym, 0),
+        (state & X_SHIFT_MASK) != 0 || keysym == 0xfe20);
+    if (navigation >= 0)
+        return navigation;
     switch (keysym) {
-    case 0xff52: case 0xff97: return GUIDE_KEY_UP;                  // Up, KP_Up
-    case 0xff54: case 0xff99: return GUIDE_KEY_DOWN;                // Down, KP_Down
-    case 0xff51: case 0xff96: return GUIDE_KEY_LEFT;                // Left, KP_Left
-    case 0xff53: case 0xff98: return GUIDE_KEY_RIGHT;               // Right, KP_Right
-    case 0xff55: case 0xff9a: return GUIDE_KEY_PAGE_UP;             // Prior, KP_Prior
-    case 0xff56: case 0xff9b: return GUIDE_KEY_PAGE_DOWN;           // Next, KP_Next
-    case 0xff0d: case 0xff8d: return GUIDE_KEY_ACCEPT;              // Return, KP_Enter
-    case 0xff1b: return GUIDE_KEY_BACK;                             // Escape
-    case 0xff08: return GUIDE_KEY_ERASE;                            // BackSpace
-    case 0xff09: return (state & X_SHIFT_MASK) != 0 ? GUIDE_KEY_PREVIOUS_TAB : GUIDE_KEY_NEXT_TAB; // Tab: RB, LB
-    case 0xfe20: return GUIDE_KEY_PREVIOUS_TAB;                     // ISO_Left_Tab (Shift+Tab): LB
-    case 0xff50: case 0xff95: return GUIDE_KEY_CLOSE;               // Home, KP_Home: the Guide button
     case 0x0060: *character = '`'; return GUIDE_KEY_CHARACTER;      // grave: closes Guide outside a text field
     case 0xff63: case 0xff9e:                                       // Insert, KP_Insert: Shift+Insert pastes
         return (state & X_SHIFT_MASK) != 0 ? GUIDE_KEY_PASTE : -1;
@@ -848,10 +841,6 @@ static void guide_window_key(guide_window *w, x_event *event)
     x_keysym keysym = 0;
     const int count = g_xg.XLookupString(event, typed, (int)sizeof(typed) - 1, &keysym, 0);
     unsigned long character;
-    // offered first to the binding capture (guide_capture), as the game window does: the key itself, whatever the
-    // modifiers held (XLookupKeysym's first column: Shift+1 is 1, letters in lower case)
-    if (press && !repeat && guide_capture(port_window_key_code(g_xg.XLookupKeysym(event, 0), 0)))
-        return;
     const int key = guide_host_x11_key(keysym, event->key.state, typed, count, &character);
     if (key >= 0)
         guide_key_action(key, character, !press ? GUIDE_KEY_RELEASED : repeat ? GUIDE_KEY_REPEATED : GUIDE_KEY_PRESSED);
@@ -861,14 +850,6 @@ static void guide_window_click(guide_window *w, x_event *event)
 {
     const int x = event->key.x, y = event->key.y;
     const unsigned button = event->key.keycode;
-    // offered first to the binding capture (guide_capture): X buttons 1 left, 2 middle, 3 right, 4 / 5 the wheel, 8 / 9
-    // the side buttons
-    const int code = button == 1 ? PORT_KBM_MOUSE(k_port_mouse_left) : button == 2 ? PORT_KBM_MOUSE(k_port_mouse_middle)
-                     : button == 3 ? PORT_KBM_MOUSE(k_port_mouse_right) : button == 4 ? PORT_KBM_WHEEL_UP
-                     : button == 5 ? PORT_KBM_WHEEL_DOWN : button == 8 ? PORT_KBM_MOUSE(k_port_mouse_4)
-                     : button == 9 ? PORT_KBM_MOUSE(k_port_mouse_5) : PORT_KBM_NONE;
-    if (code != PORT_KBM_NONE && guide_capture(code))
-        return;
     for (int i = 0; i < w->view.pane_count; i++) {
         if (x < w->layout[i].x || x >= w->layout[i].x + w->layout[i].width)
             continue;

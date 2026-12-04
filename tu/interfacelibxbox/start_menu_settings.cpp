@@ -875,6 +875,133 @@ extern "C" void start_menu_settings_update_preview_bitmap(s_gui_start_menu_setti
     bitmap->set_enabled(loaded);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_start_menu_settings.h"
+#include "interface/user_interface_data.h"
+#include "text/ascii_wchar_conversion.h"
+#include "interface/c_gui_text_widget.h"
+#include "interface/c_gui_group_widget.h"
+#include "interface/list_widget_definition.h"
+
+// Keep the tag's rows, disabled elements and column lookups. The list skin asks
+// for display_name and the focused description by string ID.
+class c_pc_start_menu_settings_data : public c_gui_tag_datasource
+{
+public:
+    explicit c_pc_start_menu_settings_data(const c_gui_tag_datasource &source) :
+        c_gui_tag_datasource(source), m_native_count(c_gui_tag_datasource::get_current_item_count_internal()),
+        m_display_group(NONE)
+    {
+        port_settings_categories(&m_category_count);
+        for (long i = 0; i < m_native_count; ++i)
+        {
+            long pane;
+            if (c_gui_tag_datasource::get_string_id_value(i, _start_menu_string_screen_name, &pane) &&
+                pane == _start_menu_string_start_menu_settings_display)
+                c_gui_tag_datasource::get_string_id_value(i, k_display_group_column, &m_display_group);
+        }
+    }
+
+    virtual long get_current_item_count_internal()
+    {
+        return m_native_count + m_category_count + 1;
+    }
+
+    virtual bool get_string_id_value(long element, long column, long *value)
+    {
+        if (element < m_native_count)
+            return c_gui_tag_datasource::get_string_id_value(element, column, value);
+        if (element >= get_current_item_count_internal())
+            return false;
+        if (column == _start_menu_string_name || column == _start_menu_string_display_name)
+            *value = PORT_SETTINGS_TITLE_ID + element - m_native_count;
+        else if (column == _start_menu_string_screen_name && element < m_native_count + m_category_count)
+            *value = PORT_SETTINGS_PANE_ID + element - m_native_count;
+        else if (column == k_display_group_column && m_display_group != NONE)
+            *value = m_display_group;
+        else if (column == _start_menu_string_description)
+            *value = PORT_SETTINGS_HINT_ID + element - m_native_count;
+        else
+            return false;
+        return true;
+    }
+private:
+    enum { k_display_group_column = 0x10012 };
+    long m_native_count;
+    long m_display_group;
+    int m_category_count;
+};
+
+// The retail skin has nine slots. Extend its last row by one authored
+// row pitch so the reset action is visible with the four retail entries.
+// Longer datasources still scroll using the list widget's own rules.
+static void start_menu_settings_add_reset_slot(c_gui_list_widget *list)
+{
+    const s_tag_block &slots = list->m_definition.list_items;
+    long count = slots.count;
+    if (count < 2 || list->get_item_count(true) != count ||
+        list->get_data()->get_current_item_count() <= count || list->m_definition.skin_index == NONE)
+        return;
+    const s_list_item_widget_block *rows = (const s_list_item_widget_block *)slots.address;
+    s_list_item_widget_block extra = rows[count - 1];
+    for (int i = 0; i < 2; ++i)
+    {
+        short pitch = extra.core.bounds[i].top - rows[count - 2].core.bounds[i].top;
+        extra.core.bounds[i].top += pitch;
+        extra.core.bounds[i].bottom += pitch;
+    }
+    c_gui_list_item_widget *item = list->get_parent_screen()->create_list_item_widget(&extra);
+    if (item)
+    {
+        gui_widget_append_child(list, item);
+        item->set_list_item_index(count);
+        item->initialize(&extra);
+        const s_gui_skin_definition *skin = (const s_gui_skin_definition *)tag_get('skn3', list->m_definition.skin_index);
+        item->create_and_add_children_from_skin_definition(skin, item->m_definition.animation_definition_index,
+            (short)item->get_core_definition()->font);
+    }
+}
+
+void c_start_menu_settings::initialize_datasource()
+{
+    m_pc_defaults_restored = false;
+    c_gui_screen_widget::initialize_datasource();
+    c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
+    long index;
+    if (!list || !get_data(list->m_datasource_name, &index))
+        return;
+    c_gui_tag_datasource *tag = static_cast<c_gui_tag_datasource *>(m_datasource[index]);
+    void *memory = user_interface_malloc_tracked(sizeof(c_pc_start_menu_settings_data), 0, 0);
+    if (memory)
+    {
+        m_datasource[index] = new (memory) c_pc_start_menu_settings_data(*tag);
+        tag->dispose();
+        tag->~c_gui_tag_datasource();
+        user_interface_free(tag);
+        start_menu_settings_add_reset_slot(list);
+    }
+}
+
+bool c_start_menu_settings::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
+{
+    if (id >= PORT_SETTINGS_TITLE_ID)
+    {
+        int count;
+        const port_settings_category *categories = port_settings_categories(&count);
+        bool hint = id >= PORT_SETTINGS_HINT_ID;
+        long category = id - (hint ? PORT_SETTINGS_HINT_ID : PORT_SETTINGS_TITLE_ID);
+        if (category >= 0 && category <= count)
+        {
+            const char *label = category == count ? (hint ? PORT_SETTINGS_RESET_HINT : PORT_SETTINGS_RESET_LABEL) :
+                (hint ? categories[category].hint : categories[category].title);
+            ascii_string_to_wchar_string(label, text->m_string, 1024, 0);
+            return true;
+        }
+    }
+    return c_gui_screen_widget::get_string_by_string_id(id, text);
+}
+#endif
+
 // @address 0x4b9028 ?initialize@c_start_menu_settings@@UAAXXZ
 void c_start_menu_settings::initialize()
 {
@@ -909,12 +1036,49 @@ void c_start_menu_settings::update(unsigned long current_milliseconds)
     if (selected)
         selected->set_visible(true);
     c_start_menu_pane_screen_widget::update(current_milliseconds);
+#if !defined(_XBOX) || defined(__clang__)
+    c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group];
+    int count;
+    port_settings_categories(&count);
+    long hint = NONE;
+    if (list && group && list->get_data() && list->get_data()->get_string_id_value(
+        list->get_focused_element_handle(), _start_menu_string_description, &hint) && hint >= PORT_SETTINGS_HINT_ID)
+    {
+        c_gui_text_widget *description = static_cast<c_gui_text_widget *>(gui_widget_find_child_by_name(group, _gui_text_widget));
+        if (description)
+        {
+            if (m_pc_defaults_restored && hint == PORT_SETTINGS_HINT_ID + count)
+                description->set_text(L"PC defaults restored. Keyboard & Mouse has its own reset.");
+            else
+                description->set_text_from_string_id(this, hint);
+        }
+    }
+    if (hint != PORT_SETTINGS_HINT_ID + count)
+        m_pc_defaults_restored = false;
+#endif
 }
 
 // @address 0x4b9150 ?handle_list_item_chosen@c_start_menu_settings@@UAA_NPBVc_controller_input_message@@JPAVc_gui_list_item_widget@@PAVc_gui_data@@@Z
 bool c_start_menu_settings::handle_list_item_chosen(
     const c_controller_input_message *message, long list, c_gui_list_item_widget *item, c_gui_data *data)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    long choice;
+    if (list == _start_menu_string_start_menu_items && data &&
+        data->get_string_id_value(item->get_element_handle(), _start_menu_string_name, &choice) && choice >= PORT_SETTINGS_TITLE_ID)
+    {
+        int count;
+        port_settings_categories(&count);
+        long category = choice - PORT_SETTINGS_TITLE_ID;
+        if (category == count)
+        {
+            port_settings_reset_defaults();
+            m_pc_defaults_restored = true;
+            return true;
+        }
+    }
+#endif
     game_globals_storage *session = tls_game_globals();
     bool handled = false;
     bool active = false;

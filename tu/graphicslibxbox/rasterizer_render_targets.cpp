@@ -429,38 +429,13 @@ static __forceinline long rasterizer_render_targets_create_depth(unsigned int wi
 }
 
 #if !defined(_XBOX) || defined(__clang__)
-// PC (port/GAME-CHANGES.md, "Custom resolutions"): k_render_surface_group_descriptions has surfaces share memory: an
-// alias surface's texture lies in its host's, at its start or at its end (flag 64), and resolving one surface marks
-// those it overlaps unresolved (rasterizer_main_compute_surface_overlaps). At 1152x640 every alias fits its host. At a
-// custom resolution, screen-sized aliases outgrow the two hosts that are not screen-sized, the shadow map (2, 512x512:
-// the scene depth's 4x views 4, 5, 6 and the scope depth 53 / 54) and the water ripple surface (56, 800x800: 66 at its
-// end), running past or before them over other memory; and a split screen's two halves (W x H/2 at a host's start and
-// at its end) overlap where H/2 rows are padded to a 32-row texture tile, which marks one player's surfaces unresolved
-// when the other's resolve. Such a host is given the memory its aliases need laid out as retail lays them out
-// (rasterizer_render_targets_footprint): the surfaces that share memory at 1152x640 do, and no others. The memory a
-// surface's texture is given when that is more than its own size (0: its own), by
-// c_render_surface_group::g_surface_buffer index; c_render_surface_group::create sets it before the surface is made.
-static unsigned int g_rasterizer_render_targets_backing_size[NUMBEROF(c_render_surface_group::g_surface_buffer)];
-
-extern "C" void rasterizer_render_targets_clear_backing_sizes(void)
-{
-    memset(g_rasterizer_render_targets_backing_size, 0, sizeof(g_rasterizer_render_targets_backing_size));
-}
-
 extern "C" void port_write_error(const char *text);
-
-static unsigned int rasterizer_render_targets_texture_size(long width, long height, int format)
-{
-    unsigned int size = 0;
-    if (width > 0 && height > 0)
-        XGSetTextureHeader(width, height, 1, 0, (D3DFORMAT)format, 0, 0, 0, 0, 0, &size, 0);
-    return size;
-}
 #endif
 
 // @address 0x4502d0 ?create@c_render_surface@@QAAJABUs_surface_description@@J@Z
 long c_render_surface::create(const s_surface_description &description, long surface_index)
 {
+    (void)surface_index;
     surface = 0;
     resource = 0;
     resolve = 0;
@@ -479,17 +454,6 @@ long c_render_surface::create(const s_surface_description &description, long sur
             c_render_surface *alias = (c_render_surface *)g_rasterizer_surface_groups[description.alias_surface].surfaces;
             data = (void *)(size_t)((alias->resource->words[8] & 0xfffff000) + description.alias_offset);
         }
-#if !defined(_XBOX) || defined(__clang__)
-        else if (g_rasterizer_render_targets_backing_size[surface_index] != 0) {
-            // PC: a host its aliases outgrow (g_rasterizer_render_targets_backing_size): its texture at the start of
-            // memory of that size, freed as its own (c_render_surface_group::dispose)
-            data = allocate_d3d_memory_tracked(g_rasterizer_render_targets_backing_size[surface_index]);
-            if (data)
-                flags = 3;
-            else
-                g_rasterizer_render_targets_backing_size[surface_index] = 0;
-        }
-#endif
         s_texture_header *created = 0;
         result = c_d3d_resource_allocator::create_texture(description.width, description.height, 1, 1, (D3DFORMAT)format, 0,
                              (D3DTexture **)&created, 0, (unsigned char *)data, flags);
@@ -656,7 +620,7 @@ extern "C" void player_view_depth_of_field_source_extents(const rectangle2d *win
 
 // PC (port/GAME-CHANGES.md, "Custom resolutions"): the surfaces k_render_surface_group_descriptions gives in pixels of
 // the 360's 1152x640 frame although they are the screen's, at the size the game renders at (the same sizes at 1152x640):
-//   5, 6     the scene depth's 4x multisampled views (576x320, 432x320) over the 1x depth buffer's EDRAM: a 4x pixel is
+//   5, 6     the scene depth's 4x multisampled views (576x320, 432x320) over the 1x depth buffer's logical target: a 4x pixel is
 //            2x2 samples, so half of 1152x640 (and 3/8 x 1/2) of the render size;
 //   53, 54   the depth the scope screens' scene texture is resolved through (and its A8R8G8B8 header), 320x192: the
 //            full-screen view's depth-of-field region (half its quarter-screen centre, cropped to 9:5) 32-pixel aligned;
@@ -700,25 +664,9 @@ static __forceinline void rasterizer_render_targets_screen_size(long surface, s_
     }
 }
 
-static long rasterizer_render_targets_group_count(const s_surface_group_description *group_description)
-{
-    long count = 1;
-    if (group_description->flags & 2)
-        count = 6;
-    if (group_description->flags & 8)
-        count *= 4;
-    if (group_description->flags & 32)
-        count *= 4;
-    return count;
-}
-
-// A group's surface as c_render_surface_group::create describes it (retail's loop, in its #else), at the size the game
-// renders at or, with native, at the 360's 1152x640 with its tiling settings (retail's sizes, for the memory plan:
-// rasterizer_render_targets_footprint). Each surface is described from its group alone: retail carries one description
-// through the loop, but every group of more than one surface (flags 2, 8, 32) is a fraction of the screen (flag 1),
-// whose sizes each pass sets again, and the other fields each pass sets are set for every surface.
+// Describes each surface of a group at the current render resolution without EDRAM/RAM alias packing.
 static void rasterizer_render_targets_surface_description(const s_surface_group_description *group_description,
-    long surface, long surface_index, bool native, s_surface_description *description)
+    long surface, long surface_index, s_surface_description *description)
 {
     memset(description, 0, sizeof(*description));
     description->depth_stencil = group_description->depth_stencil;
@@ -734,7 +682,7 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
     description->color_exponent_bias = group_description->color_exponent_bias;
     description->resolve_exponent_bias = group_description->resolve_exponent_bias;
     description->multisample = group_description->multisample;
-    description->alias_surface = surface_index > 0 ? surface : group_description->alias_surface;
+    description->alias_surface = (!(group_description->flags & 32) && surface_index > 0) ? surface : group_description->alias_surface;
     description->alias_offset = 0;
     description->base = group_description->base;
     description->hierarchical_z = group_description->hierarchical_z;
@@ -758,18 +706,16 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
         tiling_configuration = index % 6;
         index = index / 6;
     }
-    // a size given as a fraction of the screen (flag 1) is one of the size the game renders at, and so are the few
-    // screen-derived surfaces the table gives in 1152x640 pixels (rasterizer_render_targets_screen_size)
     if (flags & 1)
     {
-        const float screen_width = native ? 1152.0f : (float)c_rasterizer::render_globals.width;
-        const float screen_height = native ? 640.0f : (float)c_rasterizer::render_globals.height;
+        const float screen_width = (float)c_rasterizer::render_globals.width;
+        const float screen_height = (float)c_rasterizer::render_globals.height;
         description->resolve_width = rasterizer_render_targets_scaled_size(group_description->resolve_width, screen_width);
         description->resolve_height = rasterizer_render_targets_scaled_size(group_description->resolve_height, screen_height);
         description->width = rasterizer_render_targets_scaled_size(group_description->width, screen_width);
         description->height = rasterizer_render_targets_scaled_size(group_description->height, screen_height);
     }
-    else if (!native)
+    else
     {
         rasterizer_render_targets_screen_size(surface, description);
     }
@@ -825,10 +771,7 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
     }
     if (flags & 2)
     {
-        // the table at the render size (rasterizer_render_targets_update_tiling_settings), or the 360's
-        const s_rasterizer_tiling_settings *tiling_settings = native
-            ? &k_rasterizer_render_targets_tiling_settings[tiling_configuration]
-            : rasterizer_xenon_main_get_tiling_settings(0, tiling_configuration);
+        const s_rasterizer_tiling_settings *tiling_settings = rasterizer_xenon_main_get_tiling_settings(0, tiling_configuration);
         description->resolve_width = tiling_settings->resolve_width;
         description->resolve_height = tiling_settings->resolve_height;
         description->width = tiling_settings->width;
@@ -848,79 +791,6 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
             description->resolve_width = (description->resolve_width + 39) / 40 * 40;
     }
 }
-
-static unsigned int rasterizer_render_targets_surface_size(long surface, long surface_index, bool native)
-{
-    s_surface_description description;
-    rasterizer_render_targets_surface_description(&k_render_surface_group_descriptions[surface], surface, surface_index,
-        native, &description);
-    return rasterizer_render_targets_texture_size(description.width, description.height, description.format);
-}
-
-static unsigned int rasterizer_render_targets_footprint(long surface);
-
-// The most memory taken at the start of a surface's memory by a surface retail makes at most native_limit bytes: its
-// group's other surfaces, and the surfaces of the groups placed at its start (without flag 64), with what lies in them.
-static unsigned int rasterizer_render_targets_largest_start(long surface, unsigned int native_limit)
-{
-    unsigned int largest = 0;
-    const long count = rasterizer_render_targets_group_count(&k_render_surface_group_descriptions[surface]);
-    for (long surface_index = 1; surface_index < count; surface_index++)
-    {
-        const unsigned int size = rasterizer_render_targets_surface_size(surface, surface_index, false);
-        if (size > largest && rasterizer_render_targets_surface_size(surface, surface_index, true) <= native_limit)
-            largest = size;
-    }
-    for (long alias = 1; alias < (long)NUMBEROF(k_render_surface_group_descriptions); alias++)
-    {
-        const s_surface_group_description *alias_description = &k_render_surface_group_descriptions[alias];
-        if (alias == surface || alias_description->alias_surface != surface || (alias_description->flags & 64))
-            continue;
-        if (rasterizer_render_targets_surface_size(alias, 0, true) <= native_limit)
-        {
-            const unsigned int footprint = rasterizer_render_targets_footprint(alias);
-            if (footprint > largest)
-                largest = footprint;
-        }
-        const unsigned int start = rasterizer_render_targets_largest_start(alias, native_limit);
-        if (start > largest)
-            largest = start;
-    }
-    return largest;
-}
-
-// The memory a group's first surface needs for itself and everything retail places in it, at the size the game renders
-// at (g_rasterizer_render_targets_backing_size): its own texture, its largest surface at the start, each surface placed
-// at its end (flag 64, with what lies in that one), and, for every start and end surface that retail keeps apart (the
-// two fit in the host at 1152x640: a split screen's halves), both, so they stay apart. Retail's sizes are all multiples
-// of the 32x32 texture tiles, so a texture's memory is its pixels' and these pairs fill the host at most; at another
-// size a half screen's rows are padded to a tile and the two halves can need more than the full screen's texture.
-// Surfaces that share memory in retail still do. At 1152x640 this is the texture's own size (nothing grows).
-static unsigned int rasterizer_render_targets_footprint(long surface)
-{
-    const unsigned int native_size = rasterizer_render_targets_surface_size(surface, 0, true);
-    unsigned int footprint = rasterizer_render_targets_surface_size(surface, 0, false);
-    const unsigned int start = rasterizer_render_targets_largest_start(surface, 0xffffffff);
-    if (start > footprint)
-        footprint = start;
-    for (long alias = 1; alias < (long)NUMBEROF(k_render_surface_group_descriptions); alias++)
-    {
-        const s_surface_group_description *alias_description = &k_render_surface_group_descriptions[alias];
-        if (alias == surface || alias_description->alias_surface != surface || !(alias_description->flags & 64))
-            continue;
-        const unsigned int end = rasterizer_render_targets_footprint(alias);
-        if (end > footprint)
-            footprint = end;
-        const unsigned int native_end = rasterizer_render_targets_surface_size(alias, 0, true);
-        if (native_end <= native_size)
-        {
-            const unsigned int apart = rasterizer_render_targets_largest_start(surface, native_size - native_end);
-            if (apart != 0 && apart + end > footprint)
-                footprint = apart + end;
-        }
-    }
-    return footprint;
-}
 #endif
 
 // @address 0x44fa48 ?create@c_render_surface_group@@QAAJABUs_surface_group_description@@W4e_surface@c_rasterizer@@PAUD3DSurface@@@Z
@@ -938,34 +808,11 @@ long c_render_surface_group::create(const s_surface_group_description &surface_g
         group->count *= 4;
     group->surfaces = &c_render_surface_group::g_surface_buffer[g_rasterizer_surface_count];
 #if !defined(_XBOX) || defined(__clang__)
-    // PC (port/GAME-CHANGES.md, "Custom resolutions"): each surface as retail describes it, at the size the game renders
-    // at (rasterizer_render_targets_surface_description); a surface placed at its host's end (flag 64) at the end of the
-    // memory the host holds for itself and its aliases, and a host given that memory (rasterizer_render_targets_footprint,
-    // g_rasterizer_render_targets_backing_size). At 1152x640 the descriptions, offsets and memory are retail's.
     long result = 0;
     for (long surface_index = 0; surface_index < group->count; surface_index++, g_rasterizer_surface_count++)
     {
         s_surface_description description;
-        rasterizer_render_targets_surface_description(&group->description, surface, surface_index, false, &description);
-        unsigned int backing_size = 0;
-        if (surface_index == 0 && (group->description.flags & 64))
-        {
-            description.alias_offset = rasterizer_render_targets_footprint(description.alias_surface)
-                - rasterizer_render_targets_footprint(surface);
-        }
-        else if (surface_index == 0 && description.alias_surface == 0 && surface != 0)
-        {
-            const unsigned int footprint = rasterizer_render_targets_footprint(surface);
-            if (footprint > rasterizer_render_targets_texture_size(description.width, description.height, description.format))
-            {
-                backing_size = footprint;
-                char text[112];
-                csnzprintf(text, sizeof(text), "port: rasterizer: surface %ld holds its aliases in %u bytes\n", (long)surface,
-                    footprint);
-                port_write_error(text);
-            }
-        }
-        g_rasterizer_render_targets_backing_size[g_rasterizer_surface_count] = backing_size;
+        rasterizer_render_targets_surface_description(&group->description, surface, surface_index, &description);
         result |= group->surfaces[surface_index].create(description, g_rasterizer_surface_count);
     }
     return result;

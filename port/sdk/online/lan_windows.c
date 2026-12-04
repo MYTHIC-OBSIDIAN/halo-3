@@ -181,10 +181,13 @@ int lan_host_send(lan_host_socket socket, const void *data, unsigned int size, u
 {
     w_sockaddr_in to;
     socket_address(&to, address, port);
-    int sent = g_host.sendto((w_socket)socket, (const char *)data, (int)size, 0, &to, sizeof(to));
-    if (sent == (int)size)
-        return LAN_HOST_OK;
-    int error = sent < 0 ? g_host.WSAGetLastError() : 0;
+    int error;
+    do {
+        int sent = g_host.sendto((w_socket)socket, (const char *)data, (int)size, 0, &to, sizeof(to));
+        if (sent == (int)size)
+            return LAN_HOST_OK;
+        error = sent < 0 ? g_host.WSAGetLastError() : 0;
+    } while (error == W_WSAEINTR);
     if (error == W_WSAEWOULDBLOCK || error == W_WSAENOBUFS)
         return LAN_HOST_WOULD_BLOCK;
     if (error == W_WSAEHOSTUNREACH || error == W_WSAENETUNREACH || error == W_WSAEADDRNOTAVAIL)

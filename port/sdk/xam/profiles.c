@@ -218,6 +218,19 @@ static int name_taken(const profile_record *records, unsigned long count, const 
     return 0;
 }
 
+unsigned int port_requested_local_players(void)
+{
+    static int count = -1;
+    int requested = __atomic_load_n(&count, __ATOMIC_RELAXED);
+    if (requested < 0) {
+        const char *players = getenv("HALO3_LOCAL_PLAYERS");
+        requested = players && players[0] >= '1' && players[0] <= '0' + (char)PORT_PROFILE_USERS && players[1] == '\0'
+            ? players[0] - '0' : 0;
+        __atomic_store_n(&count, requested, __ATOMIC_RELAXED);
+    }
+    return (unsigned int)requested;
+}
+
 static void profiles_read(void)
 {
     const char *no_profile = getenv("HALO3_NO_PROFILE");
@@ -274,10 +287,8 @@ static void profiles_read(void)
 
     // users 0..HALO3_LOCAL_PLAYERS-1 signed in to the built-in profiles of the same number
     if (!none) {
-        const char *players = getenv("HALO3_LOCAL_PLAYERS");
-        unsigned long signed_in = 1;
-        if (players != 0 && players[0] >= '1' && players[0] <= '0' + (char)PORT_PROFILE_USERS && players[1] == '\0')
-            signed_in = (unsigned long)(players[0] - '0');
+        const unsigned int requested = port_requested_local_players();
+        const unsigned long signed_in = requested ? requested : 1;
         for (unsigned long user = 0; user < signed_in; user++) {
             g_profiles.users[user].kind = PORT_SIGNIN_PROFILE;
             g_profiles.users[user].profile = user;

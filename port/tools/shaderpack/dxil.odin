@@ -81,8 +81,9 @@ dxil_translate_worker :: proc(pool: ^Dxil_Pool) {
 		if i >= len(pool.results) {return}
 		s := &pool.set.shaders[i]
 		stage: xenos.Stage = s.stage == .PS ? .Pixel : .Vertex
-		r := xenos.translate_shader(s.object, s.ucode, stage)
-		hr := xenos.translate_shader_hlsl(s.object, s.ucode, stage)
+		mask := guest_grid(s)
+		r := xenos.translate_shader(s.object, s.ucode, stage, guest_grid = mask)
+		hr := xenos.translate_shader_hlsl(s.object, s.ucode, stage, guest_grid = mask)
 		out := &pool.results[i]
 		out.spirv = r.words
 		out.text = hr.text
@@ -358,6 +359,7 @@ dxil_build :: proc(mc: ^Microcode_Set, maps: int) {
 		if m.labels {flags |= XENOS_FLAG_LABELS}
 		if m.point_size {flags |= XENOS_FLAG_POINT_SIZE}
 		if m.uses_bda {flags |= XENOS_FLAG_BDA}
+		if s.stage == .PS {flags |= XENOS_FLAG_GUEST_GRID_MASK | XENOS_FLAG_DISPLAY_GRID_MASK}
 		put32(&xtable, u32(s.hash)); put32(&xtable, u32(s.hash >> 32))
 		put32(&xtable, u32(r.module))
 		append(&xtable, u8(s.stage), u8(m.model), m.param_gen < 0 ? 0xff : u8(m.param_gen), u8(m.color_outputs))

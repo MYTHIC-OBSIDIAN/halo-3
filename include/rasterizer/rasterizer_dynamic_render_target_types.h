@@ -44,6 +44,9 @@ public:
     static void initialize();
     static long allocate_target(e_render_target_type, long, long, long, long, char *);
     static void allocate_global_temporary_buffers();
+#if !defined(_XBOX) || defined(__clang__)
+    static void dispose_global_temporary_buffers();
+#endif
     static s_dynamic_render_target *get_target_from_target_type(e_render_target_type target_type);
 };
 

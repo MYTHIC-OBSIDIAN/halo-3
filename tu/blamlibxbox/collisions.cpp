@@ -1934,6 +1934,11 @@ extern "C" bool collision_test_vector(s_collision_test_flags flags, bool test_ex
     long entry_count = 0;
     float fraction = 1.0f;
     c_static_array<s_structure_bsp_entry_fraction, 16> entries;
+#if defined(__clang__) && defined(HALO3_64BIT)
+    // Traversal appends leaf indices and writes hit fields on success. Only
+    // the leaf count can be inspected for a BSP skipped by the first pass.
+    [[clang::uninitialized]]
+#endif
     c_static_array<collision_bsp_test_vector_result, 16> bsp_results;
 
     collisions_normalize_test_flags(flags);
@@ -1947,6 +1952,9 @@ extern "C" bool collision_test_vector(s_collision_test_flags flags, bool test_ex
             real_rectangle3d bounds;
             float maximum;
             collisions_structure_bsp_bounds_get(structure_bsp_index, &bounds, empty_bounds);
+#if defined(__clang__) && defined(HALO3_64BIT)
+            bsp_results[structure_bsp_index].leaf_count = 0;
+#endif
             entries[entry_count].structure_bsp_index = structure_bsp_index;
             if (clip_vector_to_rectangle(&bounds, point, vector, fraction, &entries[entry_count].fraction, &maximum))
                 entry_count++;

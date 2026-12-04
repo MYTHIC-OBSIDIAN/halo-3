@@ -523,6 +523,7 @@ static struct {
     u16 server_port, relay_port;
     char relay_ticket[LIVE_RELAY_TICKET_CAPACITY];
     u64 relay_refresh_us; // under the lock: 0 when due, ~0ull while fetching or after a 404
+    u64 relay_ticket_expires_us;
 
     char data_path[LIVE_ACCOUNT_PATH_MAX];
     int data_path_fits;
@@ -1556,6 +1557,7 @@ typedef port_live_account live_account;
 // Called under the Live lock so LAN sees ticket changes in account-generation order.
 static void clear_relay_locked(void)
 {
+    g_live.relay_ticket_expires_us = 0;
     __builtin_memset(g_live.relay_ticket, 0, sizeof(g_live.relay_ticket));
     port_lan_clear_relay();
 }
@@ -1792,10 +1794,12 @@ static PORT_MS_ABI void relay_ticket_job(const void *data)
         live_host_unlock();
         return;
     }
+    const u64 now = lan_host_microseconds();
     if (valid) {
-        const u64 delay = (u64)ttl * 3 / 4;
-        const u64 seconds_to_refresh = delay < 60 ? 60 : delay > 3600 ? 3600 : delay;
-        g_live.relay_refresh_us = lan_host_microseconds() + seconds_to_refresh * 1000000;
+        const u64 lifetime_us = (u64)ttl * 1000000;
+        const u64 refresh_delay = lifetime_us * 3 / 4;
+        g_live.relay_ticket_expires_us = now + lifetime_us;
+        g_live.relay_refresh_us = now + (refresh_delay < 3600000000ull ? refresh_delay : 3600000000ull);
         __builtin_memcpy(g_live.relay_ticket, ticket, sizeof(ticket));
         port_lan_set_relay(__atomic_load_n(&g_live.server_ip, __ATOMIC_ACQUIRE), g_live.relay_port,
             account.xuid, g_live.relay_ticket);
@@ -1804,9 +1808,12 @@ static PORT_MS_ABI void relay_ticket_job(const void *data)
         // Keep refresh suspended until clear_live_user starts a new account generation.
         lan_host_log("live: the Live server has no relay ticket endpoint (404); relay disabled for this session");
     } else {
-        if (g_live.relay_ticket[0])
+        const int temporary = status < 0 || status == 408 || status == 429 || status >= 500;
+        if (g_live.relay_ticket[0] && (!temporary || now >= g_live.relay_ticket_expires_us))
             clear_relay_locked();
-        g_live.relay_refresh_us = lan_host_microseconds() + LIVE_RELAY_RETRY_SECONDS * 1000000ull;
+        g_live.relay_refresh_us = now + LIVE_RELAY_RETRY_SECONDS * 1000000ull;
+        if (g_live.relay_ticket[0] && g_live.relay_refresh_us > g_live.relay_ticket_expires_us)
+            g_live.relay_refresh_us = g_live.relay_ticket_expires_us;
     }
     live_host_unlock();
 }
@@ -1816,8 +1823,11 @@ static void refresh_relay_if_due(void)
     live_host_lock();
     const live_user *user = &g_live.users[0];
     const u32 generation = user->generation;
+    const u64 now = lan_host_microseconds();
+    if (g_live.relay_ticket[0] && now >= g_live.relay_ticket_expires_us)
+        clear_relay_locked();
     const int due = user->signed_in && !g_live.stop_heartbeat && g_live.relay_port && g_live.use_tls &&
-        lan_host_microseconds() >= g_live.relay_refresh_us;
+        now >= g_live.relay_refresh_us;
     if (due)
         g_live.relay_refresh_us = ~0ull;
     live_host_unlock();
@@ -1909,7 +1919,9 @@ static void qos_listen_retry(void);
 static void heartbeat_thread(void *arg)
 {
     (void)arg;
-    unsigned int since_heartbeat = 0, since_poll = 0, poll_every = LIVE_INVITE_POLL_MS;
+    u64 next_heartbeat = lan_host_microseconds() + LIVE_HEARTBEAT_MS * 1000ull;
+    u64 next_poll = lan_host_microseconds() + LIVE_INVITE_POLL_MS * 1000ull;
+    unsigned int poll_every = LIVE_INVITE_POLL_MS;
     for (;;) {
         live_host_lock();
         int any_signed_in = 0;
@@ -1927,24 +1939,23 @@ static void heartbeat_thread(void *arg)
         live_host_unlock();
         if (stopping)
             continue;
-        since_heartbeat += 500u;
-        since_poll += 500u;
+        const u64 now = lan_host_microseconds();
         const int u0 = port_live_signed_in();
         if (u0)
             refresh_relay_if_due();
-        if (since_heartbeat >= LIVE_HEARTBEAT_MS) {
-            since_heartbeat = 0;
+        if (now >= next_heartbeat) {
+            next_heartbeat = now + LIVE_HEARTBEAT_MS * 1000ull;
             if (u0)
                 qos_listen_retry();
             for (unsigned int u = 0; u < 4; u++)
                 register_player(u, 0);
             register_local_guests(0);
         }
-        if (u0 && since_poll >= poll_every && port_live_invites_supported()) {
-            since_poll = 0;
+        if (u0 && now >= next_poll && port_live_invites_supported()) {
             const int result = poll_invites();
             poll_every = result != -1 ? LIVE_INVITE_POLL_MS
                          : poll_every >= LIVE_INVITE_POLL_MAX_MS / 2 ? LIVE_INVITE_POLL_MAX_MS : poll_every * 2;
+            next_poll = lan_host_microseconds() + poll_every * 1000ull;
         }
     }
 }
@@ -3234,6 +3245,23 @@ void port_live_qos_listen_changed(const u8 xnkid[8], int enabled)
         port_live_post(qos_listen_job, xnkid, 8);
 }
 
+static int session_http_transient(int status)
+{
+    return status < 0 || status == 408 || status == 502 || status == 503 || status == 504;
+}
+
+// Search only reads, and the server deduplicates a join by XUID. Retry these once on the worker.
+static int session_request_with_retry(const char *method, const char *path, const char *body,
+    char *response, u32 capacity)
+{
+    int status = live_http_request(method, path, body, response, capacity);
+    if (session_http_transient(status) && port_live_signed_in()) {
+        live_host_sleep_ms(250);
+        status = live_http_request(method, path, body, response, capacity);
+    }
+    return status;
+}
+
 PORT_MS_ABI int port_live_session_join(const u8 xnkid[8], const u64 *xuids, const int *private_slots, u32 count)
 {
     if (!port_live_signed_in())
@@ -3266,7 +3294,7 @@ PORT_MS_ABI int port_live_session_join(const u8 xnkid[8], const u64 *xuids, cons
     }
     sb_str(&b, "]}");
 
-    int status = live_http_request("POST", path, body, 0, 0);
+    int status = session_request_with_retry("POST", path, body, 0, 0);
     return (status >= 200 && status < 300) ? 0 : (status == 409 ? 1 : -1);
 }
 
@@ -3324,10 +3352,15 @@ PORT_MS_ABI int port_live_session_end(const u8 xnkid[8])
     return (status >= 200 && status < 300) ? 0 : -1;
 }
 
-PORT_MS_ABI int port_live_session_delete(const u8 xnkid[8])
+PORT_MS_ABI void port_live_session_demote(const u8 xnkid[8])
 {
     track_hosted_session(xnkid, 0);
     qos_listen_forget(xnkid);
+}
+
+PORT_MS_ABI int port_live_session_delete(const u8 xnkid[8])
+{
+    port_live_session_demote(xnkid);
     if (!port_live_signed_in())
         return -1;
     char path[128];
@@ -3339,7 +3372,10 @@ PORT_MS_ABI int port_live_session_delete(const u8 xnkid[8])
     return (status >= 200 && status < 300) || status == 404 ? 0 : -1;
 }
 
-PORT_MS_ABI int port_live_session_migrate(const u8 xnkid[8], u32 user_index, u64 host_xuid, const u8 xnaddr[36], const u8 xnkey[16])
+static int session_lookup(const u8 xnkid[8], port_live_search_result *result, int *found, u64 *owner);
+
+PORT_MS_ABI int port_live_session_migrate(const u8 xnkid[8], u32 user_index, u64 host_xuid,
+    const u8 xnaddr[36], const u8 xnkey[16], const u8 previous_key[16])
 {
     if (!port_live_signed_in())
         return -1;
@@ -3362,7 +3398,9 @@ PORT_MS_ABI int port_live_session_migrate(const u8 xnkid[8], u32 user_index, u64
 
     sb_init(&b, body, sizeof(body));
     sb_str(&b, "{\"hostXuid\":\"");
-    sb_hex64(&b, host_xuid != 0 ? host_xuid : port_live_xuid());
+    if (host_xuid == 0)
+        host_xuid = port_live_xuid();
+    sb_hex64(&b, host_xuid);
     sb_str(&b, "\",\"hostAddress\":\"");
     sb_ipv4(&b, ip);
     sb_str(&b, "\",\"macAddress\":\"");
@@ -3375,7 +3413,27 @@ PORT_MS_ABI int port_live_session_migrate(const u8 xnkid[8], u32 user_index, u64
     sb_base64(&b, xnkey, 16);
     sb_str(&b, "\"}");
 
-    int status = live_http_request("POST", path, body, 0, 0);
+    int status;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        status = live_http_request("POST", path, body, 0, 0);
+        if (!session_http_transient(status))
+            break;
+        // The transfer may already have committed when its response was lost. Only retry
+        // against the same previous key. Another election may have installed a third key.
+        port_live_search_result current;
+        int found = 0;
+        u64 owner = 0;
+        if (session_lookup(xnkid, &current, &found, &owner) != 0 || !found ||
+            __builtin_memcmp(current.xnkid, xnkid, 8) != 0)
+            break;
+        if (owner == host_xuid && __builtin_memcmp(current.xnkey, xnkey, 16) == 0 &&
+            __builtin_memcmp(current.xnaddr + 10, xnaddr + 10, 6) == 0) {
+            status = 200;
+            break;
+        }
+        if (__builtin_memcmp(current.xnkey, previous_key, 16) != 0)
+            break;
+    }
     if (status >= 200 && status < 300) {
         track_hosted_session(xnkid, 1);
         qos_listen_report(xnkid, 1);
@@ -3754,7 +3812,7 @@ PORT_MS_ABI int port_live_session_search(u32 proc_index, u32 max_results, u32 nu
     char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
     if (!resp)
         return -1;
-    int status = live_http_request("POST", "/xlive/v1/titles/" LIVE_TITLE_ID "/sessions/search", body, resp,
+    int status = session_request_with_retry("POST", "/xlive/v1/titles/" LIVE_TITLE_ID "/sessions/search", body, resp,
         LIVE_RESP_BUF_SIZE);
     if (status != 200) {
         lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
@@ -3783,7 +3841,7 @@ PORT_MS_ABI int port_live_session_search(u32 proc_index, u32 max_results, u32 nu
     return 0;
 }
 
-PORT_MS_ABI int port_live_session_search_by_id(const u8 xnkid[8], port_live_search_result *result_out, int *found_out)
+static int session_lookup(const u8 xnkid[8], port_live_search_result *result_out, int *found_out, u64 *owner)
 {
     *found_out = 0;
     if (!port_live_signed_in())
@@ -3795,15 +3853,23 @@ PORT_MS_ABI int port_live_session_search_by_id(const u8 xnkid[8], port_live_sear
     sb_str(&p, "/xlive/v1/titles/" LIVE_TITLE_ID "/sessions/");
     sb_hex_bytes(&p, xnkid, 8);
 
-    char resp[4096];
-    int status = live_http_request("GET", path, 0, resp, sizeof(resp));
-    if (status == 404)
-        return 0;
-    if (status != 200)
+    // The directory returns the complete member, property and context arrays before some host fields.
+    char *resp = (char *)lan_host_pages_alloc(LIVE_RESP_BUF_SIZE);
+    if (!resp)
         return -1;
-    if (parse_session_object(resp, result_out))
-        *found_out = 1;
-    return 0;
+    int status = session_request_with_retry("GET", path, 0, resp, LIVE_RESP_BUF_SIZE);
+    if (status == 200 && parse_session_object(resp, result_out)) {
+        char xuid[17];
+        *found_out = !owner || (account_json_string(resp, "hostXuid", xuid, sizeof(xuid)) &&
+            str_len(xuid) == 16 && parse_hex_u64(xuid, owner));
+    }
+    lan_host_pages_free(resp, LIVE_RESP_BUF_SIZE);
+    return status == 200 || status == 404 ? 0 : -1;
+}
+
+PORT_MS_ABI int port_live_session_search_by_id(const u8 xnkid[8], port_live_search_result *result_out, int *found_out)
+{
+    return session_lookup(xnkid, result_out, found_out, 0);
 }
 
 // ---- friends & game invites (invite.h's Live channel) ----

@@ -522,6 +522,8 @@ enum e_shader_pack_xenos_flags {
     k_shader_pack_xenos_labels = 8,
     k_shader_pack_xenos_point_size = 16,  /* writes the point size */
     k_shader_pack_xenos_bda = 32,         /* reads or writes memory by device address (vertex fetch, memexport) */
+    k_shader_pack_xenos_guest_grid_masks = 64, /* pixel shader compiled with guest-grid filtering for raster-space masks */
+    k_shader_pack_xenos_display_grid_masks = 128, /* masks support custom-resolution scene targets */
 };
 
 struct s_shader_pack_file_xenos {
@@ -598,6 +600,15 @@ struct s_shader_pack_xenos {
 
 /* 1 when the pack is version 3 or 4 (translated Xenos microcode: SPIR-V or DXIL), 0 for version 2 (DXC) or NULL. */
 int shader_pack_is_xenos(const s_shader_pack *pack);
+/* False for packs compiled before guest-grid mask filtering. */
+int shader_pack_supports_hd_texture_camera(const s_shader_pack *pack);
+/* Raster-space mask filtering supported by every pixel shader in the pack. */
+enum e_shader_pack_mask_grid {
+    k_shader_pack_mask_grid_none,
+    k_shader_pack_mask_grid_texture_camera,
+    k_shader_pack_mask_grid_display
+};
+enum e_shader_pack_mask_grid shader_pack_mask_grid(const s_shader_pack *pack);
 /* The translator ABI version a version 3 pack was built for (XE_ABI_VERSION), 0 otherwise. */
 uint32_t shader_pack_xenos_abi_version(const s_shader_pack *pack);
 uint32_t shader_pack_table_crc(const s_shader_pack *pack);

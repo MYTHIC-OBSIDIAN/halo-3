@@ -245,6 +245,28 @@ void c_start_menu_screen_widget::clean_up_old_panes(void)
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_start_menu_settings.h"
+
+// During a fast Back and Select, the outgoing Settings screen can still be
+// attached ahead of the newly focused copy. Use the live pane's breadcrumb
+// and apply the next outgoing transition to that same instance.
+static c_gui_screen_widget *start_menu_pc_outgoing_pane(c_gui_widget *first, long target)
+{
+    c_gui_screen_widget *pane = static_cast<c_gui_screen_widget *>(first);
+    if (pane && pane->transitioning_out() && (port_settings_is_pane(target) || port_settings_is_pane(pane->get_name())))
+    {
+        for (c_gui_widget *next = pane->get_next(); next; next = next->get_next())
+        {
+            if (next->get_type() == _gui_screen_widget && next->get_name() == pane->get_name() &&
+                !static_cast<c_gui_screen_widget *>(next)->transitioning_out())
+                return static_cast<c_gui_screen_widget *>(next);
+        }
+    }
+    return pane;
+}
+#endif
+
 // 0x498698
 // @address 0x498698 ?load_pane@c_start_menu_screen_widget@@QAAXJ_NW4e_screen_transition_type@@JJMM@Z
 void c_start_menu_screen_widget::load_pane(long pane, bool clear, e_screen_transition_type transition,
@@ -253,6 +275,9 @@ void c_start_menu_screen_widget::load_pane(long pane, bool clear, e_screen_trans
     c_gui_screen_widget *current = 0;
     if (m_pane != -1)
         current = (c_gui_screen_widget *)get_child_widget(_gui_screen_widget, m_pane);
+#if !defined(_XBOX) || defined(__clang__)
+    current = start_menu_pc_outgoing_pane(current, pane);
+#endif
     if (m_breadcrumbs.count() < 8 && pane != m_pane)
     {
         s_start_menu_breadcrumb crumb;
@@ -291,6 +316,9 @@ void c_start_menu_screen_widget::load_pane_direct(long name, e_screen_transition
     c_gui_widget *old_pane = 0;
     if (m_pane != -1)
         old_pane = get_child_widget(_gui_screen_widget, m_pane);
+#if !defined(_XBOX) || defined(__clang__)
+    old_pane = start_menu_pc_outgoing_pane(old_pane, name);
+#endif
     m_pane = name;
     c_load_start_menu_pane_message *message = (c_load_start_menu_pane_message *)user_interface_malloc_tracked(sizeof(c_load_start_menu_pane_message), 0, 0);
     if (message)

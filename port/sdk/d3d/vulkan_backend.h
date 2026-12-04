@@ -532,6 +532,7 @@ enum e_vulkan_clear_flags {
     k_vulkan_clear_color = 1,
     k_vulkan_clear_depth = 2,
     k_vulkan_clear_stencil = 4,
+    k_vulkan_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
 };
 
 struct s_vulkan_clear {

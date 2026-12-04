@@ -747,14 +747,14 @@ void surface_info(D3DSurface *surface, DWORD depth, s_port_vk_surface *out)
         out->width = td.Width;
         out->height = td.Height;
         out->d3d_format = (DWORD)td.Format;
-        out->edram_base = 0xffffffffu;
+        out->logical_target = 0xffffffffu;
         out->color_exp_bias = 0;
         out->msaa_samples = 0;
     } else {
         out->width = surface->Width;
         out->height = surface->Height;
         out->d3d_format = (DWORD)surface->Format;
-        out->edram_base = depth ? surface->DepthInfo.DepthBase : surface->ColorInfo.ColorBase;
+        out->logical_target = depth ? surface->DepthInfo.DepthBase : surface->ColorInfo.ColorBase;
         // a 6-bit signed field
         out->color_exp_bias = depth ? 0 : (int)((surface->ColorInfo.ColorExpBias ^ 0x20u) & 0x3fu) - 0x20;
         out->msaa_samples = surface->SurfaceInfo.MsaaSamples;
@@ -2003,7 +2003,7 @@ struct s_shell_plan {
     bool scissor_on, stencil_on, origin, shadow_pending, shadow_ready;
     unsigned first_shadow_size, shadow_size, resolved_roles, cleared_roles, op;
     bool cleared_depth;
-    DWORD resolve_pages[3];
+    DWORD resolve_pages[4];
 };
 
 const s_shell_view *shell_view(D3DSurface *surface)
@@ -2102,12 +2102,12 @@ bool shell_draw(s_shell_plan &p, const unsigned roles[5])
                     forbidden |= 1u << s;
             } else {
                 scene |= 1u << s;
-                // Accumulators reuse albedo/normal memory. Only the completed G-buffer snapshots may be
-                // read inside this bracket, and each read must stay within the fragment's own band.
+                // Only the completed G-buffer snapshots (or independent non-aliased resolves) may be read inside
+                // this bracket, and each read must stay within the fragment's own band.
                 const unsigned producer = v.role == 3 || v.role == 8 ? 3 :
-                                          v.role == 14 || v.role == 19 ? 19 : 17;
+                                          v.role == 19 ? 19 : v.role == 14 ? 14 : 17;
                 if (shadow || !(p.frame_samplers & (1u << s)) || !(p.resolved_roles & (1u << producer)) ||
-                    (p.resolved_roles & ((1u << 13) | (1u << 14))))
+                    (producer == 17 && (p.resolved_roles & (1u << 13))))
                     forbidden |= 1u << s;
             }
         }
@@ -2230,7 +2230,8 @@ bool shell_group(s_shell_cursor &c, s_shell_plan &p, bool constants)
                 if (!v || (v->role != 3 && v->role != 17 && v->role != 19 && v->role != 13 && v->role != 14) ||
                     !v->base_page)
                     return false;
-                if ((v->role == 14 || v->role == 19) && !(p.cleared_roles & ((1u << 14) | (1u << 19))))
+                if ((v->role == 14 && !(p.cleared_roles & (1u << 14))) ||
+                    (v->role == 19 && !(p.cleared_roles & (1u << 19))))
                     return false;
                 bool destination = false;
                 for (unsigned i = 0; i < g_shell.count; ++i)
@@ -2238,8 +2239,8 @@ bool shell_group(s_shell_cursor &c, s_shell_plan &p, bool constants)
                 if (!destination || !shell_frame_texture(((D3DBaseTexture *)(size_t)a[6])->Format, p))
                     return false;
                 const DWORD page = ((D3DBaseTexture *)(size_t)a[6])->Format.BaseAddress;
-                const unsigned family = v->role == 3 ? 0 : (v->role == 19 || v->role == 14) ? 2 : 1;
-                for (unsigned i = 0; i < 3; ++i)
+                const unsigned family = v->role == 3 ? 0u : v->role == 14 ? 2u : v->role == 19 ? 3u : 1u;
+                for (unsigned i = 0; i < 4; ++i)
                     if (p.resolve_pages[i] && (p.resolve_pages[i] == page) != (i == family)) return false;
                 for (unsigned i = 0; i < g_shell.count; ++i)
                     if (g_shell.views[i].role == 2 && g_shell.views[i].base_page == page) return false;
@@ -2363,10 +2364,9 @@ bool shell_stream(s_shell_cursor c, s_shell_plan &p, bool child)
                         ((uint64_t)a[7] + 3) / 4 != n - 8))))
                     return false;
                 if (roles[4] == 3 && !p.cleared_depth) return false;
-                if (!(p.cleared_roles & ((1u << 14) | (1u << 19)))) {
-                    for (unsigned role : roles)
-                        if (role == 14 || role == 19) return false;
-                }
+                for (unsigned role : roles)
+                    if ((role == 14 || role == 19) && !(p.cleared_roles & (1u << role)))
+                        return false;
                 if ((roles[0] == 8 && !shell_setup_quad(p, op, a)) || !shell_draw(p, roles))
                     return false;
             }
@@ -2438,22 +2438,29 @@ bool shell_preflight(s_shell_plan &p, const s_recording &r)
     const DWORD color_base = s.render_targets[0]->ColorInfo.ColorBase;
     const DWORD depth_base = s.depth_stencil->DepthInfo.DepthBase;
     if (color_base == depth_base) return false;
-    DWORD normal_base = ~0u;
+    DWORD hdr_base = ~0u, normal_base = ~0u;
     for (unsigned i = 0; i < p.target_count; ++i) {
         const auto &t = p.targets[i];
         const auto *v = shell_view((D3DSurface *)t.key);
-        if ((v->role == 3 || v->role == 8) && t.edram_base != s.depth_stencil->DepthInfo.DepthBase)
+        if ((v->role == 3 || v->role == 8) && t.logical_target != s.depth_stencil->DepthInfo.DepthBase)
             return false;
         if ((v->role == 13 || v->role == 17 || v->role == 18) &&
-            t.edram_base != s.render_targets[0]->ColorInfo.ColorBase)
+            t.logical_target != s.render_targets[0]->ColorInfo.ColorBase)
             return false;
-        if (v->role == 14 || v->role == 19) {
-            if (t.edram_base == depth_base || t.edram_base == color_base ||
-                (normal_base != ~0u && normal_base != t.edram_base)) return false;
-            normal_base = t.edram_base;
+        if (v->role == 14) {
+            if (t.logical_target == depth_base || t.logical_target == color_base ||
+                (normal_base != ~0u && normal_base == t.logical_target) ||
+                (hdr_base != ~0u && hdr_base != t.logical_target)) return false;
+            hdr_base = t.logical_target;
+        }
+        if (v->role == 19) {
+            if (t.logical_target == depth_base || t.logical_target == color_base ||
+                (hdr_base != ~0u && hdr_base == t.logical_target) ||
+                (normal_base != ~0u && normal_base != t.logical_target)) return false;
+            normal_base = t.logical_target;
         }
         for (unsigned j = 0; j < g_shell.count; ++j)
-            if (g_shell.views[j].role == 2 && t.edram_base == g_shell.views[j].surface->DepthInfo.DepthBase)
+            if (g_shell.views[j].role == 2 && t.logical_target == g_shell.views[j].surface->DepthInfo.DepthBase)
                 return false;
     }
     return true;
@@ -2483,7 +2490,7 @@ bool try_execute_shell(s_port_device *pd, const s_recording &r)
     g_window = {true, 0, 0, shell.width, shell.height};
     snapshot_restore(pd, &g_tiling.begin);
     const int later_bands[] = {0, shell.band_height, shell.width, shell.height};
-    port_vk_clear_edram((g_tiling.clear_color_given ? (DWORD)D3DCLEAR_TARGET : 0u) |
+    port_vk_clear_logical_targets((g_tiling.clear_color_given ? (DWORD)D3DCLEAR_TARGET : 0u) |
         D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, g_tiling.clear_color, g_tiling.clear_z,
         g_tiling.clear_stencil, later_bands);
     port_vk_shell_apply_begin_clear(shell.targets, shell.target_count);
@@ -2529,7 +2536,7 @@ DWORD WINAPI vblank_thread(LPVOID)
     const char *fast_env = getenv("HALO3_FAST_SIM");
     const bool fast_sim = !gpu() && fast_env != 0 && fast_env[0] != '\0' && fast_env[0] != '0';
     for (;;) {
-        // the rate as it is now: the frame rate cap changes live (Guide > Settings, port_vk_frame_rate)
+        // the rate as it is now: the frame rate cap changes live (Start Menu > Settings, port_vk_frame_rate)
         const LONGLONG rate = fast_sim ? 600ll : (LONGLONG)port_vk_vertical_blank_rate();
         if (rate >= 500ll) {
             Sleep(1); // high-rate callbacks can use a coarse wait without spinning
@@ -4121,7 +4128,7 @@ void WINAPI D3DDevice_BeginTiling(D3DDevice *pDevice, DWORD Flags, DWORD Count, 
             clear &= ~(DWORD)(D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL);
         if (clear && live(pd)) {
             const int tile_rect[4] = { 0, 0, g_window.width, g_window.height };
-            port_vk_clear_edram(clear, g_tiling.clear_color, g_tiling.clear_z, g_tiling.clear_stencil, tile_rect);
+            port_vk_clear_logical_targets(clear, g_tiling.clear_color, g_tiling.clear_z, g_tiling.clear_stencil, tile_rect);
         }
         return;
     }
@@ -4199,17 +4206,17 @@ HRESULT WINAPI D3DDevice_EndTiling(D3DDevice *pDevice, DWORD ResolveFlags, CONST
         g_window.width = rect[2] - rect[0];
         g_window.height = rect[3] - rect[1];
         snapshot_restore(pd, &g_tiling.begin);
-        // the tile's EDRAM starts cleared (but the first tile's, as the flags say)
+        // the tile starts cleared (except the first tile, when flags preserve prior contents)
         DWORD clear = (g_tiling.clear_color_given ? (DWORD)D3DCLEAR_TARGET : 0u) | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
         if (t == 0 && (g_tiling.flags & D3DTILING_SKIP_FIRST_TILE_CLEAR))
             clear = 0;
         if (t == 0 && (g_tiling.flags & D3DTILING_FIRST_TILE_INHERITS_DEPTH_BUFFER))
             clear &= ~(DWORD)(D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL);
-        // an EDRAM clear: it hits whatever surface the tile's commands place over the bound targets' EDRAM (the
-        // tile-size G-buffer, light and depth surfaces), not the full-size surfaces bound at BeginTiling
+        // logical-target clear: hits whichever surface bound later shares the BeginTiling targets' logical target
+        // (the tile-size G-buffer, light and depth surfaces), not only the full-size surfaces bound at BeginTiling
         if (clear && live(pd)) {
             const int tile_rect[4] = { 0, 0, g_window.width, g_window.height };
-            port_vk_clear_edram(clear, g_tiling.clear_color, g_tiling.clear_z, g_tiling.clear_stencil, tile_rect);
+            port_vk_clear_logical_targets(clear, g_tiling.clear_color, g_tiling.clear_z, g_tiling.clear_stencil, tile_rect);
         }
         execute(pd, r->ops + k_payload_header_dwords, r->count - k_payload_header_dwords, D3DPRED_TILE(t));
         pd->state.predication = 0;

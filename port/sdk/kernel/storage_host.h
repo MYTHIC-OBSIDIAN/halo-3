@@ -36,6 +36,8 @@ unsigned long port_host_write_file_durable(const char *path, const void *data, u
 // temporary file renamed over `path` (on Linux the directory is flushed too), so after a crash or a power loss the
 // file holds either its old contents or its new ones, never a mix. Returns 0 or a Win32 error (the temporary removed).
 unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size);
+// Publishes a complete new file. Returns ERROR_ALREADY_EXISTS if the destination already exists.
+unsigned long port_host_create_file_atomic(const char *path, const void *data, unsigned long size);
 // Renames `from` to `to`, replacing `to`. Returns 0 or a Win32 error.
 unsigned long port_host_rename_file(const char *from, const char *to);
 // Opens the file (made when missing) and keeps it locked for this process alone until the process ends, however it

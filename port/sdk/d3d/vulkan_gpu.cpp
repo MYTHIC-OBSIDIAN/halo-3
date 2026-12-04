@@ -822,7 +822,8 @@ const void *op_render_target_read(s_gpu_backend *gpu, s_gpu_render_target *targe
 
 void vk_clear(const s_gpu_clear &in, s_vulkan_clear *out)
 {
-    out->flags = ((in.flags & k_gpu_clear_color) != 0 ? (uint32_t)k_vulkan_clear_color : 0u) |
+    out->flags = ((in.flags & k_gpu_discard_color) ? (uint32_t)k_vulkan_discard_color : 0u) |
+                 ((in.flags & k_gpu_clear_color) != 0 ? (uint32_t)k_vulkan_clear_color : 0u) |
                  ((in.flags & k_gpu_clear_depth) != 0 ? (uint32_t)k_vulkan_clear_depth : 0u) |
                  ((in.flags & k_gpu_clear_stencil) != 0 ? (uint32_t)k_vulkan_clear_stencil : 0u);
     out->color_mask = in.color_mask;

@@ -103,6 +103,59 @@ int port_config_host_display_size(unsigned long *width, unsigned long *height)
     return 1;
 }
 
+PORT_HOST_IMPORT(int, FreeLibrary, 4, (void *module));
+
+// DEVMODEW from wingdi.h. The runtime is freestanding, as in window_windows.c.
+typedef struct {
+    unsigned short device_name[32], spec_version, driver_version, size, driver_extra;
+    unsigned int fields;
+    unsigned char printer_or_display[16];
+    short color, duplex, y_resolution, tt_option, collate;
+    unsigned short form_name[32], log_pixels;
+    unsigned int bits_per_pixel, width, height, display_flags, frequency;
+    unsigned int icm_method, icm_intent, media_type, dither_type, reserved[2], panning_width, panning_height;
+} config_devmode;
+_Static_assert(sizeof(config_devmode) == 220 && __builtin_offsetof(config_devmode, frequency) == 184, "DEVMODEW ABI");
+
+// DISPLAY_DEVICEW from winuser.h.
+typedef struct {
+    unsigned int size;
+    unsigned short name[32], description[128];
+    unsigned int flags;
+    unsigned short id[128], key[128];
+} config_display_device;
+
+void port_config_host_display_mode(port_display_mode *mode)
+{
+    void *user32 = host_LoadLibraryA("user32.dll");
+    if (!user32)
+        return;
+    typedef int (__stdcall *enum_settings_fn)(const unsigned short *, unsigned int, config_devmode *);
+    enum_settings_fn settings = (enum_settings_fn)host_GetProcAddress(user32, "EnumDisplaySettingsW");
+    typedef int (__stdcall *enum_devices_fn)(const unsigned short *, unsigned int, config_display_device *, unsigned int);
+    enum_devices_fn devices = (enum_devices_fn)host_GetProcAddress(user32, "EnumDisplayDevicesW");
+    config_display_device device = { .size = sizeof(device) };
+    const unsigned short *primary = 0; // default display if the driver doesn't identify a primary
+    for (unsigned int i = 0; devices && devices(0, i, &device, 0); ++i) {
+        if (device.flags & 4) { // DISPLAY_DEVICE_PRIMARY_DEVICE
+            primary = device.name;
+            break;
+        }
+    }
+    config_devmode dm = { .size = sizeof(dm) };
+    // EnumDisplaySettingsW always returns physical pixels, regardless of process DPI awareness.
+    if (settings && settings(primary, 0xffffffffu, &dm) && dm.width && dm.height) { // ENUM_CURRENT_SETTINGS
+        mode->width = dm.width;
+        mode->height = dm.height;
+        mode->hz = dm.frequency > 1 ? dm.frequency : 0; // 0 and 1 mean the driver's default frequency
+        for (unsigned int i = 0; settings(primary, i, &dm); ++i) {
+            if (dm.width == mode->width && dm.height == mode->height && dm.frequency > 1 && dm.frequency > mode->hz)
+                mode->hz = dm.frequency;
+        }
+    }
+    host_FreeLibrary(user32);
+}
+
 int port_config_host_file_exists(const char *path)
 {
     const unsigned long attributes = host_GetFileAttributesA(path);

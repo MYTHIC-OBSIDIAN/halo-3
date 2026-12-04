@@ -203,6 +203,9 @@ private:
     friend void saved_film_close(void);
     friend bool saved_film_encode_game_state(long, const void *, long);
     bool write_game_state_internal(long zone_set_index, void *buffer, long size);
+#ifdef HALO3_64BIT
+    bool restore_variant_vtable();
+#endif
     bool write_finish();
     bool read_data(void *data, long size);
     long m_mode;

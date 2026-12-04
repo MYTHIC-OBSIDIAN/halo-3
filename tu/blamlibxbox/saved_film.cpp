@@ -1334,6 +1334,22 @@ static __forceinline int saved_film_controller_index_invalid(long controller_ind
 }
 
 
+#ifdef HALO3_64BIT
+bool c_saved_film::restore_variant_vtable()
+{
+    // The raw header contains the recording process's vtable address. Restore
+    // only that word before Theater encodes the variant for the session.
+    c_game_variant &variant = m_blf_saved_film.m_header.options.game_variant;
+    long engine_type = variant.get_game_engine_index();
+    if ((unsigned long)engine_type >= k_game_engine_type_count)
+        return false;
+    c_game_variant local;
+    local.recreate_variant_vtable_for_game_engine_index((e_game_engine_type)engine_type);
+    memcpy(variant.m_variant_storage, local.m_variant_storage, sizeof(void *));
+    return true;
+}
+#endif
+
 // @address 0x27e448 saved_film_initialize_from_file
 bool saved_film_initialize_from_file(c_saved_film *film, const char *file_path, long controller_index, bool ignore_version)
 {
@@ -1355,6 +1371,10 @@ bool saved_film_initialize_from_file(c_saved_film *film, const char *file_path, 
         if (success) {
             film->m_mode = 0;
             success = film->read_data(&film->m_blf_saved_film, sizeof(film->m_blf_saved_film));
+#ifdef HALO3_64BIT
+            if (success)
+                success = film->restore_variant_vtable();
+#endif
             if (success) {
                 success = film->header_valid(&film->m_blf_saved_film, ignore_version);
                 if (success)

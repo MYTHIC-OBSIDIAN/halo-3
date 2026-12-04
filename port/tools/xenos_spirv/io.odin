@@ -90,6 +90,15 @@ stage_inputs :: proc(t: ^T) {
 				h = arith(b, .FSub, b.t_vec[2], arith(b, .VectorTimesScalar, b.t_vec[2], h, const_f32(b, 0.5)), const_splat(b, 2, 0.5))
 				g = ext(b, b.t_vec[2], .NMax, arith(b, .FAdd, b.t_vec[2], g, h), const_splat(b, 2, 0))
 			}
+			if t.p.guest_grid.sampler_mask != 0 {
+				// Only the mask uses the original display grid. Active camo still needs full-resolution VPOS.
+				ratio := extract(b, t.t_f, sys_vec4(t, .Ndc_Scale), 3)
+				t.mask_pixel_scale = arith(b, .FMul, t.t_f, extract(b, t.t_f, sc, 0), ratio)
+				centre := arith(b, .VectorTimesScalar, b.t_vec[2], g, ratio)
+				shift := arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, ratio, const_f32(b, 1)), const_f32(b, 0.5))
+				centre = arith(b, .FAdd, b.t_vec[2], centre, op1(b, .CompositeConstruct, b.t_vec[2], shift, shift))
+				t.mask_pixel_position = ext(b, b.t_vec[2], .NMax, centre, const_splat(b, 2, 0))
+			}
 			g = ext(b, b.t_vec[2], .FAbs, g)
 			gx := bitcast(b, t.t_u, extract(b, t.t_f, g, 0))
 			back := op1(b, .LogicalNot, t.t_b, load(b, t.t_b, ff))
@@ -623,6 +632,36 @@ fetch_coords :: proc(t: ^T, f: ^Texture_Fetch, c: [3]u32, sizes: [3]u32, n: int)
 	return
 }
 
+// Cortana's scanline_map is an affine function of guest VPOS. Recreate the samples
+// the original raster took, then interpolate the mask alone across the HD geometry.
+// Gradients cover one guest pixel so all four samples read the original mip level.
+@(private)
+sample_guest_grid :: proc(t: ^T, si, uv, lod: u32) -> u32 {
+	b := &t.b
+	v2 := b.t_vec[2]
+	phase := ext(b, v2, .Fract, t.mask_pixel_position)
+	fx := extract(b, t.t_f, phase, 0)
+	fy := extract(b, t.t_f, phase, 1)
+	scale := t.mask_pixel_scale
+	dx := arith(b, .FDiv, v2, op1(b, .DPdx, v2, uv), op1(b, .CompositeConstruct, v2, scale, scale))
+	dy := arith(b, .FDiv, v2, op1(b, .DPdy, v2, uv), op1(b, .CompositeConstruct, v2, scale, scale))
+	corner_x := arith(b, .FSub, v2, uv, arith(b, .VectorTimesScalar, v2, dx, fx))
+	corner := arith(b, .FSub, v2, corner_x, arith(b, .VectorTimesScalar, v2, dy, fy))
+	upper := arith(b, .FAdd, v2, corner, dy)
+	bias := ext(b, t.t_f, .Exp2, lod)
+	gx := arith(b, .VectorTimesScalar, v2, dx, bias)
+	gy := arith(b, .VectorTimesScalar, v2, dy, bias)
+	samples: [4]u32
+	points := [4]u32{corner, arith(b, .FAdd, v2, corner, dx), upper, arith(b, .FAdd, v2, upper, dx)}
+	for point, i in points {
+		samples[i] = op1(b, .ImageSampleExplicitLod, t.t_v4, si, point, 0x4, gx, gy)
+	}
+	wx, wy := splat4(t, fx), splat4(t, fy)
+	row0 := ext(b, t.t_v4, .FMix, samples[0], samples[1], wx)
+	row1 := ext(b, t.t_v4, .FMix, samples[2], samples[3], wx)
+	return ext(b, t.t_v4, .FMix, row0, row1, wy)
+}
+
 @(private)
 sample :: proc(t: ^T, f: ^Texture_Fetch, kind: u32, coord: u32) -> u32 {
 	b := &t.b
@@ -659,6 +698,9 @@ sample :: proc(t: ^T, f: ^Texture_Fetch, kind: u32, coord: u32) -> u32 {
 		return op1(b, .ImageSampleExplicitLod, t.t_v4, si, coord, 0x4, gh, gv)
 	}
 	if frag && f.use_comp_lod {
+		if kind == TEX_2D && t.mask_pixel_position != 0 && t.p.guest_grid.sampler_mask & (1 << fc) != 0 {
+			return sample_guest_grid(t, si, coord, lod)
+		}
 		if f.use_reg_lod || bias != 0 {return op1(b, .ImageSampleImplicitLod, t.t_v4, si, coord, 0x1, lod)}
 		return op1(b, .ImageSampleImplicitLod, t.t_v4, si, coord)
 	}
@@ -813,6 +855,19 @@ emit_tfetch :: proc(t: ^T, in_: ^Instr) {
 		if f.op == .Get_Weights {
 			store_fetch_result(t, f.dst_reg, f.dst_rel, f.dst_swz, weights(t, f, coords, sizes, 2))
 			return
+		}
+		if t.mask_pixel_position != 0 && t.p.guest_grid.sampler_mask & (1 << fc) != 0 {
+			// The retail MAD computes abs(VPOS) * scanline_map_xform.xy + scanline_map_xform.zw.
+			// Keep the instruction's own UV on native targets and texture cameras.
+			ratio := extract(b, t.t_f, sys_vec4(t, .Ndc_Scale), 3)
+			custom := op1(b, .FOrdLessThan, t.t_b, ratio, const_f32(b, 1))
+			xform := load_operand_raw(t, &Operand{reg = t.p.guest_grid.xform})
+			for k in 0 ..< u32(2) {
+				pos := extract(b, t.t_f, t.mask_pixel_position, k)
+				scaled := arith(b, .FMul, t.t_f, pos, extract(b, t.t_f, xform, k))
+				uv := arith(b, .FAdd, t.t_f, scaled, extract(b, t.t_f, xform, k + 2))
+				coords[k] = select(b, t.t_f, custom, uv, coords[k])
+			}
 		}
 		c := fetch_coords(t, f, coords, sizes, 2)
 		r = sample(t, f, TEX_2D, op1(b, .CompositeConstruct, b.t_vec[2], c[0], c[1]))

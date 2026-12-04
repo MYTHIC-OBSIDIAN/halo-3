@@ -112,6 +112,7 @@ void port_lan_set_relay(unsigned int ipv4_host_order, unsigned short port, unsig
 void port_lan_clear_relay(void);
 int port_lan_register_key(const void *xnkid, const void *xnkey);
 int port_lan_unregister_key(const void *xnkid);
+PORT_MS_ABI int port_lan_migrate_key(const void *old_kid, const void *new_kid, const void *new_key, int shared);
 int port_lan_xnaddr_to_inaddr(const void *xnaddr, const void *xnkid, unsigned int *secure);
 int port_lan_inaddr_to_xnaddr(unsigned int secure, void *xnaddr, void *xnkid);
 int port_lan_unregister_inaddr(unsigned int secure);

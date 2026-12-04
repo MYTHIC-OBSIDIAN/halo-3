@@ -267,7 +267,7 @@ float main_time_update()
         if (!s_uncapped_freq)
             QueryPerformanceFrequency((_LARGE_INTEGER *)&s_uncapped_freq);
         QueryPerformanceCounter((_LARGE_INTEGER *)&now);
-        if (g_render_thread_enabled.peek() != 0 && g_restricted_regions[3].has_available_mirror()) {
+        if (g_render_thread_enabled.peek() != 0 && g_restricted_regions[3].has_unclaimed_mirror()) {
             rasterizer_main_wait_for_mirror_claim(2);
             QueryPerformanceCounter((_LARGE_INTEGER *)&now);
         }

@@ -323,22 +323,22 @@ struct s_target_entry {
     const void *key;
     uint32_t width, height, d3d_format, host_format, depth;
     uint32_t host_width, host_height;
-    uint32_t edram_base;    // s_port_vk_surface::edram_base
-    int32_t color_exp_bias; // s_port_vk_surface::color_exp_bias: draws scale their color output by 2^bias
-    uint32_t content;       // the EDRAM contents the image holds (g_edram_serial when they were drawn)
-    // the EDRAM contents written by a color draw that sampled a depth resolve of this same EDRAM (the Xbox restoring a
-    // depth buffer by drawing its resolved bits back as color): index + 1 of that texture entry, valid while
-    // restored_content == content (edram_sync carries it into the depth surface)
+    uint32_t logical_target; // s_port_vk_surface::logical_target
+    int32_t color_exp_bias;  // s_port_vk_surface::color_exp_bias: draws scale their color output by 2^bias
+    uint32_t content;        // logical-target contents the image holds (g_logical_serial when drawn)
+    // logical-target contents written by a color draw that sampled a depth resolve of this same logical target
+    // (restoring a depth buffer by drawing its resolved bits back as color): index + 1 of that texture entry, valid
+    // while restored_content == content (logical_sync carries it into the depth surface)
     uint32_t restored_texture;
     uint32_t restored_content;
     s_gpu_image *image;  // owned unless back_buffer
     uint32_t snapshot_texture; // while nonzero the RT's pixels live in this texture (index + 1), image is its spare
-    s_gpu_image *shell_image; // spare backing of the other height (same guest header and EDRAM pitch)
+    s_gpu_image *shell_image; // spare backing of the other height (same guest header and logical target)
     uint32_t shell_height, strip_height;
     uint32_t back_buffer;
     uint32_t scale;         // host pixels per guest pixel (target_res_scale: 1 for post-process targets)
     uint32_t msaa;          // s_port_vk_surface::msaa_samples: the image holds one sample per pixel, sample 0 of a
-                            // multisampled view over another surface's EDRAM (edram_gather_samples)
+                            // multisampled view over another surface's logical depth target (gather_depth_samples)
     // Deferred full-target clear recorded when not inside a render pass: folded into VK_ATTACHMENT_LOAD_OP_CLEAR when
     // ensure_pass() opens for a draw, or flushed if another operation reads this target first.
     uint32_t pending_clear_flags;
@@ -352,10 +352,11 @@ struct s_texture_entry {
     const void *base, *mip;
     uint32_t d3d_format, dimension, width, height, depth, levels;
     uint32_t generation;
-    uint32_t resolved;      // the image holds what a Resolve wrote
-    uint32_t resolved_scale;// host pixels per guest pixel of a resolved texture (1 or g_res_scale)
-    uint32_t depth_edram;   // a depth resolve: the EDRAM base of the depth surface + 1 (0: a color resolve)
-    uint32_t depth_float;   // a depth resolve of a 24_8_FLOAT (D24FS8) surface: EDRAM depth is 20e4 float, else unorm24
+    uint32_t resolved;            // the image holds what a Resolve wrote
+    uint32_t resolved_scale;      // host pixels per guest pixel of the surface that produced the resolve
+    uint32_t resolved_depth;      // nonzero: resolved from a depth surface (0: a color resolve)
+    uint32_t source_logical_target; // shared logical target that produced the resolve, or 0
+    uint32_t depth_float;         // a depth resolve of a 24_8_FLOAT (D24FS8) surface: 20e4 float, else unorm24
     uint32_t as_array;      // a 3D texture uploaded as a 2D array (texture_view)
     // CPU reads of resolved memory (port_vk_texture_lock): once the game has locked it, every resolve into it is also
     // copied into `readback`, which the next lock writes into the texture's memory, as the console's resolve writes it
@@ -399,6 +400,7 @@ struct s_texture_entry {
     // float_to_7e3 into display_gamma.hlsl. Materialized before owner is overwritten or entry is sampled/released.
     uint32_t pending_7e3_owner;   // g_targets index + 1, or 0
     uint32_t pending_7e3_content; // owner->content when deferred
+    uint32_t last_used_frame;     // g_presented when this texture was last bound/uploaded
 };
 
 struct s_buffer_entry {
@@ -407,7 +409,9 @@ struct s_buffer_entry {
     const void *data;       // the guest bytes it was converted from (a header the pager placed again moves them)
     uint32_t size;
     uint32_t generation;
+    uint32_t touch_epoch;   // last epoch at which the index generation was checked
     uint32_t dynamic;       // the data changed after its first upload: copied into the frame ring from then on
+    uint32_t last_used_frame; // g_presented when this buffer was last bound/uploaded
     s_gpu_buffer *buffer;
 };
 
@@ -439,10 +443,22 @@ struct s_sampler_entry {
     s_gpu_fp_bindless_token bindless;
 };
 
+// A retained tail of each frame slot stores small, frequently repeated UP meshes.
+// Compare against ordinary RAM: reading back from the mapped upload heap is slow.
+constexpr uint32_t k_small_vertex_slots = 256, k_small_vertex_bytes = 1024;
+constexpr uint32_t k_large_vertex_slots = 64, k_large_vertex_bytes = 8192;
+constexpr uint32_t k_vertex_cache_bytes =
+    k_small_vertex_slots * k_small_vertex_bytes + k_large_vertex_slots * k_large_vertex_bytes;
+struct s_vertex_upload_cache {
+    struct { uint32_t size, used_frame; } entries[k_small_vertex_slots + k_large_vertex_slots];
+    uint8_t bytes[k_vertex_cache_bytes];
+};
+
 struct s_ring {
     s_gpu_buffer *buffer;
     uint8_t *mapped;
     uint32_t cursor;
+    s_vertex_upload_cache *vertices;
 };
 
 const uint32_t k_ring_size = 64u << 20;
@@ -540,6 +556,7 @@ void xenos_shutdown();
 void prewarm_start();
 void prewarm_stop();
 void prewarm_frame();
+void xenos_evict_stale_buffers(uint32_t now, uint32_t idle_frames);
 void xe_prewarm_shader(uint32_t xenos);
 void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_type, uint32_t start, uint32_t count, int base_vertex,
                 uint32_t indexed, s_shader_entry *vs_entry);
@@ -591,7 +608,7 @@ int g_window_closed;
 int g_window_explicit_res;
 uint32_t g_window_width, g_window_height;
 // the swapchain's vsync (FIFO) as it was made, and port_config_revision then: the vsync setting and the frame rate cap
-// apply live (Guide > Settings), so a present remakes the swapchain once they ask for the other present mode
+// apply live (Start Menu > Settings), so a present remakes the swapchain once they ask for the other present mode
 uint32_t g_swapchain_fifo;
 unsigned long g_swapchain_revision;
 unsigned long g_swapchain_window_revision;
@@ -636,13 +653,13 @@ void trace_target(char *text, size_t size, const char *label, const s_target_ent
     const size_t n = strlen(text);
     if (t == 0)
         snprintf(text + n, size - n, " %s -", label);
-    else if (g_res_scale > 1) // HALO3_RES_SCALE: /xN, the target's host pixels per guest pixel (target_res_scale)
-        snprintf(text + n, size - n, " %s %p:%ux%u/f%x/%s/e%x/b%d/x%u", label, t->key, t->width, t->height,
-                 t->d3d_format, gpu_format_name(t->host_format), t->edram_base, t->color_exp_bias, t->scale != 0 ? t->scale : g_res_scale);
+    else if (t->scale > 1 || g_res_scale > 1) // /xN is this target's host pixels per guest pixel
+        snprintf(text + n, size - n, " %s %p:%ux%u/f%x/%s/t%x/b%d/x%u", label, t->key, t->width, t->height,
+                 t->d3d_format, gpu_format_name(t->host_format), t->logical_target, t->color_exp_bias, t->scale != 0 ? t->scale : g_res_scale);
     else
-        snprintf(text + n, size - n, " %s %p:%ux%u/f%x/%s/e%x/b%d", label, t->key, t->width, t->height, t->d3d_format,
+        snprintf(text + n, size - n, " %s %p:%ux%u/f%x/%s/t%x/b%d", label, t->key, t->width, t->height, t->d3d_format,
                  gpu_format_name(t->host_format),
-                 t->edram_base, t->color_exp_bias);
+                 t->logical_target, t->color_exp_bias);
     if (t != 0 && t->msaa != 0) { // a multisampled view: /m1 two samples, /m2 four (s_port_vk_surface::msaa_samples)
         const size_t m = strlen(text);
         snprintf(text + m, size - m, "/m%u", t->msaa);
@@ -657,7 +674,7 @@ struct s_resolve_dump {
     uint32_t draw_serial; // g_draw_serial at the resolve: the draws before it in the trace
     uint32_t flags, source_index, depth, linear_storage;
     const void *source_key;
-    uint32_t source_edram_base, source_d3d_format, source_host_format, source_width, source_height;
+    uint32_t source_logical_target, source_d3d_format, source_host_format, source_width, source_height;
     int32_t source_exp_bias, resolve_exp_bias;
     int32_t rect[4];
     const void *dest_key;
@@ -745,6 +762,9 @@ double frame_stats_ms(long long from, long long to)
 // Same-frame recording. Only the HAL device owner publishes to the ring and allocates
 // from the slab. Other SDK threads rendezvous with the worker through a separate mailbox.
 constexpr uint32_t k_record_slots = 8192;
+// Spin across short gaps between draws. Park on the monitor for frame pacing
+// and longer dependencies, which otherwise consume a core between bursts.
+constexpr unsigned k_record_spin_count = 256;
 constexpr size_t k_record_slab_size = 16u << 20;
 template<class T> struct s_record_optional {
     T value;
@@ -796,7 +816,8 @@ struct s_record_request {
 struct s_record_queue {
     alignas(64) uint64_t published;
     alignas(64) uint64_t consumed;
-    alignas(64) uint32_t sleeping, waiters, read_scanners;
+    alignas(64) uint64_t wake_sequence;
+    uint32_t sleeping, read_scanners;
     uint32_t owner, enabled;
     bool stopping, servicing_request, trace;
     s_port_gpu_monitor *monitor;
@@ -892,8 +913,14 @@ void record_worker_main(void *)
             record_run(g_record.slots[tail % k_record_slots].cmd, tail + 1);
             // Pair each idle/wait flag with a second sequence check under the monitor.
             __atomic_store_n(&g_record.consumed, ++tail, __ATOMIC_SEQ_CST);
-            if (__atomic_load_n(&g_record.waiters, __ATOMIC_SEQ_CST)) record_notify();
-            spins = 60000;
+            const uint64_t wake = __atomic_load_n(&g_record.wake_sequence, __ATOMIC_SEQ_CST);
+            if (wake && tail >= wake) {
+                port_gpu_monitor_lock(g_record.monitor);
+                __atomic_store_n(&g_record.wake_sequence, 0, __ATOMIC_RELAXED);
+                port_gpu_monitor_broadcast(g_record.monitor);
+                port_gpu_monitor_unlock(g_record.monitor);
+            }
+            spins = k_record_spin_count;
             continue;
         }
         if (spins) {
@@ -918,13 +945,18 @@ void record_wait(uint64_t seq, const char *reason)
 {
     if (record_tail() >= seq) return;
     const long long start = g_record.trace ? frame_stats_now() : 0;
-    for (unsigned i = 0; i < 16000 && record_tail() < seq; ++i) __builtin_ia32_pause();
+    for (unsigned i = 0; i < k_record_spin_count && record_tail() < seq; ++i) __builtin_ia32_pause();
     if (record_tail() < seq) {
         port_gpu_monitor_lock(g_record.monitor);
-        __atomic_add_fetch(&g_record.waiters, 1u, __ATOMIC_SEQ_CST);
-        while (__atomic_load_n(&g_record.consumed, __ATOMIC_SEQ_CST) < seq)
-            port_gpu_monitor_wait(g_record.monitor);
-        __atomic_sub_fetch(&g_record.waiters, 1u, __ATOMIC_RELAXED);
+        while (__atomic_load_n(&g_record.consumed, __ATOMIC_SEQ_CST) < seq) {
+            // Wake for the earliest requested completion. A texture read can be
+            // thousands of packets ahead of the worker in a splitscreen frame.
+            const uint64_t wake = __atomic_load_n(&g_record.wake_sequence, __ATOMIC_RELAXED);
+            if (!wake || seq < wake)
+                __atomic_store_n(&g_record.wake_sequence, seq, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&g_record.consumed, __ATOMIC_SEQ_CST) < seq)
+                port_gpu_monitor_wait(g_record.monitor);
+        }
         port_gpu_monitor_unlock(g_record.monitor);
     }
     if (g_record.trace) record_trace(reason, seq, 0, start, frame_stats_now());
@@ -1206,6 +1238,9 @@ struct s_record_target {
 };
 t_list<s_record_target> g_record_targets;
 s_map g_record_written_buffers;
+// Monotone membership filter for static buffer binds. Collisions still consult
+// the locked header-to-address map. All insertions and resets hold its lock.
+uint64_t g_record_written_filter[256];
 s_record_range g_record_open_export;
 bool g_record_targets_incomplete;
 uint32_t g_record_invalidations, g_record_borrowers;
@@ -1963,6 +1998,8 @@ void record_stop(s_record_command terminal)
         s_record_resource_guard guard;
         g_record_targets.release();
         map_free(&g_record_written_buffers);
+        for (auto &word : g_record_written_filter)
+            __atomic_store_n(&word, 0ull, __ATOMIC_RELAXED);
     }
     for (auto &bucket : g_record_queries)
         while (bucket) {
@@ -2179,6 +2216,8 @@ const void *g_active_query;
 t_list<s_query_entry> g_queries;
 s_map g_query_index;
 t_list<s_buffer_entry> g_buffers;
+uint32_t g_tex_evict_cursor;
+uint32_t g_buf_evict_cursor;
 s_map g_buffer_index;
 s_map g_index_buffer_index; // D3DIndexBuffer -> g_buffers index (upload_indices; its own map: keys never meet vertex keys)
 t_list<s_declaration_entry> g_declarations;
@@ -2240,18 +2279,18 @@ struct s_memory_records_lock {
     }
     ~s_memory_records_lock() { __atomic_store_n(&g_memory_records_lock, 0, __ATOMIC_RELEASE); }
 };
-// EDRAM: base -> index + 1 of the target last drawn into it (edram_written), and the serial of its contents
-s_map g_edram_owner;
-uint32_t g_edram_serial;
-// EDRAM clears (port_vk_clear_edram) not yet applied to every surface at their base: one per base, the newest
-struct s_edram_clear {
-    uint32_t base;          // EDRAM base + 1 (0: free)
-    uint32_t serial;        // g_edram_serial when it was issued
-    uint32_t depth;         // a depth / stencil clear (else color)
+// Logical render targets: logical_target ID -> index + 1 of the target last drawn into it (logical_written), and serial
+s_map g_logical_owner;
+uint32_t g_logical_serial;
+// Logical-target clears (port_vk_clear_logical_targets) not yet applied to every surface sharing that logical target
+struct s_logical_clear {
+    uint32_t logical_target; // s_target_entry::logical_target (0: free)
+    uint32_t serial;         // g_logical_serial when it was issued
+    uint32_t depth;          // a depth / stencil clear (else color)
     s_gpu_clear clear;
     int32_t rect[4];
 };
-s_edram_clear g_edram_clears[16];
+s_logical_clear g_logical_clears[16];
 int g_storage_a2b10g10r10 = -1; // whether A2B10G10R10 targets can be written by gpu_cmd_reinterpret_7e3
 
 // bound state
@@ -2263,22 +2302,23 @@ uint32_t g_pass_depth_format;
 uint32_t g_pass_depth_width;
 uint32_t g_pass_depth_height;
 bool g_pass_color_aliases_depth;
-uint32_t g_depth_resolve_edram[16];
-uint32_t g_depth_resolve_edram_count;
-bool g_depth_resolve_edram_overflow;
-void record_depth_resolve_edram(uint32_t depth_edram)
+uint32_t g_depth_resolve_targets[16];
+uint32_t g_depth_resolve_target_count;
+bool g_depth_resolve_targets_overflow;
+void record_depth_resolve_target(uint32_t logical_target)
 {
-    if (depth_edram == 0 || g_depth_resolve_edram_overflow)
+    if (logical_target == 0 || logical_target == 0xffffffffu || g_depth_resolve_targets_overflow)
         return;
-    for (uint32_t i = 0; i < g_depth_resolve_edram_count; i++)
-        if (g_depth_resolve_edram[i] == depth_edram)
+    for (uint32_t i = 0; i < g_depth_resolve_target_count; i++)
+        if (g_depth_resolve_targets[i] == logical_target)
             return;
-    if (g_depth_resolve_edram_count < sizeof(g_depth_resolve_edram) / sizeof(g_depth_resolve_edram[0]))
-        g_depth_resolve_edram[g_depth_resolve_edram_count++] = depth_edram;
+    if (g_depth_resolve_target_count < sizeof(g_depth_resolve_targets) / sizeof(g_depth_resolve_targets[0]))
+        g_depth_resolve_targets[g_depth_resolve_target_count++] = logical_target;
     else
-        g_depth_resolve_edram_overflow = true;
+        g_depth_resolve_targets_overflow = true;
 }
 uint32_t g_pass_format_epoch = 1;
+uint32_t g_rt_bias_epoch = 1;
 void pass_format_changed()
 {
     if (++g_pass_format_epoch == 0)
@@ -2688,6 +2728,12 @@ uint32_t target_host_format(uint32_t d3d_format, uint32_t depth)
     }
 }
 
+// c_dynamic_render_targets reserves these IDs for its depth, albedo/accumulation and normal surfaces.
+bool texture_camera_target(uint32_t logical_target)
+{
+    return logical_target >= 100 && logical_target <= 102;
+}
+
 // HALO3_RES_SCALE: host pixels per guest pixel of a render target's image. Halo 3's reduced-resolution post-process
 // surfaces (k_render_surface_group_descriptions: the bloom and exposure chain at 1/4 .. 1/64 and 1x1, the 1/4
 // 8_8_8_8_GAMMA blur behind translucent UI (c_screen_postprocess::blur_display), the 1/16 8_8_8_8, the 4-player
@@ -2695,21 +2741,30 @@ uint32_t target_host_format(uint32_t d3d_format, uint32_t depth)
 // downsample_4x4_block +-1 texel, kernel_5 / blur_11 taps 1.8 texels apart). At N x N host texels per guest texel the
 // taps cover a 1/N footprint with zero-weight gaps between them, so a blur becomes N shifted copies (the boxy shapes
 // behind the lobby cards, a screen-door halo around bright HDR). Those surfaces stay at guest resolution, as xenia's
-// draw_resolution_scale_threshold keeps small offscreen surfaces native. A color surface at most a quarter of the back
-// buffer each way is one: Halo 3 draws no geometry into one that small (the 4-player split-screen views and the
-// distortion target are 576x320, the texture camera 320x192), so its depth buffers never pair with one.
-// Shadow maps, water ripple simulation buffers, and dynamic square render targets stay at guest resolution too: they
-// are not screen-space. Every screen-space view in Halo 3 (main back buffer, split-screen views, texture camera,
-// distortion) is rectangular; the only square surfaces are the 512x512 shadow depth map (surface 2), the 800x800
-// world-space water ripple height and slope-height buffers (surfaces 56 and 57), the 384x384 dynamic render targets
-// (whose depth buffer is also 384x384), and 1x1 exposure targets. Shadow maps use percentage-closer kernels placed in
-// guest texels (+-0.5 .. +-1.5 texels, depth biases of sqrt(2) / size); at N x N host texels per guest texel the taps
+// draw_resolution_scale_threshold keeps small offscreen surfaces native. Outside the dynamic camera, a color surface
+// at most a quarter of the back buffer each way is one. The split-screen views and distortion target are half-size.
+// Shadow maps and water ripple simulation buffers also stay at guest resolution. Shadow maps use percentage-closer
+// kernels placed in guest texels (+-0.5 .. +-1.5 texels, depth biases of sqrt(2) / size); at N x N host texels the taps
 // read every Nth host texel and shadow edges break into steps and speckle. Water ripple buffers (800x800 covering a
 // fixed 20x20 world-unit window) rely on implicit mip selection over the 9-level tex_ripple_pattern in ripple_apply_ps
 // and a guest-texel (1/800) finite difference in ripple_slope_ps; scaling them to 800*N shifts mip selection by
 // log2(N) sharper levels and amplifies finite-difference slopes ~3x-4x into noisy, clipped spikes at 4K.
 uint32_t target_res_scale(const s_port_vk_surface *surface)
 {
+    if (texture_camera_target(surface->logical_target)) {
+        // Keep the scripted camera size, texture fetch constants and VPOS in guest pixels. Only the
+        // backing images grow, so geometry gains samples while screen-space effects retain their pitch.
+        const uint32_t size = surface->width > surface->height ? surface->width : surface->height;
+        if (!shader_pack_supports_hd_texture_camera(g_pack) || !size)
+            return 1u;
+        const uint32_t display_height = g_back_buffer_height * g_res_scale;
+        uint32_t scale = (display_height + 320u) / 640u;
+        if (scale > 3u)
+            scale = 3u;
+        if (scale > 4096u / size)
+            scale = 4096u / size;
+        return scale ? scale : 1u;
+    }
     if (surface->width == surface->height)
         return 1u;
     if (surface->depth)
@@ -2752,13 +2807,16 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     if (entry != 0 && entry->back_buffer)
         return entry;
     const uint32_t host_format = target_host_format(surface->d3d_format, surface->depth);
-    if (entry != 0)
+    if (entry != 0 && entry->color_exp_bias != surface->color_exp_bias) {
         entry->color_exp_bias = surface->color_exp_bias;
-    if (entry != 0 && entry->width == surface->width &&
+        ++g_rt_bias_epoch;
+    }
+    const uint32_t scale = target_res_scale(surface);
+    if (entry != 0 && entry->scale == scale && entry->width == surface->width &&
         (entry->strip_height ? entry->strip_height : entry->height) == surface->height &&
         entry->host_format == host_format && entry->msaa == surface->msaa_samples) {
-        if (entry->edram_base != surface->edram_base) {
-            entry->edram_base = surface->edram_base;
+        if (entry->logical_target != surface->logical_target) {
+            entry->logical_target = surface->logical_target;
             entry->content = 0;
             for (int i = 0; i < 4; i++)
                 if (g_pass_color[i] == entry->image)
@@ -2794,12 +2852,11 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     entry->d3d_format = surface->d3d_format;
     entry->host_format = host_format;
     entry->depth = surface->depth;
-    entry->edram_base = surface->edram_base;
+    entry->logical_target = surface->logical_target;
     entry->color_exp_bias = surface->color_exp_bias;
     entry->msaa = surface->msaa_samples;
     entry->content = 0;
     entry->pending_clear_flags = 0;
-    const uint32_t scale = target_res_scale(surface);
     entry->scale = scale;
     s_gpu_image_desc desc = {};
     desc.view_type = k_gpu_view_2d;
@@ -2810,14 +2867,14 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     desc.depth = 1;
     desc.mip_levels = 1;
     desc.array_layers = 1;
-    // a depth surface is also a copy destination: what its EDRAM holds is copied in (edram_sync_owner: a depth restore,
-    // a multisampled view over a single-sampled surface)
+    // a depth surface is also a copy destination: what its logical target holds is copied in (logical_sync_owner:
+    // a depth restore or a multisampled view over a single-sampled depth surface)
     desc.usage = surface->depth ? (uint32_t)(k_gpu_image_depth_stencil_attachment | k_gpu_image_transfer_src |
                                              k_gpu_image_transfer_dst)
                                 : (uint32_t)(k_gpu_image_color_attachment | k_gpu_image_transfer_src |
                                              k_gpu_image_transfer_dst | k_gpu_image_sampled);
     if (host_format == k_gpu_format_a2b10g10r10_unorm) {
-        // a 2_10_10_10 surface may read a 7e3 surface's EDRAM (edram_sync)
+        // a 2_10_10_10 surface may read a 7e3 logical target (logical_sync)
         if (g_storage_a2b10g10r10 < 0)
             g_storage_a2b10g10r10 = gpu_format_storage(g_gpu, k_gpu_format_a2b10g10r10_unorm) ? 1 : 0;
         if (g_storage_a2b10g10r10 > 0)
@@ -2825,7 +2882,7 @@ s_target_entry *target_for(const s_port_vk_surface *surface)
     }
     if (!surface->depth && texel_layout(surface->d3d_format) == k_xenos_format_8_8_8_8 &&
         gpu_format_storage(g_gpu, host_format)) {
-        // an 8_8_8_8 surface may read the EDRAM of one with the other color space (edram_sync, gpu_cmd_convert_pwl)
+        // an 8_8_8_8 surface may read a shared logical target of the other color space (logical_sync, gpu_cmd_convert_pwl)
         desc.usage |= k_gpu_image_storage;
     }
     entry->host_width = desc.width;
@@ -2858,79 +2915,76 @@ uint32_t bound_res_scale()
     return g_res_scale;
 }
 
-// ---- EDRAM aliasing ----
+// ---- logical target sharing ----
 
-// On the Xbox, surfaces at one EDRAM base share their memory: a render target and the header the game resolves it
-// through (another format over the same bits: a 2_10_10_10_FLOAT target read as 2_10_10_10), or two passes' targets
-// placed over each other. Here every surface is its own image, so the image last drawn into owns the range, and
-// another surface over the same range and size is brought up to date before it is drawn into or resolved: copied,
-// or its bits reinterpreted where the formats differ as EDRAM would read them. Partial overlaps are not modelled.
-uint32_t edram_key(uint32_t base) { return 0x45440000u ^ (base * 2654435761u); }
-
-void edram_written(s_target_entry *entry)
+// Surfaces bound to the same logical target share guest identity (e.g. a 7e3 HDR render target and the 2_10_10_10
+// resolve view over the same pixels, the Cortana/loading view, or a 4x depth view over the 1x/2x scene depth).
+// Each surface keeps its own dedicated host image; `g_logical_owner` tracks which surface wrote the logical target
+// most recently so another view sharing that logical target is synchronized before use without EDRAM tile aliasing.
+inline bool has_logical_target(const s_target_entry *entry)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0)
+    return entry != 0 && !entry->back_buffer && entry->logical_target != 0 && entry->logical_target != 0xffffffffu &&
+           entry->image != 0;
+}
+
+uint32_t logical_key(uint32_t target) { return 0x45440000u ^ (target * 2654435761u); }
+
+void logical_written(s_target_entry *entry)
+{
+    if (!has_logical_target(entry))
         return;
     materialize_pending_7e3_for_owner(entry);
-    entry->content = ++g_edram_serial;
-    map_set(&g_edram_owner, edram_key(entry->edram_base), (uint32_t)(entry - g_targets.items) + 1u);
+    entry->content = ++g_logical_serial;
+    map_set(&g_logical_owner, logical_key(entry->logical_target), (uint32_t)(entry - g_targets.items) + 1u);
 }
 
-void edram_sync_owner(s_target_entry *entry);
-void edram_apply_clear(s_target_entry *entry);
-
-// A surface's EDRAM row pitch in tiles: its row of samples (XGSurfaceSize: 4x multisampling doubles the width) in tiles
-// of 80 32-bit samples, or 40 of a 64-bit format (xenia-edge xenos.h).
-uint32_t edram_pitch_tiles(const s_target_entry *t)
+s_target_entry *logical_active_owner(const s_target_entry *entry)
 {
-    const uint32_t format = xenos_d3dformat_texture_format(t->d3d_format);
-    const bool wide = !t->depth && (format == k_xenos_format_16_16_16_16_edram ||
-                                    format == k_xenos_format_16_16_16_16_float || format == k_xenos_format_32_32_float);
-    const uint32_t tile = wide ? 40u : 80u;
-    return (t->width * (t->msaa == 2u ? 2u : 1u) + tile - 1u) / tile;
+    if (!has_logical_target(entry))
+        return 0;
+    uint32_t index = 0;
+    if (!map_find(&g_logical_owner, logical_key(entry->logical_target), &index) || index == 0 || index > g_targets.count)
+        return 0;
+    s_target_entry *owner = &g_targets.items[index - 1u];
+    if (owner == entry || owner->image == 0 || owner->logical_target != entry->logical_target || owner->content == 0 ||
+        entry->content == owner->content)
+        return 0;
+    return owner;
 }
 
-// The single-sampled pixel column (row) under 4x sample 0 of column (row) c of a view (edram_gather_samples).
-uint32_t edram_sample0(uint32_t c) { return ((c & ~1u) << 1) | (c & 1u); }
+void logical_sync_owner(s_target_entry *entry);
+void logical_apply_clear(s_target_entry *entry);
 
-s_gpu_image *g_gather_scratch; // edram_gather_samples' columns, grown as needed
+// The single-sampled pixel column (row) under 4x sample 0 of column (row) c of a multisampled depth view.
+uint32_t depth_sample0(uint32_t c) { return ((c & ~1u) << 1) | (c & 1u); }
 
-// A 4x multisampled view over EDRAM a surface of fewer samples drew. Halo 3 resolves the scene depth for the sniper
-// rifle's scope screen and the Ghost's display through one (player_view_resolve_depth_of_field_source: surface 5, a
-// 576x320 4x view of the 1152x640 scene depth; surface 6 over a split-screen view's 2x depth), and its distortion
-// particles depth-test against another (surface 4). The Xenos keeps the samples of every view of an EDRAM range where
-// a single-sampled view of it has its pixels (XGSurfaceSize: 2x doubles the height, 4x the width too), arranged in
-// 4x4-sample blocks; per xenia-edge edram.xesli (XeEdramOffsetBytes), sample s of 4x pixel (x, y) is at
-//   u = ((x & ~1) << 1) | (x & 1) | ((s & 1) << 1),   v = ((y & ~1) << 1) | (y & 1) | (s & 2)
-// and 2x pixel (x, y) sample s at u = (x & ~2) | (s << 1), v = ((y & ~1) << 1) | (y & 1) | (x & 2), for views of
-// the same pitch in tiles. So 4x sample 0 of (x, y) is single-sampled pixel (u0(x), u0(y)) and 2x pixel (u0(x), y)
-// sample 0 (u0 = edram_sample0). The images here keep one sample per pixel: the view's gets sample 0 (what a
-// FRAGMENT0 or depth resolve copies and what its draws test against), the surface's holds its pixels' one value. A
-// pair of the view's columns (rows) is a pair of adjacent columns (rows) of the surface, so the copy goes by runs:
-// columns, then (over a single-sampled surface) rows out of a scratch image. A 4x view over a surface of another
-// format, depth or pitch is reported and left to edram_sync_owner's other cases. Returns whether it copied.
-bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
+s_gpu_image *g_gather_scratch; // gather_depth_samples' columns, grown as needed
+
+// A 4x multisampled view over a logical depth target drawn by a surface of fewer samples (Halo 3 resolves scene depth
+// for the sniper rifle's scope screen and the Ghost's display through surface 5 or 6 over surface 3, and distortion
+// particles depth-test against surface 4). Each 4x sample-0 coordinate (x, y) maps to (depth_sample0(x), depth_sample0(y))
+// over a 1x owner, or (depth_sample0(x), y) over a 2x owner.
+bool gather_depth_samples(s_target_entry *owner, s_target_entry *entry)
 {
     const uint32_t os = owner->scale != 0 ? owner->scale : g_res_scale;
     const uint32_t n = entry->scale != 0 ? entry->scale : g_res_scale;
     if (owner->msaa > 1u || entry->msaa != 2u || owner->depth != entry->depth || owner->host_format != entry->host_format ||
-        os != n || edram_pitch_tiles(owner) != edram_pitch_tiles(entry)) {
+        os != n) {
         char detail[160];
-        snprintf(detail, sizeof(detail), "%ux%u/m%u/f%08x over %ux%u/m%u/f%08x at edram %x", entry->width,
+        snprintf(detail, sizeof(detail), "%ux%u/m%u/f%08x over %ux%u/m%u/f%08x at target %x", entry->width,
                  entry->height, entry->msaa, entry->d3d_format, owner->width, owner->height, owner->msaa,
-                 owner->d3d_format, entry->edram_base);
+                 owner->d3d_format, entry->logical_target);
         report(owner->msaa * 0x101u ^ entry->msaa * 0x10001u ^ owner->host_format * 7u ^ entry->host_format * 13u ^
                    0x6d736161u,
-               "a 4x multisampled view over EDRAM of a surface of another format or pitch (its samples not gathered; "
-               "a 4x view over a 1x or 2x surface of the same format and pitch is)", detail);
+               "a 4x multisampled depth view over a surface of another format or scale (its samples not gathered)", detail);
         return false;
     }
     const bool rows_too = owner->msaa == 0; // over a 2x surface the view's rows are its rows
-    // the view's columns and rows whose sample 0 lies inside the surface (edram_sample0 grows with c)
+    // the view's columns and rows whose sample 0 lies inside the surface (depth_sample0 grows with c)
     uint32_t w = 0, h = 0;
-    while (w < entry->width && edram_sample0(w) < owner->width)
+    while (w < entry->width && depth_sample0(w) < owner->width)
         w++;
-    while (h < entry->height && (rows_too ? edram_sample0(h) : h) < owner->height)
+    while (h < entry->height && (rows_too ? depth_sample0(h) : h) < owner->height)
         h++;
     if (w == 0 || h == 0)
         return false;
@@ -2946,7 +3000,7 @@ bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
         }
     }
 #endif
-    const uint32_t span = rows_too ? edram_sample0(h - 1u) + 1u : h; // the surface's rows the view's rows come from
+    const uint32_t span = rows_too ? depth_sample0(h - 1u) + 1u : h; // the surface's rows the view's rows come from
     if (rows_too) {
         s_gpu_image_desc have = {};
         if (g_gather_scratch != 0)
@@ -2966,7 +3020,7 @@ bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
             desc.usage = k_gpu_image_transfer_src | k_gpu_image_transfer_dst;
             g_gather_scratch = gpu_image_create(g_gpu, &desc);
             if (g_gather_scratch == 0) {
-                report(0x67617468u, "the scratch image of a multisampled EDRAM view could not be made (not carried)");
+                report(0x67617468u, "the scratch image of a multisampled depth view could not be made (not carried)");
                 return false;
             }
         }
@@ -2979,7 +3033,7 @@ bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
     uint32_t count = 0;
     for (uint32_t x = 0; x < w; x += 2u) {
         s_gpu_copy_rect &r = rects[count++];
-        r.source_x = (int32_t)(edram_sample0(x) * n);
+        r.source_x = (int32_t)(depth_sample0(x) * n);
         r.source_y = 0;
         r.destination_x = (int32_t)(x * n);
         r.destination_y = 0;
@@ -2992,7 +3046,7 @@ bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
         for (uint32_t y = 0; y < h; y += 2u) {
             s_gpu_copy_rect &r = rects[count++];
             r.source_x = 0;
-            r.source_y = (int32_t)(edram_sample0(y) * n);
+            r.source_y = (int32_t)(depth_sample0(y) * n);
             r.destination_x = 0;
             r.destination_y = (int32_t)(y * n);
             r.width = w * n;
@@ -3003,8 +3057,8 @@ bool edram_gather_samples(s_target_entry *owner, s_target_entry *entry)
     free(rects);
     if (tracing()) {
         char text[160];
-        snprintf(text, sizeof(text), "trace edram samples %ux%u (4x sample 0) of %p (%ux) into %p, edram %x\n", w, h,
-                 owner->key, owner->msaa == 0 ? 1u : 2u, entry->key, entry->edram_base);
+        snprintf(text, sizeof(text), "trace gather depth samples %ux%u (4x sample 0) of %p (%ux) into %p, target %x\n",
+                 w, h, owner->key, owner->msaa == 0 ? 1u : 2u, entry->key, entry->logical_target);
         port_write_error(text);
     }
     return true;
@@ -3038,25 +3092,21 @@ bool dispatch_cropped_depth(s_target_entry *owner, s_gpu_image *destination,
 bool resolve_cropped_depth(s_target_entry *source, s_gpu_image *destination, const int rect[4], uint32_t dest_x,
                            uint32_t dest_y, uint32_t w, uint32_t h)
 {
-    if (g_gpu->caps.kind != k_gpu_backend_vulkan || source->back_buffer || source->edram_base == 0xffffffffu ||
-        source->msaa != 2u || source->host_format != k_gpu_format_d32_sfloat_s8_uint || source->pending_clear_flags != 0 ||
+    if (g_gpu->caps.kind != k_gpu_backend_vulkan || source->msaa != 2u ||
+        source->host_format != k_gpu_format_d32_sfloat_s8_uint || source->pending_clear_flags != 0 ||
         source->image == destination || rect[0] < 0 || rect[1] < 0 ||
         (uint64_t)(uint32_t)rect[0] + w != (uint32_t)rect[2] ||
         (uint64_t)(uint32_t)rect[1] + h != (uint32_t)rect[3])
         return false;
-    uint32_t index;
-    if (!map_find(&g_edram_owner, edram_key(source->edram_base), &index) || index == 0 || index > g_targets.count)
-        return false;
-    s_target_entry *owner = &g_targets.items[index - 1u];
-    if (owner == source || owner->image == 0 || owner->image == destination || owner->edram_base != source->edram_base ||
-        owner->content == 0 || owner->content == source->content || owner->pending_clear_flags != 0 ||
+    s_target_entry *owner = logical_active_owner(source);
+    if (owner == 0 || owner->image == destination || owner->pending_clear_flags != 0 ||
         !owner->depth || owner->msaa > 1u || owner->host_format != source->host_format ||
-        (owner->scale != 0 ? owner->scale : g_res_scale) != 1u || edram_pitch_tiles(owner) != edram_pitch_tiles(source) ||
-        edram_sample0((uint32_t)rect[2] - 1u) >= owner->width ||
-        (owner->msaa == 0 ? edram_sample0((uint32_t)rect[3] - 1u) : (uint32_t)rect[3] - 1u) >= owner->height)
+        (owner->scale != 0 ? owner->scale : g_res_scale) != 1u ||
+        depth_sample0((uint32_t)rect[2] - 1u) >= owner->width ||
+        (owner->msaa == 0 ? depth_sample0((uint32_t)rect[3] - 1u) : (uint32_t)rect[3] - 1u) >= owner->height)
         return false;
-    for (const s_edram_clear &pending : g_edram_clears)
-        if (pending.base == source->edram_base + 1u && pending.depth && pending.serial > source->content)
+    for (const s_logical_clear &pending : g_logical_clears)
+        if (pending.logical_target == source->logical_target && pending.depth && pending.serial > source->content)
             return false;
     const s_cropped_depth_parameters params = { w, h, (uint32_t)rect[0], (uint32_t)rect[1], owner->msaa == 0 };
     // The original view still needs a full gather if it is later used as an attachment.
@@ -3088,7 +3138,7 @@ void materialize_target_contents(s_target_entry *entry)
     restore_color_snapshot(entry); // only still linked if the standalone clear could not begin
 }
 
-// Sampling and EDRAM reads can use the immutable snapshot without filling the
+// Sampling and logical-target reads can use the immutable snapshot without filling the
 // spare. A transfer reader must put the snapshot back into its sampled layout.
 s_gpu_image *target_read_image(s_target_entry *target)
 {
@@ -3127,31 +3177,25 @@ void materialize_pending_7e3_for_owner(const s_target_entry *owner)
         materialize_pending_7e3(pending);
 }
 
-void edram_sync(s_target_entry *entry)
+void logical_sync(s_target_entry *entry)
 {
-    edram_sync_owner(entry);
-    edram_apply_clear(entry);
+    logical_sync_owner(entry);
+    logical_apply_clear(entry);
 }
 
-void edram_sync_owner(s_target_entry *entry)
+void logical_sync_owner(s_target_entry *entry)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0)
-        return;
-    uint32_t index = 0;
-    if (!map_find(&g_edram_owner, edram_key(entry->edram_base), &index) || index == 0 || index > g_targets.count)
-        return;
-    s_target_entry *owner = &g_targets.items[index - 1u];
-    if (owner == entry || owner->image == 0 || owner->edram_base != entry->edram_base || owner->content == 0 ||
-        entry->content == owner->content)
+    s_target_entry *owner = logical_active_owner(entry);
+    if (owner == 0)
         return;
     s_gpu_image *from = target_read_image(owner);
     entry->content = owner->content;
     if (entry->depth && !owner->depth && owner->restored_texture != 0 && owner->restored_content == owner->content) {
-        // a color surface over this depth buffer's EDRAM, drawn from a depth resolve of it (restore_ldr_hdr_depth
-        // after predicated tiling): its bits are that depth and stencil again. The two surfaces share the EDRAM
-        // pitch (widths in whole 80-sample tiles) and height, so texel (x, y) is the same sample in both.
+        // a color surface sharing this depth target, drawn from a depth resolve of it (restore_ldr_hdr_depth):
+        // its bits represent that depth and stencil again, at matching dimensions.
         s_texture_entry *texture = owner->restored_texture <= g_textures.count ? &g_textures.items[owner->restored_texture - 1u] : 0;
-        if (texture != 0 && texture->image != 0 && texture->depth_edram == entry->edram_base + 1u &&
+        if (texture != 0 && texture->image != 0 && texture->resolved_depth != 0 &&
+            texture->source_logical_target == entry->logical_target &&
             texture->host_format == entry->host_format) {
             s_gpu_image_desc desc = {};
             gpu_image_get_desc(g_gpu, texture->image, &desc);
@@ -3161,7 +3205,7 @@ void edram_sync_owner(s_target_entry *entry)
             gpu_cmd_copy_depth(g_gpu, texture->image, 0, 0, w, h, entry->image, 0, 0);
             if (tracing()) {
                 char text[160];
-                snprintf(text, sizeof(text), "trace depth restore %ux%u into edram %x\n", w, h, entry->edram_base);
+                snprintf(text, sizeof(text), "trace depth restore %ux%u into target %x\n", w, h, entry->logical_target);
                 port_write_error(text);
             }
         } else {
@@ -3172,12 +3216,11 @@ void edram_sync_owner(s_target_entry *entry)
             clear_pass_attachments();
         return;
     }
-    // a 4x view over a 1x or 2x surface's EDRAM: its samples (other pairings of sample counts go on as surfaces of
-    // one sample count, below)
+    // a 4x view over a 1x or 2x depth surface sharing this logical target: gather sample 0
     if (entry->msaa == 2u && owner->msaa != 2u) {
         restore_color_snapshot(owner);
         from = owner->image;
-        if (edram_gather_samples(owner, entry)) {
+        if (gather_depth_samples(owner, entry)) {
             if (!gpu_rendering(g_gpu, 0, 0))
                 clear_pass_attachments();
             return;
@@ -3203,32 +3246,29 @@ void edram_sync_owner(s_target_entry *entry)
                texel_layout(entry->d3d_format) == k_xenos_format_2_10_10_10_float &&
                owner->host_format == k_gpu_format_a2b10g10r10_unorm &&
                entry->host_format == k_gpu_format_r16g16b16a16_sfloat && g_vk != 0) {
-        // Reverse 7e3 EDRAM alias (Halo 3's Cortana/Gravemind screen effect draws chud_cortana_composite to
-        // surface 67 (2_10_10_10) at EDRAM base 1216 and then switches back to surface 1 (2_10_10_10_FLOAT)):
+        // Reverse 7e3 view transition (Halo 3's Cortana/Gravemind screen effect draws chud_cortana_composite to
+        // surface 67 (2_10_10_10) on logical target 1 and then switches back to surface 1 (2_10_10_10_FLOAT)):
         // decode the 10-bit 7e3 codewords stored as unorm back into float16.
         restore_color_snapshot(entry);
         if (!xe_layout_call(gpu_fp_decode_7e3, g_vk, from, entry->image))
             report(owner->host_format * 0x10001u ^ entry->host_format ^ 0x37653364u,
-                   "a reverse 7e3 EDRAM alias (2_10_10_10 -> 2_10_10_10_FLOAT) could not be decoded (not carried)");
+                   "a reverse 7e3 target view (2_10_10_10 -> 2_10_10_10_FLOAT) could not be decoded (not carried)");
     } else if (!owner->depth && !entry->depth && texel_layout(owner->d3d_format) == k_xenos_format_8_8_8_8 &&
                texel_layout(entry->d3d_format) == k_xenos_format_8_8_8_8 &&
                format_is_gamma(owner->d3d_format) != format_is_gamma(entry->d3d_format)) {
-        // One EDRAM through the other color space (Halo 3's water pass switches a base between 8_8_8_8_GAMMA and
-        // 8_8_8_8): EDRAM holds the gamma target's codes, so the linear surface over a gamma owner's bits reads them
-        // as plain unorm (encode), and a gamma surface over plain bits holds their degamma (decode). The direction is
-        // what xenon-pc-comp 98d8188 and Halo3Rex 118dfa2 had to fix.
+        // One logical target viewed through the other color space (8_8_8_8_GAMMA <-> 8_8_8_8): linearize/encode PWL.
         restore_color_snapshot(entry);
         if (!xe_layout_call(gpu_cmd_convert_pwl, g_gpu, from, entry->image, format_is_gamma(owner->d3d_format) ? 1u : 0u))
             report(owner->host_format * 0x10001u ^ entry->host_format ^ 0x70776cu,
-                   "an EDRAM alias between gamma and linear 8_8_8_8 the device cannot convert (not carried)");
+                   "a logical target view between gamma and linear 8_8_8_8 the device cannot convert (not carried)");
     } else if (!owner->depth && !entry->depth && owner_bytes == entry_bytes && owner_bytes != 0) {
-        report(owner->host_format * 0x10001u ^ entry->host_format, "an EDRAM alias between two formats copied by value");
+        report(owner->host_format * 0x10001u ^ entry->host_format, "a logical target view between two formats copied by value");
         gpu_cmd_copy_image(g_gpu, from, 0, 0, owner->width * os, owner->height * os,
                            entry->image, 0, 0, 0, 0, entry->width * es, entry->height * es);
         unlink_color_snapshot(entry);
     } else {
         report(owner->host_format * 0x10001u ^ entry->host_format,
-               "an EDRAM alias between depth formats or texels of other sizes (not carried)");
+               "a logical target view between depth formats or texels of other sizes (not carried)");
     }
     if (!gpu_rendering(g_gpu, 0, 0)) {
         if (owner->snapshot_texture) color_snapshot_sampleable(from);
@@ -3236,15 +3276,16 @@ void edram_sync_owner(s_target_entry *entry)
     }
 }
 
-// A pending EDRAM clear at the entry's base newer than its contents: the rectangle is cleared in this surface (the
-// tile-size surface that sits on that EDRAM now), which then owns the base, so the clear is applied once.
-void edram_apply_clear(s_target_entry *entry)
+// A pending logical-target clear newer than `entry`'s contents: the rectangle is cleared in `entry`, which then owns
+// the logical target so the clear is applied once.
+void logical_apply_clear(s_target_entry *entry)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0)
+    if (!has_logical_target(entry))
         return;
     const uint32_t es = entry->scale != 0 ? entry->scale : g_res_scale;
-    for (s_edram_clear &pending : g_edram_clears) {
-        if (pending.base != entry->edram_base + 1u || pending.serial <= entry->content || (pending.depth != 0) != (entry->depth != 0))
+    for (s_logical_clear &pending : g_logical_clears) {
+        if (pending.logical_target != entry->logical_target || pending.serial <= entry->content ||
+            (pending.depth != 0) != (entry->depth != 0))
             continue;
         materialize_target_contents(entry);
         int32_t rect[4] = { pending.rect[0], pending.rect[1], pending.rect[2], pending.rect[3] };
@@ -3260,115 +3301,90 @@ void edram_apply_clear(s_target_entry *entry)
             end_pass();
             if (tracing()) {
                 char text[160];
-                snprintf(text, sizeof(text), "trace edram clear %x (%d,%d,%d,%d) into %p\n", entry->edram_base, rect[0], rect[1],
-                         rect[2], rect[3], entry->key);
+                snprintf(text, sizeof(text), "trace logical clear %x (%d,%d,%d,%d) into %p\n", entry->logical_target,
+                         rect[0], rect[1], rect[2], rect[3], entry->key);
                 port_write_error(text);
             }
         }
         entry->content = pending.serial;
-        map_set(&g_edram_owner, edram_key(entry->edram_base), (uint32_t)(entry - g_targets.items) + 1u);
+        map_set(&g_logical_owner, logical_key(entry->logical_target), (uint32_t)(entry - g_targets.items) + 1u);
     }
 }
 
-// Marks `entry`'s prior EDRAM contents as discarded (about to be 100% overwritten by a full-target clear) so
-// edram_sync_owner / edram_apply_clear will not waste GPU work copying or reinterpreting stale contents into it.
-void edram_discard_contents(s_target_entry *entry)
+// Marks `entry`'s prior logical-target contents as discarded (about to be 100% overwritten by a full-target clear) so
+// logical_sync_owner / logical_apply_clear will not waste GPU work copying or reinterpreting stale contents into it.
+void logical_discard_contents(s_target_entry *entry)
 {
     if (entry == 0)
         return;
     materialize_pending_7e3_for_owner(entry);
     entry->pending_clear_flags = 0;
-    if (entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0)
+    if (!has_logical_target(entry))
         return;
-    uint32_t index = 0;
-    if (map_find(&g_edram_owner, edram_key(entry->edram_base), &index) && index != 0 && index <= g_targets.count) {
-        s_target_entry *owner = &g_targets.items[index - 1u];
-        if (owner != entry && owner->edram_base == entry->edram_base && owner->content != 0)
-            entry->content = owner->content;
-    }
-    for (s_edram_clear &pending : g_edram_clears) {
-        if (pending.base == entry->edram_base + 1u && (pending.depth != 0) == (entry->depth != 0))
-            pending.base = 0;
+    if (s_target_entry *owner = logical_active_owner(entry))
+        entry->content = owner->content;
+    for (s_logical_clear &pending : g_logical_clears) {
+        if (pending.logical_target == entry->logical_target && (pending.depth != 0) == (entry->depth != 0))
+            pending.logical_target = 0;
     }
 }
 
-bool edram_needs_sync(const s_target_entry *entry)
+bool logical_needs_sync(const s_target_entry *entry)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0)
+    if (!has_logical_target(entry))
         return false;
-    uint32_t index = 0;
-    if (map_find(&g_edram_owner, edram_key(entry->edram_base), &index) && index != 0 && index <= g_targets.count) {
-        const s_target_entry *owner = &g_targets.items[index - 1u];
-        if (owner != entry && owner->image != 0 && owner->edram_base == entry->edram_base && owner->content != 0 &&
-            entry->content != owner->content)
-            return true;
-    }
-    for (const s_edram_clear &pending : g_edram_clears) {
-        if (pending.base == entry->edram_base + 1u && pending.serial > entry->content &&
+    if (logical_active_owner(entry) != 0)
+        return true;
+    for (const s_logical_clear &pending : g_logical_clears) {
+        if (pending.logical_target == entry->logical_target && pending.serial > entry->content &&
             (pending.depth != 0) == (entry->depth != 0))
             return true;
     }
     return false;
 }
 
-// If `entry` would need edram_sync_owner via gpu_cmd_reinterpret_7e3 from `owner->image` (and has no pending
-// edram_apply_clear), returns `owner`; else NULL. Used by port_vk_resolve to reinterpret directly into the resolve
+// If `entry` would need logical_sync_owner via gpu_cmd_reinterpret_7e3 from `owner->image` (and has no pending
+// logical_apply_clear), returns `owner`; else NULL. Used by port_vk_resolve to reinterpret directly into the resolve
 // texture without an intermediate copy through `entry->image`.
-s_target_entry *edram_7e3_owner(s_target_entry *entry)
+s_target_entry *logical_7e3_owner(s_target_entry *entry)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0 || entry->depth)
+    if (entry == 0 || entry->depth)
         return 0;
-    uint32_t index = 0;
-    if (!map_find(&g_edram_owner, edram_key(entry->edram_base), &index) || index == 0 || index > g_targets.count)
+    s_target_entry *owner = logical_active_owner(entry);
+    if (owner == 0 || owner->depth || (entry->msaa == 2u && owner->msaa != 2u))
         return 0;
-    s_target_entry *owner = &g_targets.items[index - 1u];
-    if (owner == entry || owner->image == 0 || owner->edram_base != entry->edram_base || owner->content == 0 ||
-        entry->content == owner->content)
-        return 0;
-    if (owner->depth || (entry->msaa == 2u && owner->msaa != 2u))
-        return 0;
-    if (owner->width != entry->width || owner->height != entry->height)
-        return 0;
-    if (owner->host_format == entry->host_format)
+    if (owner->width != entry->width || owner->height != entry->height || owner->host_format == entry->host_format)
         return 0;
     if (g_storage_a2b10g10r10 < 0)
         g_storage_a2b10g10r10 = gpu_format_storage(g_gpu, k_gpu_format_a2b10g10r10_unorm) ? 1 : 0;
     if (texel_layout(owner->d3d_format) != k_xenos_format_2_10_10_10_float ||
         entry->host_format != k_gpu_format_a2b10g10r10_unorm || g_storage_a2b10g10r10 <= 0)
         return 0;
-    for (const s_edram_clear &pending : g_edram_clears) {
-        if (pending.base == entry->edram_base + 1u && pending.serial > entry->content && pending.depth == 0)
+    for (const s_logical_clear &pending : g_logical_clears) {
+        if (pending.logical_target == entry->logical_target && pending.serial > entry->content && pending.depth == 0)
             return 0;
     }
     return owner;
 }
 
-// If `entry` would need edram_sync_owner via gpu_cmd_convert_pwl from `owner->image` (and has no pending
-// edram_apply_clear), returns `owner` and writes `*out_encode`; else NULL. Used by port_vk_resolve to convert
+// If `entry` would need logical_sync_owner via gpu_cmd_convert_pwl from `owner->image` (and has no pending
+// logical_apply_clear), returns `owner` and writes `*out_encode`; else NULL. Used by port_vk_resolve to convert
 // directly into the resolve texture without an intermediate copy through `entry->image`.
-s_target_entry *edram_pwl_owner(s_target_entry *entry, uint32_t *out_encode)
+s_target_entry *logical_pwl_owner(s_target_entry *entry, uint32_t *out_encode)
 {
-    if (entry == 0 || entry->back_buffer || entry->edram_base == 0xffffffffu || entry->image == 0 || entry->depth)
+    if (entry == 0 || entry->depth)
         return 0;
-    uint32_t index = 0;
-    if (!map_find(&g_edram_owner, edram_key(entry->edram_base), &index) || index == 0 || index > g_targets.count)
+    s_target_entry *owner = logical_active_owner(entry);
+    if (owner == 0 || owner->depth || (entry->msaa == 2u && owner->msaa != 2u))
         return 0;
-    s_target_entry *owner = &g_targets.items[index - 1u];
-    if (owner == entry || owner->image == 0 || owner->edram_base != entry->edram_base || owner->content == 0 ||
-        entry->content == owner->content)
-        return 0;
-    if (owner->depth || (entry->msaa == 2u && owner->msaa != 2u))
-        return 0;
-    if (owner->width != entry->width || owner->height != entry->height)
-        return 0;
-    if (owner->host_format == entry->host_format)
+    if (owner->width != entry->width || owner->height != entry->height || owner->host_format == entry->host_format)
         return 0;
     if (texel_layout(owner->d3d_format) != k_xenos_format_8_8_8_8 ||
         texel_layout(entry->d3d_format) != k_xenos_format_8_8_8_8 ||
         format_is_gamma(owner->d3d_format) == format_is_gamma(entry->d3d_format))
         return 0;
-    for (const s_edram_clear &pending : g_edram_clears) {
-        if (pending.base == entry->edram_base + 1u && pending.serial > entry->content && pending.depth == 0)
+    for (const s_logical_clear &pending : g_logical_clears) {
+        if (pending.logical_target == entry->logical_target && pending.serial > entry->content && pending.depth == 0)
             return 0;
     }
     if (out_encode != 0)
@@ -3383,11 +3399,9 @@ bool touches_depth(const s_port_vk_render_state &rs)
 }
 
 // The depth surface a pass attaches: the bound one, unless it is smaller than a bound color target and the draw or
-// clear does not touch depth or stencil. The Xenos binds surfaces as EDRAM ranges each of its own size, so a draw that
-// leaves depth alone covers its whole color target whatever depth surface is bound; a host render area lies within
-// every attachment, so attaching the smaller one would clip it. (The split-screen composite,
-// screen_postprocess_blit_player_view, copies each 864x320 view into the 1152x640 frame with a view's 864x320 depth
-// surface still bound and Z off.) A later draw that does touch depth begins the pass again with it.
+// clear does not touch depth or stencil. A host render area lies within every attachment, so attaching a smaller depth
+// surface would clip a larger color target (e.g. splitscreen composite with a smaller view depth bound and Z off). A
+// later draw that does touch depth begins the pass again with it.
 s_target_entry *pass_depth(bool touches)
 {
     if (g_bound_depth == 0 || g_bound_depth->image == 0 || touches)
@@ -3403,12 +3417,12 @@ s_target_entry *pass_depth(bool touches)
     return g_bound_depth;
 }
 
-// Whether two bound color targets are one EDRAM range: the same surface, or two surfaces at one ColorBase (a surface
-// over a texture level, edram_base 0xffffffff, and the back buffer are only ever the same as themselves).
-bool same_edram(const s_target_entry *a, const s_target_entry *b)
+// Whether two bound color targets represent the same logical target (texture-level targets 0/0xffffffff and the back
+// buffer are only ever identical to themselves).
+bool same_logical_target(const s_target_entry *a, const s_target_entry *b)
 {
-    return a == b ||
-           (a->edram_base != 0xffffffffu && a->edram_base == b->edram_base && !a->back_buffer && !b->back_buffer);
+    return a == b || (a->logical_target != 0 && a->logical_target != 0xffffffffu &&
+                      a->logical_target == b->logical_target && !a->back_buffer && !b->back_buffer);
 }
 
 // The color slots a draw writes (bit i: render target i): the outputs its pixel shader exports (`outputs`, bit i: oCi)
@@ -3422,15 +3436,9 @@ uint32_t written_color_slots(const s_port_vk_render_state &rs, uint32_t outputs)
     return written;
 }
 
-// The color slots a draw or clear attaches (bit i: g_bound_color[i]); `written`: the slots it writes. The Xbox D3D
-// lets one surface (or two at one EDRAM base) be bound as two render targets, and Halo 3's dynamic lights do so: they
-// bind the LDR accumulation surface as both targets (render_objects_build_lighting gets surface 13 for surface0 and
-// surface1; rasterizer_set_light_render_targets) for a shader that writes the light to oC0 and its HDR copy, 1/128 as
-// bright, to oC1. Attached twice to one host rendering, the image is written by both attachments unordered
-// (undefined; on NVIDIA each 8x8 tile kept one of the two sums: Arrival's cinematic lights shone on characters in a
-// screen door of 8x8 blocks). As in Xenia (RenderTargetCache::Update, from the same Halo 3 lighting pass), a target is
-// attached once, at the lowest of its slots the operation writes (the lowest of them when it writes none), and its
-// other slots are left out.
+// The color slots a draw or clear attaches (bit i: g_bound_color[i]); `written`: the slots it writes. Halo 3's dynamic
+// lights bind surface 13 to both rt0 and rt1; attaching the same logical target once at the lowest written slot (or lowest
+// bound slot when none are written) prevents undefined duplicate-attachment writes.
 uint32_t attached_color_slots(uint32_t written)
 {
     uint32_t slots = 0;
@@ -3438,10 +3446,10 @@ uint32_t attached_color_slots(uint32_t written)
         const s_target_entry *target = g_bound_color[i];
         if (target == 0 || target->image == 0)
             continue;
-        uint32_t keeper = i; // the slot of target's EDRAM that is attached
+        uint32_t keeper = i;
         for (uint32_t j = 0; j < 4; j++) {
             const s_target_entry *other = g_bound_color[j];
-            if (j == i || other == 0 || other->image == 0 || !same_edram(target, other))
+            if (j == i || other == 0 || other->image == 0 || !same_logical_target(target, other))
                 continue;
             const uint32_t wk = (written >> keeper) & 1u, wj = (written >> j) & 1u;
             if (wj > wk || (wj == wk && j < keeper))
@@ -3451,8 +3459,8 @@ uint32_t attached_color_slots(uint32_t written)
             slots |= 1u << i;
         } else if (tracing()) {
             char text[160];
-            snprintf(text, sizeof(text), "trace   rt%u %p is rt%u's EDRAM (base %x): not attached\n", i, target->key,
-                     keeper, target->edram_base);
+            snprintf(text, sizeof(text), "trace   rt%u %p shares rt%u's logical target %x: not attached\n", i, target->key,
+                     keeper, target->logical_target);
             port_write_error(text);
         }
     }
@@ -3461,9 +3469,10 @@ uint32_t attached_color_slots(uint32_t written)
 
 // Makes the bound targets of `slots` (attached_color_slots) the current rendering (begun anew only when they changed);
 // `touches`: whether what is about to be drawn or cleared touches depth or stencil (pass_depth).
-// When `out_slots != 0`, unwritten color slots that would require an edram_sync are dropped before opening a new pass
-// so no wasted convert_pwl/reinterpret_7e3 runs and the untouched target is not falsely marked as EDRAM owner.
-bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t *out_slots = 0)
+// When `out_slots != 0`, unwritten color slots that would require a logical_sync are dropped before opening a new pass
+// so no wasted convert_pwl/reinterpret_7e3 runs and the untouched target is not falsely marked as logical target owner.
+bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t *out_slots = 0,
+                 s_target_entry *overwrite = nullptr)
 {
     s_gpu_image *colors[4];
     s_target_entry *targets[4];
@@ -3514,7 +3523,7 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
         uint32_t filtered = slots;
         for (uint32_t i = 0; i < 4; i++) {
             if ((filtered & (1u << i)) != 0 && (written & (1u << i)) == 0 && targets[i] != 0 &&
-                edram_needs_sync(targets[i]) && ((filtered & ~(1u << i)) != 0 || depth != 0))
+                logical_needs_sync(targets[i]) && ((filtered & ~(1u << i)) != 0 || depth != 0))
                 filtered &= ~(1u << i);
         }
         if (filtered != slots) {
@@ -3526,19 +3535,19 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
             }
         }
     }
-    // the targets take up what their EDRAM holds, then own it
+    // the targets take up what their logical target holds, then own it
     for (uint32_t i = 0; i < 4; i++) {
         materialize_pending_7e3_for_owner(targets[i]);
-        edram_sync(targets[i]);
+        logical_sync(targets[i]);
     }
     materialize_pending_7e3_for_owner(depth_target);
-    edram_sync(depth_target);
+    logical_sync(depth_target);
     // Load operations cover only the render area common to all attachments. Preserve
     // the old pixels outside that area even when this target has a pending full clear.
     uint32_t discard_snapshots = 0;
     for (uint32_t i = 0; i < count; ++i) {
         auto *t = targets[i];
-        if (!t || !t->snapshot_texture) continue;
+        if (!t || t == overwrite || !t->snapshot_texture) continue;
         bool full_clear = (t->pending_clear_flags & k_gpu_clear_color) &&
             (!depth_target || (depth_target->host_width >= t->host_width && depth_target->host_height >= t->host_height));
         for (uint32_t j = 0; full_clear && j < count; ++j)
@@ -3548,6 +3557,10 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
         else restore_color_snapshot(t);
     }
     s_gpu_clear pass_clear = {};
+    if (overwrite) {
+        pass_clear.flags = k_gpu_discard_color;
+        pass_clear.color_mask = 1;
+    }
     bool have_pass_color = false;
     uint32_t extra_clear_mask = 0;
     float extra_clear_colors[4][4];
@@ -3594,14 +3607,14 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
     bool aliases_depth = false;
     for (uint32_t i = 0; i < 4; i++) {
         if (discard_snapshots & (1u << i)) unlink_color_snapshot(targets[i]);
-        edram_written(targets[i]);
-        if (!aliases_depth && targets[i] != 0 && !targets[i]->depth && targets[i]->edram_base != 0xffffffffu) {
-            if (g_depth_resolve_edram_overflow) {
+        if (targets[i] != overwrite) logical_written(targets[i]);
+        if (!aliases_depth && has_logical_target(targets[i]) && !targets[i]->depth) {
+            if (g_depth_resolve_targets_overflow) {
                 aliases_depth = true;
             } else {
-                const uint32_t key = targets[i]->edram_base + 1u;
-                for (uint32_t j = 0; j < g_depth_resolve_edram_count; j++) {
-                    if (g_depth_resolve_edram[j] == key) {
+                const uint32_t key = targets[i]->logical_target;
+                for (uint32_t j = 0; j < g_depth_resolve_target_count; j++) {
+                    if (g_depth_resolve_targets[j] == key) {
                         aliases_depth = true;
                         break;
                     }
@@ -3610,7 +3623,7 @@ bool ensure_pass(bool touches, uint32_t slots, uint32_t written = 0xfu, uint32_t
         }
     }
     g_pass_color_aliases_depth = aliases_depth;
-    edram_written(depth_target);
+    logical_written(depth_target);
     if (out_slots != 0)
         *out_slots = slots;
     return true;
@@ -3730,10 +3743,10 @@ s_texture_entry *resolved_entry(const void *key, const s_port_d3d_texture_source
     if (texel_layout(alias->d3d_format) == layout)
         return alias;
     // A depth resolve read through a 32-bit color header (restore_ldr_hdr_depth samples the 24_8 bits as 8_8_8_8 to
-    // write them back into EDRAM): the PC shaders read that texture as depth, which the depth image's view gives.
-    if (alias->depth_edram != 0 && (layout == k_xenos_format_8_8_8_8 || layout == k_xenos_format_2_10_10_10 ||
-                                    layout == 22u /* 24_8 */ || layout == 23u /* 24_8_FLOAT */ ||
-                                    layout == k_xenos_format_32_float))
+    // render them back into depth): the PC shaders read that texture as depth, which the depth image's view gives.
+    if (alias->resolved_depth != 0 && (layout == k_xenos_format_8_8_8_8 || layout == k_xenos_format_2_10_10_10 ||
+                                       layout == 22u /* 24_8 */ || layout == 23u /* 24_8_FLOAT */ ||
+                                       layout == k_xenos_format_32_float))
         return alias;
     return 0;
 }
@@ -3799,7 +3812,8 @@ void release_texture_image(s_texture_entry *entry)
     if (entry->packed != 0)
         gpu_image_retire(g_gpu, entry->packed);
     entry->packed = 0;
-    entry->depth_edram = 0;
+    entry->resolved_depth = 0;
+    entry->source_logical_target = 0;
     entry->depth_float = 0;
     entry->linear_storage = 0;
     entry->pending_7e3_owner = 0;
@@ -3824,7 +3838,7 @@ s_gpu_image *resolved_image(s_texture_entry *resolved, uint32_t fetch_format, bo
     if (out_skip_gamma != 0)
         *out_skip_gamma = false;
     materialize_pending_7e3(resolved);
-    if (resolved->depth_edram != 0 || texel_layout(fetch_format) != k_xenos_format_8_8_8_8 ||
+    if (resolved->resolved_depth != 0 || texel_layout(fetch_format) != k_xenos_format_8_8_8_8 ||
         texel_layout(resolved->d3d_format) != k_xenos_format_8_8_8_8)
         return resolved->image;
     if (g_xenos && out_skip_gamma != 0 && resolved->linear_storage != 0 && format_is_gamma(fetch_format)) {
@@ -3874,9 +3888,13 @@ s_gpu_image *resolved_image(s_texture_entry *resolved, uint32_t fetch_format, bo
 // console's own resolve would, supersampled. Depth resolves keep their texels (an average depth is no surface's).
 s_gpu_image *resolved_at_draw_scale(s_texture_entry *resolved, s_gpu_image *image, bool *cacheable = 0)
 {
+    // World materials and CHUD sample the camera as an ordinary texture, including at a custom
+    // display resolution where the main pass uses one host pixel per guest pixel.
+    if (texture_camera_target(resolved->source_logical_target))
+        return image;
     const uint32_t texture_scale = resolved->resolved_scale != 0 ? resolved->resolved_scale : g_res_scale;
     const uint32_t draw_scale = bound_res_scale();
-    if (image == 0 || resolved->depth_edram != 0 || texture_scale <= draw_scale || texture_scale % draw_scale != 0)
+    if (image == 0 || resolved->resolved_depth != 0 || texture_scale <= draw_scale || texture_scale % draw_scale != 0)
         return image;
     const uint32_t n = texture_scale / draw_scale;
     s_gpu_image_desc desc = {};
@@ -4001,7 +4019,7 @@ gpu_view resolved_view(s_texture_entry *resolved, uint32_t fetch_format, bool *o
 {
     if (out_skip_gamma != 0)
         *out_skip_gamma = false;
-    if (g_xenos && resolved->depth_edram != 0 && texel_layout(fetch_format) == k_xenos_format_8_8_8_8)
+    if (g_xenos && resolved->resolved_depth != 0 && texel_layout(fetch_format) == k_xenos_format_8_8_8_8)
         return packed_depth_view(resolved, fetch_format, cacheable, out_image);
     s_gpu_image *image = resolved_image(resolved, fetch_format, out_skip_gamma, cacheable);
     image = resolved_at_draw_scale(resolved, image, cacheable);
@@ -4072,6 +4090,7 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     if (g_xe_texture_exports != 0 && xe_exported_texture_view(texture, image_dim, &exported, out_image))
         return exported;
     if (resolved != 0) {
+        resolved->last_used_frame = g_presented;
         if (image_dim == k_shader_pack_image_2d_array) {
             materialize_pending_7e3(resolved);
             return view_of(resolved->image);
@@ -4081,6 +4100,7 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     s_texture_entry *entry = texture_entry(texture->key, true);
     if (entry == 0)
         return GPU_NULL_HANDLE;
+    entry->last_used_frame = g_presented;
     if (entry->resolved && entry->image != 0) {
         if (image_dim == k_shader_pack_image_2d_array) {
             materialize_pending_7e3(entry);
@@ -4430,8 +4450,8 @@ bool color_grading_binding(const s_shader_pack_binding &binding)
                                  strcmp(binding.name, "LocalSampler_color_grading1") == 0);
 }
 
-// A pixel draw sampling a depth resolve while a color target over that same depth buffer's EDRAM is bound writes
-// the depth bits back into EDRAM as color: the depth surface takes them up when it is next used (edram_sync).
+// A pixel draw sampling a depth resolve while a color target sharing that depth logical target is bound writes
+// the depth bits back to that target: the depth surface takes them up when it is next used (logical_sync).
 void note_depth_restore(const s_port_vk_draw *draw)
 {
     if (!g_pass_color_aliases_depth)
@@ -4443,11 +4463,13 @@ void note_depth_restore(const s_port_vk_draw *draw)
         // resolved_entry (memoized): the key's own entry when it is a resolve with an image, else an alias; none
         // means neither is a resolve to look at (the own entry is missing, not resolved or without an image)
         s_texture_entry *texture = slot_resolved(draw, s);
-        if (texture == 0 || !texture->resolved || texture->image == 0 || texture->depth_edram == 0)
+        if (texture == 0 || !texture->resolved || texture->image == 0 || texture->resolved_depth == 0 ||
+            texture->source_logical_target == 0)
             continue;
         for (uint32_t i = 0; i < 4; i++) {
             s_target_entry *target = g_pass_color[i] != 0 ? g_bound_color[i] : 0; // attached (ensure_pass)
-            if (target != 0 && !target->depth && target->edram_base + 1u == texture->depth_edram) {
+            if (has_logical_target(target) && !target->depth &&
+                target->logical_target == texture->source_logical_target) {
                 target->restored_texture = (uint32_t)(texture - g_textures.items) + 1u;
                 target->restored_content = target->content;
             }
@@ -4500,11 +4522,24 @@ gpu_view dummy_view_for(const s_shader_pack_binding &binding)
 
 // ---- shaders and declarations ----
 
+struct s_shader_lookup_cache {
+    const void *object;
+    uint32_t index_1based;
+};
+s_shader_lookup_cache g_shader_lookup_cache[512];
+
 s_shader_entry *shader_entry(const void *object)
 {
-    uint32_t index;
-    if (object == 0 || !map_find(&g_shader_index, key_of(object), &index))
+    if (object == 0)
         return 0;
+    s_shader_lookup_cache &c = g_shader_lookup_cache[(((uintptr_t)object * 11400714819323198485ull) >> 55) & 511u];
+    if (c.object == object && c.index_1based != 0 && c.index_1based <= g_shaders.count)
+        return &g_shaders.items[c.index_1based - 1u];
+    uint32_t index;
+    if (!map_find(&g_shader_index, key_of(object), &index))
+        return 0;
+    c.object = object;
+    c.index_1based = index + 1u;
     return &g_shaders.items[index];
 }
 
@@ -4993,6 +5028,7 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
         entry = &g_buffers.items[index];
     if (entry != 0 && entry->signature == signature && entry->data == source && entry->size == used && !entry->dynamic &&
         entry->generation == generation && entry->buffer != 0) {
+        entry->last_used_frame = g_presented;
         out->buffer = entry->buffer;
         out->offset = 0;
         return true;
@@ -5020,6 +5056,7 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
     entry->size = used;
     entry->generation = generation;
     entry->dynamic = 0;
+    entry->last_used_frame = g_presented;
     void *converted = malloc(used ? used : 1u);
     if (converted == 0)
         return false;
@@ -5072,6 +5109,9 @@ uint32_t convert_indices(const s_port_vk_indices &indices, uint32_t first, uint3
 // vertex buffers), and the draw binds it at the first index's offset; user-pointer indices, a quad list that does not
 // start on a quad, and a buffer rewritten after its first use (from then on: dynamic) are copied into the frame ring
 // for this draw only.
+constexpr uint32_t k_index_cache_size = 128;
+uint32_t g_index_cache[k_index_cache_size]; // indices into g_buffers, plus one
+
 bool upload_indices(const s_port_vk_indices &indices, uint32_t first, uint32_t count, bool quads, s_data_binding *out,
                     uint32_t *out_count)
 {
@@ -5084,32 +5124,41 @@ bool upload_indices(const s_port_vk_indices &indices, uint32_t first, uint32_t c
     const uint32_t out_count_value = quads ? count / 4u * 6u : count;
     s_buffer_entry *entry = 0;
     if (indices.key != 0 && (!quads || (first & 3u) == 0)) {
-        const uint32_t total = indices.size / indices.index_size;
-        const uint32_t converted_count = quads ? total / 4u * 6u : total;
         const uint32_t signature = indices.index_size | (indices.big_endian ? 0x100u : 0u) | (quads ? 0x200u : 0u);
+        const uint32_t touch_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
         const uint64_t key = key_of(indices.key) ^ (uint64_t)mix32(signature);
-        const uint32_t generation = touch_generation(indices.key);
+        uint32_t &cached = g_index_cache[mix64(key) & (k_index_cache_size - 1u)];
         uint32_t index;
-        if (map_find(&g_index_buffer_index, key, &index))
+        if (cached && g_buffers.items[cached - 1].key == indices.key &&
+            g_buffers.items[cached - 1].signature == signature) {
+            entry = &g_buffers.items[cached - 1];
+        } else if (map_find(&g_index_buffer_index, key, &index)) {
             entry = &g_buffers.items[index];
-        if (entry != 0 && entry->key == indices.key && entry->signature == signature && entry->data == indices.data &&
-            entry->size == indices.size && entry->generation == generation && !entry->dynamic && entry->buffer != 0) {
+            cached = index + 1;
+        }
+        const bool same_data = entry && entry->key == indices.key && entry->signature == signature &&
+                               entry->data == indices.data && entry->size == indices.size && entry->buffer;
+        if (same_data && !entry->dynamic &&
+            (entry->touch_epoch == touch_epoch || entry->generation == touch_generation(indices.key))) {
+            entry->touch_epoch = touch_epoch;
+            entry->last_used_frame = g_presented;
             out->buffer = entry->buffer;
             out->offset = (quads ? first / 4u * 6u : first) * 4u;
             *out_count = out_count_value;
             return true;
         }
-        if (entry != 0 && entry->buffer != 0 && entry->key == indices.key && entry->signature == signature &&
-            entry->data == indices.data && entry->size == indices.size) {
+        const uint32_t total = indices.size / indices.index_size;
+        const uint32_t converted_count = quads ? total / 4u * 6u : total;
+        if (same_data) {
             // rewritten since it was converted: the ring from now on (frames in flight may read the device copy)
             entry->dynamic = 1;
-            entry->generation = generation;
         } else if (converted_count != 0) {
             if (entry == 0) {
                 entry = g_buffers.push();
                 if (entry == 0)
                     return false;
                 map_set(&g_index_buffer_index, key, g_buffers.count - 1u);
+                cached = g_buffers.count;
             } else if (entry->buffer != 0) {
                 gpu_buffer_retire(g_gpu, entry->buffer);
                 entry->buffer = 0;
@@ -5118,8 +5167,10 @@ bool upload_indices(const s_port_vk_indices &indices, uint32_t first, uint32_t c
             entry->signature = signature;
             entry->data = indices.data;
             entry->size = indices.size;
-            entry->generation = generation;
+            entry->generation = touch_generation(indices.key);
+            entry->touch_epoch = touch_epoch;
             entry->dynamic = 0;
+            entry->last_used_frame = g_presented;
             uint32_t *converted = (uint32_t *)malloc((size_t)converted_count * 4u);
             if (converted == 0)
                 return false;
@@ -5693,7 +5744,7 @@ void write_resolve_dumps(uint32_t frame)
     FILE *manifest = resolve_dump_path(path, sizeof(path), frame, "_resolves.tsv") ? fopen(path, "wb") : 0;
     if (manifest != 0) {
         static const char k_header[] =
-            "# seq\tr\tdraw_serial\tflags\tkind\tsource\tsrc_edram_base\tsrc_d3d_format\tsrc_host_format\tsrc_size\t"
+            "# seq\tr\tdraw_serial\tflags\tkind\tsource\tsrc_logical_target\tsrc_d3d_format\tsrc_host_format\tsrc_size\t"
             "src_exp_bias\trect\tdest\tdest_d3d_format\tdest_size\tdest_point\tlevel\tslice\tresolve_exp_bias\thost_format\t"
             "storage\tfiles\n";
         fwrite(k_header, 1, sizeof(k_header) - 1u, manifest);
@@ -5805,7 +5856,7 @@ void write_resolve_dumps(uint32_t frame)
                 "%u\t%d\t%u\t%08x\t%s\t%s%u\t%08x\t%08x\t%s\t%ux%u\t%d\t%d,%d,%d,%d\t%p\t%08x\t%ux%u\t%u,%u\t%u\t%u\t%d\t%s\t%s\t%s\n",
                 dump.sequence, dump.depth ? -1 : (int)dump.index, dump.draw_serial, dump.flags, dump.depth ? "depth" : "color",
                 dump.source_key == 0 ? "none" : dump.depth ? "depth" : "rt", dump.depth ? 0u : dump.source_index,
-                dump.source_edram_base, dump.source_d3d_format, gpu_format_name(dump.source_host_format), dump.source_width, dump.source_height,
+                dump.source_logical_target, dump.source_d3d_format, gpu_format_name(dump.source_host_format), dump.source_width, dump.source_height,
                 dump.source_exp_bias, dump.rect[0], dump.rect[1], dump.rect[2], dump.rect[3], dump.dest_key,
                 dump.dest_d3d_format, dump.dest_width, dump.dest_height, dump.dest_x, dump.dest_y, dump.dest_level,
                 dump.dest_slice, dump.resolve_exp_bias, gpu_format_name(dump.host_format),
@@ -6522,15 +6573,36 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
                                              "play/halo3_shaders.abi6.pack" };
                 installed[0] = '\0';
                 port_storage_data_file(candidates[0], installed);
+                s_shader_pack *older = 0;
                 for (const char *candidate : candidates) {
                     if (!*candidate)
                         continue;
                     g_pack = shader_pack_open(candidate);
-                    if (shader_pack_xenos_abi_version(g_pack) == XE_ABI_VERSION_BINDLESS)
-                        break;
+                    if (shader_pack_xenos_abi_version(g_pack) == XE_ABI_VERSION_BINDLESS) {
+                        if (shader_pack_mask_grid(g_pack) == k_shader_pack_mask_grid_display)
+                            break;
+                        if (!older || shader_pack_mask_grid(g_pack) > shader_pack_mask_grid(older)) {
+                            shader_pack_close(older);
+                            older = g_pack;
+                            g_pack = 0;
+                        }
+                    }
                     shader_pack_close(g_pack);
                     g_pack = 0;
                 }
+                // An optional ABI 6 pack from a previous install must not hide the launcher's
+                // newly rebuilt managed pack. Keep the old pack usable when it is the only one.
+                if (!g_pack && older && port_storage_data_file("shaders/halo3_shaders.pack", installed)) {
+                    g_pack = shader_pack_open(installed);
+                    if (shader_pack_mask_grid(g_pack) <= shader_pack_mask_grid(older)) {
+                        shader_pack_close(g_pack);
+                        g_pack = 0;
+                    }
+                }
+                if (g_pack)
+                    shader_pack_close(older);
+                else
+                    g_pack = older;
                 if (!g_pack)
                     continue;
             } else {
@@ -6642,10 +6714,14 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
     if (alignment > g_uniform_alignment && alignment <= 4096u)
         g_uniform_alignment = alignment;
     for (uint32_t i = 0; i < g_gpu->caps.frames_in_flight; i++) {
-        g_rings[i].buffer = gpu_buffer_create(g_gpu, k_ring_size,
-                                              k_gpu_buffer_vertex | k_gpu_buffer_index |
-                                                  k_gpu_buffer_uniform | k_gpu_buffer_storage,
-                                              k_gpu_memory_upload);
+        const uint32_t usage = k_gpu_buffer_vertex | k_gpu_buffer_index | k_gpu_buffer_uniform | k_gpu_buffer_storage;
+        if (g_xenos) {
+            g_rings[i].buffer = gpu_buffer_create(g_gpu, k_ring_size + k_vertex_cache_bytes, usage, k_gpu_memory_upload);
+            if (g_rings[i].buffer)
+                g_rings[i].vertices = (s_vertex_upload_cache *)calloc(1, sizeof(s_vertex_upload_cache));
+        }
+        if (!g_rings[i].buffer)
+            g_rings[i].buffer = gpu_buffer_create(g_gpu, k_ring_size, usage, k_gpu_memory_upload);
         if (g_rings[i].buffer == 0)
             return fail("frame ring", "buffer creation failed");
         g_rings[i].mapped = (uint8_t *)gpu_buffer_mapped(g_gpu, g_rings[i].buffer);
@@ -6804,6 +6880,8 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
             gpu_buffer_destroy(g_gpu, g_rings[i].buffer);
         g_rings[i].buffer = 0;
         g_rings[i].mapped = 0;
+        free(g_rings[i].vertices);
+        g_rings[i].vertices = nullptr;
     }
     gpu_image_destroy(g_gpu, g_dummy_2d);
     gpu_image_destroy(g_gpu, g_dummy_3d);
@@ -6857,6 +6935,8 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     g_targets.release();
     g_pending_7e3_texture = 0;
     g_buffers.release();
+    g_tex_evict_cursor = 0;
+    g_buf_evict_cursor = 0;
     g_shaders.release();
     g_declarations.release();
     map_free(&g_pipeline_index);
@@ -6864,7 +6944,9 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
     map_free(&g_target_index);
     map_free(&g_buffer_index);
     map_free(&g_index_buffer_index);
+    memset(g_index_cache, 0, sizeof(g_index_cache));
     map_free(&g_shader_index);
+    memset(g_shader_lookup_cache, 0, sizeof(g_shader_lookup_cache));
     map_free(&g_declaration_index);
     map_free(&g_touches);
     {
@@ -6875,11 +6957,13 @@ void PORT_MS_ABI port_vulkan_device_shutdown(void)
         resolve_state_changed(); // the textures go (slot_resolved)
         map_free(&g_host_order_memory);
     }
-    map_free(&g_edram_owner);
-    g_edram_serial = 0;
+    map_free(&g_logical_owner);
+    memset(g_logical_clears, 0, sizeof(g_logical_clears));
+    g_logical_serial = 0;
     g_storage_a2b10g10r10 = -1;
     for (int i = 0; i < 4; i++)
         g_bound_color[i] = 0;
+    ++g_rt_bias_epoch;
     g_bound_depth = 0;
     free(g_last_frame);
     free(g_texture_scratch);
@@ -7179,6 +7263,7 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
     gpu_wait_idle(g_gpu);
     for (uint32_t i = 0; i < 4; i++)
         g_bound_color[i] = 0;
+    ++g_rt_bias_epoch;
     g_bound_depth = 0;
     clear_pass_attachments();
     for (s_display_target &display : g_display_targets) {
@@ -7204,9 +7289,11 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
     g_targets.release();
     g_pending_7e3_texture = 0;
     map_free(&g_target_index);
-    map_free(&g_edram_owner);
-    memset(g_edram_clears, 0, sizeof(g_edram_clears));
-    g_edram_serial = 0;
+    map_free(&g_logical_owner);
+    memset(g_logical_clears, 0, sizeof(g_logical_clears));
+    g_logical_serial = 0;
+    g_depth_resolve_target_count = 0;
+    g_depth_resolve_targets_overflow = false;
     for (uint32_t i = 0; i < g_textures.count; i++) {
         s_texture_entry *entry = &g_textures.items[i];
         entry->snapshot_target = 0;
@@ -7246,7 +7333,8 @@ void PORT_MS_ABI port_vk_resize_back_buffer(unsigned int width, unsigned int hei
         if (entry->resolved) record_resolved(entry->key, entry->base, false);
         entry->resolved = 0;
         entry->resolved_scale = 0;
-        entry->depth_edram = 0;
+        entry->resolved_depth = 0;
+        entry->source_logical_target = 0;
         entry->depth_float = 0;
         entry->linear_storage = 0;
         entry->resolve_serial = 0;
@@ -7285,6 +7373,7 @@ void PORT_MS_ABI port_vk_set_render_target(uint32_t index, const s_port_vk_surfa
     s_target_entry *t = target_for(surface);
     if (g_bound_color[index] != t) {
         g_bound_color[index] = t;
+        ++g_rt_bias_epoch;
         pass_format_changed();
     }
 }
@@ -7410,7 +7499,8 @@ int PORT_MS_ABI port_vk_shell_begin(const s_port_vk_surface *surfaces, uint32_t 
         if (!surface.depth) {
             for (uint32_t j = 0; j < i; ++j) {
                 const auto &alias = surfaces[j];
-                if (alias.depth || alias.edram_base != surface.edram_base || alias.d3d_format == surface.d3d_format)
+                if (alias.depth || alias.logical_target == 0 || alias.logical_target == 0xffffffffu ||
+                    alias.logical_target != surface.logical_target || alias.d3d_format == surface.d3d_format)
                     continue;
                 uint32_t bw, bh, bytes, alias_bytes;
                 gpu_format_block_info(target_host_format(surface.d3d_format, 0), &bw, &bh, &bytes);
@@ -7424,7 +7514,7 @@ int PORT_MS_ABI port_vk_shell_begin(const s_port_vk_surface *surfaces, uint32_t 
         const auto &t = g_targets.items[index];
         if (t.back_buffer || t.strip_height || t.width != surface.width || t.height != surface.height ||
             t.d3d_format != surface.d3d_format || t.depth != surface.depth || t.msaa != surface.msaa_samples ||
-            t.edram_base != surface.edram_base)
+            t.logical_target != surface.logical_target)
             return 0;
     }
     for (uint32_t i = 0; i < count; ++i) {
@@ -7447,12 +7537,12 @@ int PORT_MS_ABI port_vk_shell_begin(const s_port_vk_surface *surfaces, uint32_t 
     if (!begin_frame())
         return 0;
     end_pass();
-    // Import band zero through the ordinary strip views, including any prior clear, alias conversion or
-    // sample-0 gather. Finish all imports before changing the dimensions of any of their EDRAM owners.
+    // Import band zero through the ordinary strip views, including any prior clear, shared-target conversion or
+    // sample-0 gather. Finish all imports before changing the dimensions of any shared logical-target owners.
     for (uint32_t i = 0; i < count; ++i) {
         s_target_entry *t = target_for(&surfaces[i]);
         materialize_pending_7e3_for_owner(t);
-        edram_sync(t);
+        logical_sync(t);
         materialize_target_contents(t);
         if (t->depth)
             gpu_cmd_copy_depth(g_gpu, t->image, 0, 0, t->host_width, t->host_height, t->shell_image, 0, 0);
@@ -7482,14 +7572,15 @@ void PORT_MS_ABI port_vk_shell_apply_begin_clear(const s_port_vk_surface *surfac
         });
     }
     // The begin bindings can still be the guest's ordinary (configuration 0) headers. Apply each
-    // pending base clear to its first promoted view, before a color alias can take depth ownership.
+    // pending logical-target clear to its first promoted view, before a color alias can take depth ownership.
     bool color = false, depth = false;
     for (uint32_t i = 0; i < count; ++i) {
         s_target_entry *t = target_for(&surfaces[i]);
         bool &done = t->depth ? depth : color;
         const auto *bound = t->depth ? g_bound_depth : g_bound_color[0];
-        if (!done && bound && bound->edram_base == t->edram_base) {
-            edram_apply_clear(t);
+        if (!done && bound && bound->logical_target != 0 && bound->logical_target != 0xffffffffu &&
+            bound->logical_target == t->logical_target) {
+            logical_apply_clear(t);
             done = true;
         }
     }
@@ -7508,8 +7599,8 @@ void PORT_MS_ABI port_vk_shell_end(const s_port_vk_surface *surfaces, uint32_t c
         materialize_pending_7e3_for_owner(t);
         materialize_target_contents(t);
         const uint32_t h = t->strip_height * t->scale;
-        // Legacy leaves the last band's physical EDRAM behind. Preserve that for later alias binds and the
-        // next bracket (including a fallback), independently of the four assembled resolve textures.
+        // Legacy leaves the last band's logical target state behind. Preserve that for later shared binds and
+        // any fallback replay, independently of the four assembled resolve textures.
         const uint32_t y = t->key == setup_color ? 0 : last_y * t->scale;
         if (t->depth)
             gpu_cmd_copy_depth(g_gpu, t->image, 0, y, t->host_width, h, t->shell_image, 0, 0);
@@ -7604,6 +7695,9 @@ int PORT_MS_ABI port_vk_buffer_lock(const void *base, uint32_t size, int read_on
 int PORT_MS_ABI port_vk_buffer_was_mapped(const void *key, const void *base)
 {
     if (!record_remote()) return 0;
+    const uint64_t hash = mix64(key_of(key));
+    if (!(__atomic_load_n(&g_record_written_filter[(hash >> 6) & 255], __ATOMIC_ACQUIRE) & (1ull << (hash & 63))))
+        return 0;
     s_record_resource_guard guard;
     uint32_t mapped;
     return map_find(&g_record_written_buffers, key_of(key), &mapped) && mapped == key_of(base);
@@ -7614,6 +7708,9 @@ void PORT_MS_ABI port_vk_buffer_written(const void *key, const void *base)
     if (record_remote()) {
         s_record_resource_guard guard;
         map_set(&g_record_written_buffers, key_of(key), key_of(base));
+        const uint64_t hash = mix64(key_of(key));
+        uint64_t &word = g_record_written_filter[(hash >> 6) & 255];
+        __atomic_store_n(&word, __atomic_load_n(&word, __ATOMIC_RELAXED) | (1ull << (hash & 63)), __ATOMIC_RELEASE);
         resource_touch_changed();
     }
     port_vk_resource_touched(key);
@@ -7683,8 +7780,12 @@ void PORT_MS_ABI port_vk_texels_written(const void *base, uint32_t size)
     }
     for (uint32_t i = 0; i < g_textures.count; i++) {
         const s_texture_entry &entry = g_textures.items[i];
+        if (entry.key == 0)
+            continue;
         const uintptr_t level0 = (uintptr_t)entry.base, mips = (uintptr_t)entry.mip;
-        if (entry.key != 0 && ((level0 >= begin && level0 < end) || (mips >= begin && mips < end))) {
+        if (entry.image == 0 && !entry.resolved && level0 == begin && mips == 0)
+            continue;
+        if ((level0 >= begin && level0 < end) || (mips >= begin && mips < end)) {
             s_port_d3d_texture_source source = {};
             source.base = entry.base;
             source.mip = entry.mip;
@@ -8414,7 +8515,7 @@ void PORT_MS_ABI port_vk_draw(const s_port_vk_draw *packet, uint64_t dirty_mask,
     // rendering: begin it again on the same targets
     if (!gpu_rendering(g_gpu, 0, 0) && !ensure_pass(touches_depth(draw->state), slots))
         return;
-    // after the conversions above may have begun the rendering again (edram_written): a depth restore names the
+    // after the conversions above may have begun the rendering again (logical_written): a depth restore names the
     // targets' content as this draw leaves it
     if (!depth_only)
         note_depth_restore(draw.packet);
@@ -8475,11 +8576,11 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
     const bool touches = (flags & (PORT_VK_CLEAR_ZBUFFER | PORT_VK_CLEAR_STENCIL)) != 0;
     if (!begin_frame())
         return;
-    // When clearing a full target (all channels for color, or both Z and stencil for depth), discard its prior EDRAM
-    // alias contents BEFORE ensure_pass() so edram_sync_owner / edram_apply_clear do not copy or reinterpret pixels
-    // that the clear is about to overwrite 100%. When not inside a render pass, full-target clears are deferred into
-    // pending_clear_flags and folded into VK_ATTACHMENT_LOAD_OP_CLEAR when ensure_pass() opens for a draw (avoiding
-    // 0-draw clear-only render passes and preventing eager edram_sync on uncleared sibling targets like rt1 before a
+    // When clearing a full target (all channels for color, or both Z and stencil for depth), discard its prior shared
+    // logical-target contents BEFORE ensure_pass() so logical_sync_owner / logical_apply_clear do not copy or reinterpret
+    // pixels that the clear is about to overwrite 100%. When not inside a render pass, full-target clears are deferred
+    // into pending_clear_flags and folded into VK_ATTACHMENT_LOAD_OP_CLEAR when ensure_pass() opens for a draw (avoiding
+    // 0-draw clear-only render passes and preventing eager logical_sync on uncleared sibling targets like rt1 before a
     // back-to-back TARGET1 clear).
     {
         s_target_entry *depth_target = pass_depth(touches);
@@ -8526,7 +8627,7 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
                 continue;
             any_target = true;
             if (covers_target(t))
-                edram_discard_contents(t);
+                logical_discard_contents(t);
             else
                 all_full = false;
         }
@@ -8535,7 +8636,7 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
                 any_target = true;
                 if (covers_target(depth_target)) {
                     if (clear_z && clear_s)
-                        edram_discard_contents(depth_target);
+                        logical_discard_contents(depth_target);
                 } else {
                     all_full = false;
                 }
@@ -8556,7 +8657,7 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
                     memcpy(t->pending_clear_color, color, sizeof(t->pending_clear_color));
                 else
                     memset(t->pending_clear_color, 0, sizeof(t->pending_clear_color));
-                edram_written(t);
+                logical_written(t);
             }
             if ((clear_z || clear_s) && depth_target != 0 && depth_target->image != 0) {
                 if (clear_z) {
@@ -8568,7 +8669,7 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
                     depth_target->pending_clear_stencil = stencil;
                 }
                 if (clear_z && clear_s)
-                    edram_written(depth_target);
+                    logical_written(depth_target);
             }
             if (s_draw_record *record = checkpoint_record(1))
                 record->count = flags;
@@ -8604,7 +8705,7 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
         port_write_error("\n");
     }
     // D3DCLEAR_TARGETn clears render target n only (the lighting pass clears its HDR target, TARGET1, and keeps what
-    // the albedo pass left in the LDR target's EDRAM)
+    // the albedo pass left in the LDR target)
     s_gpu_clear clear = {};
     if ((flags & PORT_VK_CLEAR_TARGETS) != 0)
         clear.flags |= k_gpu_clear_color;
@@ -8632,26 +8733,27 @@ void PORT_MS_ABI port_vk_clear(uint32_t flags, const float color[4], float z, ui
     gpu_cmd_clear_attachments(g_gpu, &clear, rects, rect_count);
 }
 
-void PORT_MS_ABI port_vk_clear_edram(uint32_t flags, const float color[4], float z, uint32_t stencil, const int rect[4])
+void PORT_MS_ABI port_vk_clear_logical_targets(uint32_t flags, const float color[4], float z, uint32_t stencil,
+                                               const int rect[4])
 {
     if (record_remote()) {
         if (!record_owner())
-            return record_sync([&] { port_vk_clear_edram(flags, color, z, stencil, rect); });
+            return record_sync([&] { port_vk_clear_logical_targets(flags, color, z, stencil, rect); });
         const auto rgba = record_quad(color);
         const auto area = record_quad(rect);
-        return record_post([=] { port_vk_clear_edram(flags, rgba.get(), z, stencil, area.get()); });
+        return record_post([=] { port_vk_clear_logical_targets(flags, rgba.get(), z, stencil, area.get()); });
     }
     if (g_started <= 0 || !begin_frame())
         return;
     for (int t = 0; t < 5; t++) {
         s_target_entry *target = t < 4 ? g_bound_color[t] : g_bound_depth;
         const bool depth = t == 4;
-        if (target == 0 || target->back_buffer || target->edram_base == 0xffffffffu)
+        if (!has_logical_target(target))
             continue;
         s_gpu_clear clear = {};
         if (!depth && (flags & (1u << t)) != 0)
             clear.flags |= k_gpu_clear_color;
-        clear.color_mask = 1u; // edram_apply_clear renders into the one surface
+        clear.color_mask = 1u; // logical_apply_clear renders into the one surface
         if (depth && (flags & PORT_VK_CLEAR_ZBUFFER) != 0)
             clear.flags |= k_gpu_clear_depth;
         if (depth && (flags & PORT_VK_CLEAR_STENCIL) != 0)
@@ -8662,26 +8764,28 @@ void PORT_MS_ABI port_vk_clear_edram(uint32_t flags, const float color[4], float
             memcpy(clear.color, color, sizeof(clear.color));
         clear.depth = z;
         clear.stencil = stencil;
-        // the base's record, else a free one, else the oldest
-        s_edram_clear *slot = 0;
-        for (s_edram_clear &pending : g_edram_clears)
-            if (pending.base == target->edram_base + 1u)
+        // the logical target's record (per color/depth aspect), else a free one, else the oldest
+        s_logical_clear *slot = 0;
+        for (s_logical_clear &pending : g_logical_clears)
+            if (pending.logical_target == target->logical_target && (pending.depth != 0) == depth)
                 slot = &pending;
-        for (s_edram_clear &pending : g_edram_clears)
-            if (slot == 0 && pending.base == 0)
+        for (s_logical_clear &pending : g_logical_clears)
+            if (slot == 0 && pending.logical_target == 0)
                 slot = &pending;
-        for (s_edram_clear &pending : g_edram_clears)
-            if (slot == 0 || (slot->base != target->edram_base + 1u && slot->base != 0 && pending.serial < slot->serial))
+        for (s_logical_clear &pending : g_logical_clears)
+            if (slot == 0 ||
+                ((slot->logical_target != target->logical_target || (slot->depth != 0) != depth) &&
+                 slot->logical_target != 0 && pending.serial < slot->serial))
                 slot = &pending;
-        slot->base = target->edram_base + 1u;
-        slot->serial = ++g_edram_serial;
+        slot->logical_target = target->logical_target;
+        slot->serial = ++g_logical_serial;
         slot->depth = depth ? 1u : 0u;
         slot->clear = clear;
         memcpy(slot->rect, rect, sizeof(slot->rect));
         if (tracing()) {
             char text[200];
-            snprintf(text, sizeof(text), "trace edram clear issued: base %x flags %x rect %d,%d,%d,%d\n", target->edram_base,
-                     clear.flags, rect[0], rect[1], rect[2], rect[3]);
+            snprintf(text, sizeof(text), "trace logical clear issued: target %x flags %x rect %d,%d,%d,%d\n",
+                     target->logical_target, clear.flags, rect[0], rect[1], rect[2], rect[3]);
             port_write_error(text);
         }
     }
@@ -8933,9 +9037,9 @@ static bool resolve_clamp_range(uint32_t source_host_format, uint32_t dest_d3d_f
 static bool handoff_color_snapshot(s_target_entry *source, s_texture_entry *entry, const s_gpu_image_desc &destination)
 {
     if (!g_vk || !(destination.usage & k_gpu_image_color_attachment) || source->depth || source->msaa ||
-        source->back_buffer || source->edram_base == UINT32_MAX || !source->content || source->color_exp_bias ||
+        !has_logical_target(source) || !source->content || source->color_exp_bias ||
         source->pending_clear_flags || entry->cpu_read || g_present_resolve >= 0 || resolve_dumping() ||
-        target_host_format(entry->d3d_format, 0) != source->host_format || edram_needs_sync(source))
+        target_host_format(entry->d3d_format, 0) != source->host_format || logical_needs_sync(source))
         return false;
     const uint32_t texture = uint32_t(entry - g_textures.items) + 1u;
     if (source->snapshot_texture && source->snapshot_texture != texture)
@@ -8982,8 +9086,8 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
     s_target_entry *source = (flags & 0x4u) != 0 ? g_bound_depth : (source_index < 4 ? g_bound_color[source_index] : 0);
     // The samples a resolve of a multisampled surface copies (D3DRESOLVE_FRAGMENT0..3 0x10..0x40, FRAGMENTS01 / 23 /
     // 0123 0x50..0x70 averaged, ALLFRAGMENTS 0: all averaged; a depth resolve copies one sample of each pixel, xenia-edge
-    // draw_util.cc SanitizeCopySampleSelect). The device keeps one sample per pixel: sample 0 of a view over another
-    // surface's EDRAM (edram_gather_samples), the one sample a draw into the surface writes; Halo 3 resolves FRAGMENT0.
+    // draw_util.cc SanitizeCopySampleSelect). The device keeps one sample per pixel: sample 0 of a view over a shared
+    // depth target (gather_depth_samples), the one sample a draw into the surface writes; Halo 3 resolves FRAGMENT0.
     if (source != 0 && source->msaa != 0) {
         const uint32_t select = (flags >> 4) & 7u;
         if (select == 2u || select == 3u || select == 4u || select == 6u)
@@ -9014,7 +9118,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
     memcpy(note.rect, rect, sizeof(note.rect));
     if (source != 0) {
         note.source_key = source->key;
-        note.source_edram_base = source->edram_base;
+        note.source_logical_target = source->logical_target;
         note.source_d3d_format = source->d3d_format;
         note.source_host_format = source->host_format;
         note.source_width = source->width;
@@ -9102,9 +9206,10 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                 entry->base = destination->source.base;
                 entry->mip = destination->source.mip;
                 entry->resolved_scale = ss;
-                entry->depth_edram = depth ? source->edram_base + 1u : 0u; // 0xffffffff (no EDRAM): 0
-                if (entry->depth_edram != 0)
-                    record_depth_resolve_edram(entry->depth_edram);
+                entry->resolved_depth = depth ? 1u : 0u;
+                entry->source_logical_target = has_logical_target(source) ? source->logical_target : 0u;
+                if (depth && entry->source_logical_target != 0)
+                    record_depth_resolve_target(entry->source_logical_target);
                 entry->depth_float = depth && texel_layout(source->d3d_format) == 23u /* 24_8_FLOAT */ ? 1u : 0u;
                 entry->linear_storage = !depth && resolve_keeps_gamma_codes(source->d3d_format, desc.d3d_format) ? 1u : 0u;
                 entry->resolve_serial++;
@@ -9155,7 +9260,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                         gathered = resolve_cropped_depth(source, entry->image, rect, dest_x, dest_y, w, h);
 #endif
                     if (!gathered) {
-                        edram_sync(source);
+                        logical_sync(source);
                         materialize_target_contents(source);
                         gpu_cmd_copy_depth(g_gpu, source->image, x0 * n, y0 * n, hw, hh, entry->image, (int)dest_x * n,
                                            (int)dest_y * n);
@@ -9176,15 +9281,15 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                         !x0 && !y0 && !dest_x && !dest_y && w == source->width && h == source->height &&
                         w == desc.width && h == desc.height && hw == source->host_width && hh == source->host_height &&
                         desc.dimension == k_xenos_dimension_2d && levels == 1 && layers == 1;
-                    bool direct_edram = full_copy && handoff_color_snapshot(source, entry, current);
-                    if (!direct_edram && entry->snapshot_target)
+                    bool direct_logical = full_copy && handoff_color_snapshot(source, entry, current);
+                    if (!direct_logical && entry->snapshot_target)
                         restore_color_snapshot(&g_targets.items[entry->snapshot_target - 1u]);
-                    if (!direct_edram && source->pending_clear_flags == 0 && bias == 0 && !clamp && fill == 0 &&
+                    if (!direct_logical && source->pending_clear_flags == 0 && bias == 0 && !clamp && fill == 0 &&
                         dest_level == 0 && dest_slice == 0 && x0 == 0 && y0 == 0 && dest_x == 0 && dest_y == 0 &&
                         w == source->width && h == source->height) {
                         uint32_t pwl_encode = 0;
-                        s_target_entry *owner_7e3 = edram_7e3_owner(source);
-                        s_target_entry *owner_pwl = owner_7e3 == 0 ? edram_pwl_owner(source, &pwl_encode) : 0;
+                        s_target_entry *owner_7e3 = logical_7e3_owner(source);
+                        s_target_entry *owner_pwl = owner_7e3 == 0 ? logical_pwl_owner(source, &pwl_encode) : 0;
                         if (owner_7e3 != 0 && entry->image != source->image && entry->image != owner_7e3->image) {
                             const uint32_t os = owner_7e3->scale != 0 ? owner_7e3->scale : g_res_scale;
                             s_gpu_image_desc dst_desc = {};
@@ -9206,7 +9311,7 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                                                         gpu_cmd_reinterpret_7e3, g_gpu, from, entry->image);
                                     finish_resolve_conversion(entry->image);
                                 }
-                                direct_edram = true;
+                                direct_logical = true;
                             }
                         } else if (owner_pwl != 0 && entry->image != source->image && entry->image != owner_pwl->image) {
                             const uint32_t os = owner_pwl->scale != 0 ? owner_pwl->scale : g_res_scale;
@@ -9220,13 +9325,13 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
                                 if (xe_layout_call(gpu_cmd_convert_pwl, g_gpu, target_read_image(owner_pwl),
                                                    entry->image, pwl_encode)) {
                                     finish_resolve_conversion(entry->image);
-                                    direct_edram = true;
+                                    direct_logical = true;
                                 }
                             }
                         }
                     }
-                    if (!direct_edram) {
-                        edram_sync(source);
+                    if (!direct_logical) {
+                        logical_sync(source);
                         if (bias || clamp) materialize_target_contents(source);
                         s_gpu_image *pixels = target_read_image(source);
                         bool direct_scaled = false;
@@ -9300,26 +9405,26 @@ void PORT_MS_ABI port_vk_resolve(uint32_t flags, uint32_t source_index, const in
             (!clears_color || full_color) && (!clears_depth || full_depth) &&
             (full_color || full_depth)) {
             if (full_color) {
-                edram_discard_contents(source);
+                logical_discard_contents(source);
                 source->pending_clear_flags = k_gpu_clear_color;
                 if (clear_color != 0)
                     memcpy(source->pending_clear_color, clear_color, sizeof(source->pending_clear_color));
                 else
                     memset(source->pending_clear_color, 0, sizeof(source->pending_clear_color));
-                edram_written(source);
+                logical_written(source);
             }
             if (full_depth) {
-                edram_discard_contents(g_bound_depth);
+                logical_discard_contents(g_bound_depth);
                 g_bound_depth->pending_clear_flags = k_gpu_clear_depth | k_gpu_clear_stencil;
                 g_bound_depth->pending_clear_depth = clear_z;
                 g_bound_depth->pending_clear_stencil = clear_stencil;
-                edram_written(g_bound_depth);
+                logical_written(g_bound_depth);
             }
         } else {
             if (full_color)
-                edram_discard_contents(source);
+                logical_discard_contents(source);
             if (full_depth)
-                edram_discard_contents(g_bound_depth);
+                logical_discard_contents(g_bound_depth);
             if (ensure_pass(clears_depth, clear_slots)) {
                 s_gpu_clear clear = {};
                 if (clears_color) {
@@ -9546,6 +9651,62 @@ void PORT_MS_ABI port_vk_presented_extent(int *width, int *height)
     }
 }
 
+// Amortized LRU eviction of idle GPU textures and static buffers so VRAM stays bounded across long sessions and
+// map transitions without shifting table indices or spiking frame times.
+static void evict_stale_gpu_resources()
+{
+    const uint32_t rate = configured_frame_rate();
+    uint32_t idle_frames = (rate != 0u ? rate : 120u) * 45u;
+    if (idle_frames < 2700u)
+        idle_frames = 2700u;
+    if (idle_frames > 10800u)
+        idle_frames = 10800u;
+    const uint32_t now = g_presented;
+    if (now < idle_frames)
+        return;
+
+    constexpr uint32_t k_scan_budget = 64u;
+    constexpr uint32_t k_evict_cap = 8u;
+
+    if (g_textures.count != 0u) {
+        if (g_tex_evict_cursor >= g_textures.count)
+            g_tex_evict_cursor = 0u;
+        const uint32_t limit = g_textures.count < k_scan_budget ? g_textures.count : k_scan_budget;
+        uint32_t evicted = 0u;
+        for (uint32_t n = 0u; n < limit && evicted < k_evict_cap; n++) {
+            s_texture_entry *entry = &g_textures.items[g_tex_evict_cursor];
+            if (++g_tex_evict_cursor >= g_textures.count)
+                g_tex_evict_cursor = 0u;
+            if (!entry->resolved && entry->image != 0 && entry->pending_7e3_owner == 0 &&
+                entry->snapshot_target == 0 && entry->readback == 0 &&
+                (now - entry->last_used_frame) >= idle_frames) {
+                release_texture_image(entry);
+                evicted++;
+            }
+        }
+    }
+
+    if (g_buffers.count != 0u) {
+        if (g_buf_evict_cursor >= g_buffers.count)
+            g_buf_evict_cursor = 0u;
+        const uint32_t limit = g_buffers.count < k_scan_budget ? g_buffers.count : k_scan_budget;
+        uint32_t evicted = 0u;
+        for (uint32_t n = 0u; n < limit && evicted < k_evict_cap; n++) {
+            s_buffer_entry *entry = &g_buffers.items[g_buf_evict_cursor];
+            if (++g_buf_evict_cursor >= g_buffers.count)
+                g_buf_evict_cursor = 0u;
+            if (entry->buffer != 0 && !entry->dynamic && (now - entry->last_used_frame) >= idle_frames) {
+                gpu_buffer_retire(g_gpu, entry->buffer);
+                entry->buffer = 0;
+                evicted++;
+            }
+        }
+    }
+
+    if (g_xenos)
+        xenos_evict_stale_buffers(now, idle_frames);
+}
+
 void PORT_MS_ABI port_vk_present(const void *front_buffer)
 {
     if (record_remote()) {
@@ -9637,7 +9798,7 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     bool acquired = false;
     if (!g_record_worker) pump_present_window();
     if (g_window && !g_window_closed) {
-        // a live setting changed (Guide > Settings) or Wayland resized/toggled mode: remake the swapchain as needed
+        // a live setting changed (Start Menu > Settings) or Wayland resized/toggled mode: remake the swapchain as needed
         const unsigned long revision = port_config_revision();
         unsigned long win_revision = g_swapchain_window_revision;
         if (port_window_system() == PORT_WINDOW_SYSTEM_WAYLAND)
@@ -9715,6 +9876,7 @@ void PORT_MS_ABI port_vk_present(const void *front_buffer)
     if (g_xenos)
         prewarm_frame(); // optimized pipelines from the workers swapped in
     pipeline_cache_present();
+    evict_stale_gpu_resources();
     g_frame_resolve_count = 0;
 }
 
@@ -10698,7 +10860,7 @@ struct s_xe_v6_float_layout {
     mutable uint16_t literal_ids[64]; // chunks with no live shadow rows
 };
 
-struct s_xe_row_run { uint8_t first, count; };
+struct s_xe_row_run { uint16_t first, count; }; // a float bank can occupy all 256 rows
 
 // The live rows and literals for a pipeline's shaders and helper stages.
 struct s_xe_rows_memo {
@@ -10709,7 +10871,7 @@ struct s_xe_rows_memo {
     uint64_t shadow_chunks[2]; // chunks with at least one live float row supplied by the register shadow
     s_xe_v6_float_layout v6_float[2];
     uint32_t fetch_slots;
-    // Alternating live/dead rows give the maximum number of runs per non-float block.
+    // Bound each layout's storage. Blocks that don't fit use their row bitset directly.
     s_xe_row_run runs[(sizeof(xe_system) + 16) / 32 + (sizeof(xe_bool_loop) + 16) / 32 +
                       (sizeof(xe_fetch) + 16) / 32 + (sizeof(xe_vertex_fetch) + 16) / 32];
     uint8_t first_run[k_xe_block_count + 1];
@@ -11082,9 +11244,9 @@ uint32_t xe_v6_chunk_table(s_xe_v6_arena &arena, uint32_t stage, const s_port_vk
 struct s_xe_sys_cache {
     uint32_t valid;
     uint32_t gen;
+    uint32_t rt_epoch;
     uint32_t res_scale;
     uint32_t alpha_packed;
-    int32_t color_exp_bias[4];
     float point_min, point_max;
     float viewport_w, viewport_h;
     xe_system sys;
@@ -11118,7 +11280,7 @@ struct s_xe_pipeline_entry {
 struct s_xe_buffer {
     const void *key;
     const void *data;
-    uint32_t size, generation, dynamic;
+    uint32_t size, generation, touch_epoch, dynamic, last_used_frame;
     s_gpu_buffer *buffer;
     uint32_t address[2];
 };
@@ -11157,6 +11319,8 @@ const uint32_t k_xe_export_views = 4;
 s_xe_export_view g_xe_export_views[k_xe_export_views];
 uint32_t g_xe_export_view_next; // the slot a new view replaces
 uint32_t g_xe_export_serial;
+uint32_t g_xe_export_layout_serial = 1; // changes when exports are added/grown/removed or flip cpu_current
+uint32_t g_xe_tex_export_serial = 1;    // changes when a texture export (e.texture != 0) changes state/contents
 
 // A texture set made this frame: the descriptors it holds, so a draw needing the same ones binds it again.
 const uint32_t k_xe_max_texture_writes = 96;
@@ -11204,7 +11368,13 @@ uint32_t xe_hash_words(const void *data, size_t size, uint32_t seed = 2166136261
 static_assert(sizeof(s_xe_pipeline_key) % 4u == 0, "xe_hash_words hashes whole words");
 t_list<s_compute_entry> g_xe_compute;
 t_list<s_xe_buffer> g_xe_buffers;
+uint32_t g_xe_buf_evict_cursor;
 s_map g_xe_buffer_index;
+struct s_xe_buf_cache_entry {
+    const void *key;
+    uint32_t index_1based;
+};
+s_xe_buf_cache_entry g_xe_buf_cache[512];
 t_list<s_xe_export> g_xe_exports;
 t_list<s_xe_texture_set> g_xe_texture_sets;
 s_map g_xe_texture_set_index; // hash -> head of collision chain (index + 1)
@@ -11237,7 +11407,7 @@ struct s_xe_slot_cache {
 };
 s_xe_slot_cache g_xe_slot_cache[PORT_VK_SAMPLER_COUNT];
 
-// 256-entry xe_texture_set() cache: short-circuits in O(1) when the bound shader pair's fetched slots did not change.
+// 512-slot (256 buckets x 2 ways) xe_texture_set() cache keyed by (m0, m1, meta_count) for partially updating bindless tables.
 struct alignas(64) s_xe_last_texture_set {
     uint32_t valid;
     uint32_t meta_count;
@@ -11254,17 +11424,35 @@ struct alignas(64) s_xe_last_texture_set {
     gpu_bind_group set;
     uint32_t slot_gen[PORT_VK_SAMPLER_COUNT];
 };
-const uint32_t k_xe_tex_set_cache_size = 256u;
+const uint32_t k_xe_tex_set_cache_size = 512u;
 s_xe_last_texture_set g_xe_last_tex_set[k_xe_tex_set_cache_size];
 s_xe_v6_texture_tables g_xe_v6_texture_tables[k_xe_tex_set_cache_size];
+uint8_t g_xe_tex_rr[k_xe_tex_set_cache_size / 2u];
+
+struct s_xe_small_block_ring {
+    uint32_t frame, gen, bits, offset;
+};
+s_xe_small_block_ring g_xe_sys_ring[16];
+s_xe_small_block_ring g_xe_bool_ring[16];
+
+inline void xe_invalidate_tex_set_cache()
+{
+    memset(g_xe_last_tex_set, 0, sizeof(g_xe_last_tex_set));
+    memset(g_xe_tex_rr, 0, sizeof(g_xe_tex_rr));
+}
 
 void xe_invalidate_sampler_caches()
 {
     memset(g_xe_slot_cache, 0, sizeof(g_xe_slot_cache));
-    memset(g_xe_last_tex_set, 0, sizeof(g_xe_last_tex_set));
+    xe_invalidate_tex_set_cache();
 }
 
-// 64-entry (vs_index, declaration) template cache + per-template last static stream_gen cache for xe_vertex_fetch_fill().
+struct s_xe_vf_ring {
+    uint32_t frame, gen, offset;
+    uint32_t rows[4];
+};
+
+// 256-entry (vs_index, declaration) template cache for xe_vertex_fetch_fill().
 // Each entry precomputes the stream-slot mapping, element unpack descriptors, and denominators once per (vs, decl,
 // be_mask) and keeps `data` pre-zeroed so draws only update the 1-3 active `data.stream[]` entries (or hit directly
 // with zero work when `stream_gen` also matches).
@@ -11284,14 +11472,11 @@ struct s_xe_vf_template {
     uint32_t export_serial;
     uint32_t touch_epoch;
     uint32_t vf_gen;
-    struct {
-        uint32_t frame, gen, offset;
-        uint32_t rows[4];
-    } ring;
+    s_xe_vf_ring ring;
     xe_vertex_fetch data;
     s_gpu_buffer *views[XE_D3D12_VERTEX_STREAMS];
 };
-const uint32_t k_xe_vf_template_size = 64u;
+const uint32_t k_xe_vf_template_size = 256u;
 s_xe_vf_template g_xe_vf_templates[k_xe_vf_template_size];
 uint32_t g_xe_vf_gen_counter = 1;
 s_xe_vf_template *g_xe_last_vf_template;
@@ -11318,7 +11503,7 @@ struct s_xe_pipeline_fast_cache {
     s_gpu_graphics_state state;
     s_gpu_fp_dynamic_state dynamic_state;
 };
-const uint32_t k_xe_pipe_fast_size = 256u;
+const uint32_t k_xe_pipe_fast_size = 1024u;
 s_xe_pipeline_fast_cache g_xe_pipe_fast[k_xe_pipe_fast_size];
 
 inline s_xe_pipeline_fast_cache &xe_pipe_fast_slot(const s_xe_rows_memo &live, uint32_t topology, uint32_t slots,
@@ -11649,7 +11834,7 @@ const s_xe_rows *xe_module_rows(uint32_t module)
 }
 
 // The direct cache avoids the map lookup on a hit. Interned layouts survive collisions and have stable addresses.
-const uint32_t k_xe_rows_memo_size = 256u;
+const uint32_t k_xe_rows_memo_size = 1024u;
 const s_xe_rows_memo *g_xe_rows_memo[k_xe_rows_memo_size];
 t_list<s_xe_rows_memo *> g_xe_rows_layouts;
 s_map g_xe_rows_index;
@@ -11668,6 +11853,7 @@ void xe_invalidate_draw_caches()
 {
     g_xe_last_vf_template = 0;
     memset(g_xe_vf_templates, 0, sizeof(g_xe_vf_templates));
+    memset(g_index_cache, 0, sizeof(g_index_cache));
     memset(g_xe_pipe_fast, 0, sizeof(g_xe_pipe_fast));
     xe_invalidate_sampler_caches();
     g_xe_offsets.frame = 0;
@@ -11675,6 +11861,8 @@ void xe_invalidate_draw_caches()
         for (auto &arena : g_xe_v6_arenas)
             xe_v6_reset_banks(arena);
     g_xe_sys_cache.valid = 0;
+    memset(g_xe_sys_ring, 0, sizeof(g_xe_sys_ring));
+    memset(g_xe_bool_ring, 0, sizeof(g_xe_bool_ring));
     g_xe_bool_loop_gen = 0;
     g_xe_fetch_buf_gen = 0;
     g_xe_fetch_linear_known = 0;
@@ -11785,9 +11973,14 @@ const s_xe_rows_memo *xe_pipeline_rows(uint32_t kind, const s_shader_pack_xenos 
     for (uint32_t b = 0; b < k_xe_block_count; b++) {
         memo.rows[b].chunk_mask = xe_rows_compute_chunk_mask(memo.rows[b].bits);
         memo.first_run[b] = (uint8_t)run_count;
-        if (b != k_xe_block_float_vs && b != k_xe_block_float_ps) {
-            for (uint32_t r = 0, n; (n = xe_rows_next_run(memo.rows[b], k_xe_block_size[b] / 16u, &r)); r += n)
-                memo.runs[run_count++] = { (uint8_t)r, (uint8_t)n };
+        if (!g_xe_abi6 || (b != k_xe_block_float_vs && b != k_xe_block_float_ps)) {
+            for (uint32_t r = 0, n; (n = xe_rows_next_run(memo.rows[b], k_xe_block_size[b] / 16u, &r)); r += n) {
+                if (run_count == sizeof(memo.runs) / sizeof(memo.runs[0])) {
+                    run_count = memo.first_run[b];
+                    break;
+                }
+                memo.runs[run_count++] = { (uint16_t)r, (uint16_t)n };
+            }
         }
     }
     memo.first_run[k_xe_block_count] = (uint8_t)run_count;
@@ -11952,6 +12145,7 @@ void xenos_shutdown()
     map_free(&g_xe_pipeline_index);
     g_xe_last_entry = 0;
     map_free(&g_xe_buffer_index);
+    memset(g_xe_buf_cache, 0, sizeof(g_xe_buf_cache));
     map_free(&g_xe_texture_set_index);
     g_xe_module_rows.release();
     map_free(&g_xe_module_rows_index);
@@ -11966,8 +12160,8 @@ void xenos_shutdown()
     }
     memset(&g_xe_sys_cache, 0, sizeof(g_xe_sys_cache));
     g_pass_color_aliases_depth = false;
-    g_depth_resolve_edram_count = 0;
-    g_depth_resolve_edram_overflow = false;
+    g_depth_resolve_target_count = 0;
+    g_depth_resolve_targets_overflow = false;
     memset(g_xe_rows_memo, 0, sizeof(g_xe_rows_memo));
     for (uint32_t i = 0; i < g_xe_rows_layouts.count; ++i)
         free(g_xe_rows_layouts.items[i]);
@@ -11978,7 +12172,32 @@ void xenos_shutdown()
     g_xe_blocks = 0;
     g_xe_layout = GPU_NULL_HANDLE;
     g_xe_set_layout[0] = g_xe_set_layout[1] = GPU_NULL_HANDLE;
+    g_xe_buf_evict_cursor = 0;
     g_xenos = false;
+}
+
+void xenos_evict_stale_buffers(uint32_t now, uint32_t idle_frames)
+{
+    if (g_xe_buffers.count == 0u)
+        return;
+    constexpr uint32_t k_scan_budget = 64u;
+    constexpr uint32_t k_evict_cap = 8u;
+    if (g_xe_buf_evict_cursor >= g_xe_buffers.count)
+        g_xe_buf_evict_cursor = 0u;
+    const uint32_t limit = g_xe_buffers.count < k_scan_budget ? g_xe_buffers.count : k_scan_budget;
+    uint32_t evicted = 0u;
+    for (uint32_t n = 0u; n < limit && evicted < k_evict_cap; n++) {
+        s_xe_buffer *entry = &g_xe_buffers.items[g_xe_buf_evict_cursor];
+        if (++g_xe_buf_evict_cursor >= g_xe_buffers.count)
+            g_xe_buf_evict_cursor = 0u;
+        if (entry->buffer != 0 && !entry->dynamic && (now - entry->last_used_frame) >= idle_frames) {
+            gpu_buffer_retire(g_gpu, entry->buffer);
+            entry->buffer = 0;
+            entry->address[0] = 0;
+            entry->address[1] = 0;
+            evicted++;
+        }
+    }
 }
 
 // The next run of rows at or after *row and before `end`: its first row in *row, its length returned (0: none).
@@ -12140,14 +12359,18 @@ bool xe_block(uint32_t block, const void *data, const s_xe_rows_memo &live, uint
         }
         if (compatible) {
             uint32_t missing = 0;
-            for (uint32_t i = 0; i < words; i++)
-                missing |= rows.bits[i] & ~cache.valid.bits[i];
+            if (cache.covered_rows != &rows)
+                for (uint32_t i = 0; i < words; i++)
+                    missing |= rows.bits[i] & ~cache.valid.bits[i];
             bool same_chunks = chunk_gen != 0 && cache.chunk_gen_valid != 0;
             if (missing == 0 && !same_gen && same_chunks) {
                 const unsigned stage = block - k_xe_block_float_vs;
                 if (stage < 2 && g_record_packet && chunk_gen == g_decoded.banks[stage].chunks &&
                     cache.last_gen == g_record_packet->changes.float_gen[stage]) {
-                    same_chunks = !(shadow_chunks & g_record_packet->changes.chunks[stage]);
+                    const uint64_t changed = g_record_packet->changes.chunks[stage];
+                    same_chunks = !(shadow_chunks & changed);
+                    if (!(cache.valid.chunk_mask & changed))
+                        cache.last_gen = gen; // every initialized row still matches the bank
                 } else {
                     for (uint64_t mask = shadow_chunks; mask != 0 && same_chunks; mask &= mask - 1u) {
                         const uint32_t chunk = (uint32_t)__builtin_ctzll(mask);
@@ -12167,7 +12390,7 @@ bool xe_block(uint32_t block, const void *data, const s_xe_rows_memo &live, uint
         // Preserve prior rows when the source is still at the same generation. A chunk hit leaves the generation
         // intact so another shader reading a changed row will still refresh it.
         const bool carry = same_gen;
-        if (!carry && first != last) {
+        if (!carry && !literals && first != last) {
             memcpy(cache.valid.bits, rows.bits, words * sizeof(uint32_t));
             for (auto run = first; run != last; ++run)
                 xe_rows_copy(dst + 16u * run->first, source + 16u * run->first, run->count);
@@ -12552,6 +12775,9 @@ s_xe_export *xe_export_for(const void *base, uint32_t size, uint32_t texture, ui
         e->address[1] = address[1];
         e->cpu_current = 0;
         e->written = ++g_xe_export_serial;
+        ++g_xe_export_layout_serial;
+        if (e->texture != 0)
+            ++g_xe_tex_export_serial;
         return e;
     }
     if (e != 0) {
@@ -12572,6 +12798,9 @@ s_xe_export *xe_export_for(const void *base, uint32_t size, uint32_t texture, ui
         g_xe_exports.count--;
         return 0;
     }
+    ++g_xe_export_layout_serial;
+    if (texture != 0)
+        ++g_xe_tex_export_serial;
     record_export_held({base, size}, true);
     g_xe_texture_exports += texture != 0 ? 1u : 0u;
     return e;
@@ -12583,13 +12812,17 @@ void xe_exports_forget(const void *base, uint32_t size)
 {
     const uint8_t *begin = (const uint8_t *)base, *end = begin + size;
     uint32_t kept = 0;
+    bool removed_tex = false;
     for (uint32_t i = 0; i < g_xe_exports.count; i++) {
         s_xe_export &e = g_xe_exports.items[i];
         const uint8_t *export_begin = (const uint8_t *)e.base, *export_end = export_begin + e.size;
         if (export_begin < end && begin < export_end) {
             record_export_held({e.base, e.size}, false, false);
             gpu_buffer_retire(g_gpu, e.buffer); // draws recorded this frame may still read it
-            g_xe_texture_exports -= e.texture != 0 ? 1u : 0u;
+            if (e.texture != 0) {
+                g_xe_texture_exports -= 1u;
+                removed_tex = true;
+            }
             continue;
         }
         g_xe_exports.items[kept++] = e; // the order (latest copy last) is kept
@@ -12597,6 +12830,9 @@ void xe_exports_forget(const void *base, uint32_t size)
     if (kept != g_xe_exports.count) {
         g_xe_exports.count = kept;
         ++g_xe_export_serial;
+        ++g_xe_export_layout_serial;
+        if (removed_tex)
+            ++g_xe_tex_export_serial;
     }
 }
 
@@ -12861,6 +13097,9 @@ struct s_xe_readbacks {
             record_export_held({e.base, e.size}, false);
             e.cpu_current = 1;
             ++g_xe_export_serial;
+            ++g_xe_export_layout_serial;
+            if (e.texture != 0)
+                ++g_xe_tex_export_serial;
         }
     }
 
@@ -13161,7 +13400,12 @@ void xe_memexport_streams(const s_shader_pack_xenos &meta, const float *floats, 
         }
         // the draw writes the copy: views of it are copied again, and the CPU no longer holds its contents
         target->written = ++g_xe_export_serial;
-        if (target->cpu_current) record_export_held({target->base, target->size}, true);
+        if (target->cpu_current) {
+            record_export_held({target->base, target->size}, true);
+            ++g_xe_export_layout_serial;
+        }
+        if (target->texture != 0)
+            ++g_xe_tex_export_serial;
         target->cpu_current = 0;
         if (target->texture == 0)
             target->endian = ea[2] & 7u; // the byte order of what it writes (a CPU lock reads it back through it)
@@ -13185,6 +13429,36 @@ void xe_memexport_streams(const s_shader_pack_xenos &meta, const float *floats, 
 }
 
 // ---- vertex fetch ----
+
+static bool xe_cached_vertex_upload(const uint8_t *src, uint32_t size, uint32_t lead, uint32_t *offset)
+{
+    s_ring &ring = g_rings[gpu_frame_index(g_gpu)];
+    if (!ring.vertices || size < 32 || size > k_large_vertex_bytes || lead > k_ring_size)
+        return false;
+    uint64_t first, last;
+    memcpy(&first, src, sizeof(first));
+    memcpy(&last, src + size - sizeof(last), sizeof(last));
+    const uint32_t hash = (uint32_t)mix64(first ^ (last * 0x9e3779b97f4a7c15ull) ^ size);
+    const bool small = size <= k_small_vertex_bytes;
+    const uint32_t slot = hash % (small ? k_small_vertex_slots : k_large_vertex_slots);
+    const uint32_t at = small ? slot * k_small_vertex_bytes
+                              : k_small_vertex_slots * k_small_vertex_bytes + slot * k_large_vertex_bytes;
+    auto &entry = ring.vertices->entries[small ? slot : k_small_vertex_slots + slot];
+    uint8_t *shadow = ring.vertices->bytes + at;
+    if (entry.size != size || memcmp(src, shadow, size) != 0) {
+        // The frame fence protects earlier uses of this slot. Within the current
+        // frame a colliding mesh must use fresh ring space so both draws survive.
+        if (entry.used_frame == g_frame_serial)
+            return false;
+        memcpy(shadow, src, size);
+        copy_upload_bytes(ring.mapped + k_ring_size + at, src, size);
+        entry.size = size;
+        g_converted_bytes[k_converted_user_pointer] += size;
+    }
+    entry.used_frame = g_frame_serial;
+    *offset = k_ring_size + at;
+    return true;
+}
 
 // Where a stream's guest bytes are for this draw (vertex 0 after the SetStreamSource offset): exported memory (`e`, the
 // export holding stream.data at export_offset: xe_export_containing), a device copy of an unchanged vertex buffer, or
@@ -13210,28 +13484,42 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
         return true;
     }
     if (stream.key != 0) {
-        const uint32_t generation = touch_generation(stream.key);
-        uint32_t index;
+        s_xe_buf_cache_entry &bc = g_xe_buf_cache[(((uintptr_t)stream.key * 11400714819323198485ull) >> 55) & 511u];
         s_xe_buffer *entry = 0;
-        if (map_find(&g_xe_buffer_index, key_of(stream.key), &index))
-            entry = &g_xe_buffers.items[index];
-        if (entry != 0 && entry->data == stream.data && entry->size == stream.size && !entry->dynamic &&
-            entry->generation == generation && entry->buffer != 0) {
-            xe_location(entry->address, stream.offset, &out->address_lo, &out->address_hi);
-            *out_buffer = entry->buffer;
-            out->size_bytes = bytes;
-            if (out_static != 0)
-                *out_static = true;
-            return true;
-        }
-        if (entry != 0 && entry->buffer != 0 && entry->data == stream.data && entry->size == stream.size) {
-            entry->dynamic = 1; // rewritten after its upload: the ring from now on
+        if (bc.key == stream.key && bc.index_1based != 0 && bc.index_1based <= g_xe_buffers.count) {
+            entry = &g_xe_buffers.items[bc.index_1based - 1u];
         } else {
+            uint32_t index;
+            if (map_find(&g_xe_buffer_index, key_of(stream.key), &index)) {
+                entry = &g_xe_buffers.items[index];
+                bc.key = stream.key;
+                bc.index_1based = index + 1u;
+            }
+        }
+        const uint32_t touch_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
+        if (entry != 0 && entry->buffer != 0 && entry->data == stream.data && entry->size == stream.size) {
+            if (!entry->dynamic) {
+                if (entry->touch_epoch == touch_epoch || entry->generation == touch_generation(stream.key)) {
+                    entry->touch_epoch = touch_epoch;
+                    entry->last_used_frame = g_presented;
+                    xe_location(entry->address, stream.offset, &out->address_lo, &out->address_hi);
+                    *out_buffer = entry->buffer;
+                    out->size_bytes = bytes;
+                    if (out_static != 0)
+                        *out_static = true;
+                    return true;
+                }
+                entry->dynamic = 1; // rewritten after its upload: the ring from now on
+            }
+        } else {
+            const uint32_t generation = touch_generation(stream.key);
             if (entry == 0) {
                 entry = g_xe_buffers.push();
                 if (entry == 0)
                     return false;
                 map_set(&g_xe_buffer_index, key_of(stream.key), g_xe_buffers.count - 1u);
+                bc.key = stream.key;
+                bc.index_1based = g_xe_buffers.count;
             } else if (entry->buffer != 0) {
                 gpu_buffer_retire(g_gpu, entry->buffer);
                 entry->buffer = 0;
@@ -13240,7 +13528,9 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
             entry->data = stream.data;
             entry->size = stream.size;
             entry->generation = generation;
+            entry->touch_epoch = touch_epoch;
             entry->dynamic = 0;
+            entry->last_used_frame = g_presented;
             entry->buffer = gpu_buffer_create(g_gpu, stream.size, k_gpu_buffer_storage,
                                               k_gpu_memory_gpu);
             if (entry->buffer == 0 ||
@@ -13277,11 +13567,14 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
     const uint32_t lead = first * stride;
     const uint32_t copy = end == vertices ? bytes - lead : (end - first) * stride;
     uint32_t offset;
-    void *dst = ring_alloc_after(copy != 0 ? copy : 4u, 16, lead, &offset);
-    if (dst == 0)
-        return false;
-    copy_upload_bytes((uint8_t *)dst, vertex_bytes(stream, slot, stream.offset + lead), copy);
-    g_converted_bytes[stream.key == 0 ? k_converted_user_pointer : k_converted_dynamic] += copy;
+    const uint8_t *src = vertex_bytes(stream, slot, stream.offset + lead);
+    if (stream.key || !xe_cached_vertex_upload(src, copy, lead, &offset)) {
+        void *dst = ring_alloc_after(copy != 0 ? copy : 4u, 16, lead, &offset);
+        if (dst == 0)
+            return false;
+        copy_upload_bytes((uint8_t *)dst, src, copy);
+        g_converted_bytes[stream.key == 0 ? k_converted_user_pointer : k_converted_dynamic] += copy;
+    }
     xe_location(g_xe_ring_address[gpu_frame_index(g_gpu)], offset - lead, &out->address_lo, &out->address_hi);
     *out_buffer = ring_buffer();
     out->size_bytes = lead + copy;
@@ -13329,7 +13622,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     const uint32_t stream_gen = draw.override ? 0u : draw->stream_gen;
     auto matches = [&](s_xe_vf_template &cached) {
         if (!cached.valid || !cached.stream_valid || !stream_gen || cached.vs_index != meta.index ||
-            cached.declaration != declaration_key || cached.export_serial != g_xe_export_serial ||
+            cached.declaration != declaration_key || cached.export_serial != g_xe_export_layout_serial ||
             cached.touch_epoch != touch_epoch)
             return false;
         if (cached.stream_gen != stream_gen) {
@@ -13357,8 +13650,8 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if ((dirty_mask & (PORT_VK_DIRTY_STREAMS | PORT_VK_DIRTY_VDECL | PORT_VK_DIRTY_VS)) == 0 &&
         g_xe_last_vf_template != 0 && matches(*g_xe_last_vf_template))
         return reuse(*g_xe_last_vf_template);
-    const uint32_t tpl_idx = ((meta.index * 2654435761u) ^ (uint32_t)mix64(key_of(declaration_key))) &
-                             (k_xe_vf_template_size - 1u);
+    const uint32_t decl_mix = (uint32_t)mix64(key_of(declaration_key));
+    const uint32_t tpl_idx = ((meta.index * 2654435761u) ^ decl_mix) & (k_xe_vf_template_size - 1u);
     s_xe_vf_template &tpl = g_xe_vf_templates[tpl_idx];
     if (matches(tpl))
         return reuse(tpl);
@@ -13366,6 +13659,25 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     [[clang::uninitialized]] const s_xe_export *stream_export[PORT_VK_MAX_STREAMS];
     [[clang::uninitialized]] uint32_t stream_export_offset[PORT_VK_MAX_STREAMS];
     bool all_static = true;
+    auto finish_fill = [&]() {
+        if (all_static && stream_gen != 0) {
+            tpl.stream_valid = 1;
+            tpl.stream_gen = stream_gen;
+            tpl.export_serial = g_xe_export_layout_serial;
+            tpl.touch_epoch = touch_epoch;
+            tpl.ring.frame = 0;
+            g_xe_last_vf_template = &tpl;
+        }
+        if (out_ptr != 0)
+            *out_ptr = &tpl.data;
+        else
+            memcpy(out, &tpl.data, sizeof(*out));
+        if (out_vf_gen != 0)
+            *out_vf_gen = tpl.vf_gen;
+        if (export_slots)
+            *export_slots = tpl.export_slots;
+        return true;
+    };
     // Different endian views interpret the same guest bytes. Upload once per D3D
     // stream in this draw, even for mutable UP and mapped particle streams.
     auto fill_slot = [&](uint32_t slot) {
@@ -13403,6 +13715,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         }
         if (cur_be_mask == tpl.be_mask) {
             tpl.stream_valid = 0;
+            tpl.ring.frame = 0;
             tpl.vf_gen = 0;
             tpl.export_slots = 0;
             if (!g_xe_device_addresses)
@@ -13414,22 +13727,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
             // This fill owns a fresh version even when the next draw must refill
             // mutable streams. xe_block can upload its live rows without a CPU mirror.
             tpl.vf_gen = xe_next_vertex_fetch_gen();
-            if (all_static && stream_gen != 0) {
-                tpl.stream_valid = 1;
-                tpl.stream_gen = stream_gen;
-                tpl.export_serial = g_xe_export_serial;
-                tpl.touch_epoch = touch_epoch;
-                g_xe_last_vf_template = &tpl;
-            }
-            if (out_ptr != 0)
-                *out_ptr = &tpl.data;
-            else
-                memcpy(out, &tpl.data, sizeof(*out));
-            if (out_vf_gen != 0)
-                *out_vf_gen = tpl.vf_gen;
-            if (export_slots)
-                *export_slots = tpl.export_slots;
-            return true;
+            return finish_fill();
         }
     }
     // 3) Cold miss: build template for (vs, declaration, be_mask)
@@ -13449,6 +13747,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     }
     tpl.valid = 0;
     tpl.stream_valid = 0;
+    tpl.ring.frame = 0;
     tpl.export_slots = 0;
     tpl.vf_gen = 0;
     memset(&tpl.data, 0, sizeof(tpl.data));
@@ -13515,22 +13814,7 @@ bool xe_vertex_fetch_fill(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (!g_xe_device_addresses)
         memcpy(views, tpl.views, sizeof(tpl.views));
     tpl.vf_gen = xe_next_vertex_fetch_gen();
-    if (all_static && stream_gen != 0) {
-        tpl.stream_valid = 1;
-        tpl.stream_gen = stream_gen;
-        tpl.export_serial = g_xe_export_serial;
-        tpl.touch_epoch = touch_epoch;
-        g_xe_last_vf_template = &tpl;
-    }
-    if (out_ptr != 0)
-        *out_ptr = &tpl.data;
-    else
-        memcpy(out, &tpl.data, sizeof(*out));
-    if (out_vf_gen != 0)
-        *out_vf_gen = tpl.vf_gen;
-    if (export_slots)
-        *export_slots = tpl.export_slots;
-    return true;
+    return finish_fill();
 }
 
 // ---- textures and samplers ----
@@ -13636,63 +13920,80 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
     const uint32_t m0 = (meta_count > 0 && metas[0] != 0) ? metas[0]->index : SHADER_PACK_NOT_FOUND;
     const uint32_t m1 = (meta_count > 1 && metas[1] != 0) ? metas[1]->index : SHADER_PACK_NOT_FOUND;
     const bool versioned = !g_texture_recheck && meta_count <= 2 && draw->samplers_any_gen != 0;
-    auto reuse = [&](s_xe_last_texture_set &cached) {
-        if (g_xe_abi6) {
-            out->tables = &g_xe_v6_texture_tables[&cached - g_xe_last_tex_set];
-            const uint64_t serial = gpu_fp_bindless_serial(g_vk);
-            if (cached.bindless_recording != serial) {
-                // Pin the cached slots for this recording by index. A revision change invalidates
-                // the cache before any previously evicted index can be used again.
-                for (uint32_t m = 0; m < meta_count; ++m) {
-                    if (const auto *meta = metas[m]) {
-                        for (uint32_t i = 0; i < meta->module_meta->image_count; ++i) {
-                            const uint32_t dim = meta->image_keys[i] >> 5;
-                            gpu_fp_bindless_pin(g_vk, dim, out->tables->images[m][i]);
-                        }
-                        for (uint32_t i = 0; i < meta->module_meta->sampler_count; ++i)
-                            gpu_fp_bindless_pin(g_vk, 4, out->tables->samplers[m][i]);
-                    }
-                }
-                cached.bindless_recording = serial;
+    const uint32_t bindless_rev = g_xe_abi6 ? gpu_fp_bindless_revision(g_vk) : 0u;
+    const uint64_t bindless_serial = g_xe_abi6 ? gpu_fp_bindless_serial(g_vk) : 0ull;
+    const uint32_t shader_hash = (m0 * 2654435761u) ^ (m1 * 2246822519u) ^ meta_count;
+    const uint32_t bucket = (shader_hash ^ (shader_hash >> 16)) & (k_xe_tex_set_cache_size / 2u - 1u);
+    const uint32_t base = bucket * 2u;
+    uint32_t idx = base;
+    for (; idx < base + 2u; ++idx) {
+        const auto &candidate = g_xe_last_tex_set[idx];
+        if (candidate.valid && candidate.meta_count == meta_count && candidate.meta_index[0] == m0 &&
+            candidate.meta_index[1] == m1)
+            break;
+    }
+    const bool same_shaders = idx < base + 2u;
+    if (!same_shaders) {
+        idx = base;
+        if (g_xe_last_tex_set[base].valid)
+            idx += g_xe_last_tex_set[base + 1u].valid ? (g_xe_tex_rr[bucket] ^= 1u) : 1u;
+    }
+    auto &tc = g_xe_last_tex_set[idx];
+    auto &tables = g_xe_v6_texture_tables[idx];
+    // Cached indices can be evicted between recordings. Pin the unchanged slots before
+    // gathering a changed slot can recycle any of them.
+    auto pin_slots = [&](uint32_t slots) {
+        for (uint32_t m = 0; m < meta_count; ++m) {
+            const auto *meta = metas[m];
+            if (!meta) continue;
+            for (uint32_t i = 0; i < meta->module_meta->image_count; ++i) {
+                const uint32_t key = meta->image_keys[i];
+                if (slots & (1u << (key & 31u)))
+                    gpu_fp_bindless_pin(g_vk, key >> 5, tables.images[m][i]);
             }
-        } else
-            out->set = cached.set;
-        if (out_linear_gamma_mask != 0)
-            *out_linear_gamma_mask = cached.linear_gamma_mask;
-        return true;
+            for (uint32_t i = 0; i < meta->module_meta->sampler_count; ++i) {
+                const uint32_t key = meta->sampler_keys[i];
+                if (slots & (1u << (key & 31u)))
+                    gpu_fp_bindless_pin(g_vk, 4, tables.samplers[m][i]);
+            }
+        }
     };
-    const uint32_t tex_cache_idx = ((m0 * 2654435761u) ^ (m1 * 2246822519u) ^ meta_count) & (k_xe_tex_set_cache_size - 1u);
-    s_xe_last_texture_set &tc = g_xe_last_tex_set[tex_cache_idx];
-    const bool same_shaders = tc.valid && tc.meta_count == meta_count && tc.meta_index[0] == m0 && tc.meta_index[1] == m1;
     uint32_t changed_slots = UINT32_MAX;
     bool patch_tables = false;
     if (versioned && same_shaders && tc.resolve_epoch == resolve_epoch && tc.view_epoch == epoch_gathered &&
-        tc.touch_epoch == touch_epoch && tc.export_serial == g_xe_export_serial && tc.draw_scale == draw_scale &&
-        (!g_xe_abi6 || tc.bindless_revision == gpu_fp_bindless_revision(g_vk))) {
-        if (draw->samplers_any_gen == tc.samplers_any_gen)
-            return reuse(tc);
-        patch_tables = g_xe_abi6 && tc.bindless_recording == gpu_fp_bindless_serial(g_vk);
-        uint32_t changes;
-        const auto *packet_changes = record_changes_for(draw);
-        if (packet_changes && tc.samplers_any_gen == packet_changes->sampler_gen) {
-            changes = tc.fetch_mask & packet_changes->sampler_slots;
-        } else {
-            changes = 0;
-            for (uint32_t mask = tc.fetch_mask; mask; mask &= mask - 1u) {
-                const uint32_t s = (uint32_t)__builtin_ctz(mask);
-                if (!draw->sampler_gen[s] || draw->sampler_gen[s] != tc.slot_gen[s]) {
-                    changes |= 1u << s;
-                    if (!patch_tables)
-                        break;
+        tc.touch_epoch == touch_epoch && tc.export_serial == g_xe_tex_export_serial && tc.draw_scale == draw_scale &&
+        (!g_xe_abi6 || tc.bindless_revision == bindless_rev)) {
+        uint32_t changes = 0;
+        if (tc.samplers_any_gen != draw->samplers_any_gen) {
+            const auto *packet_changes = record_changes_for(draw);
+            if (packet_changes && tc.samplers_any_gen == packet_changes->sampler_gen) {
+                changes = tc.fetch_mask & packet_changes->sampler_slots;
+            } else {
+                for (uint32_t mask = tc.fetch_mask; mask; mask &= mask - 1u) {
+                    const uint32_t s = (uint32_t)__builtin_ctz(mask);
+                    if (!draw->sampler_gen[s] || draw->sampler_gen[s] != tc.slot_gen[s])
+                        changes |= 1u << s;
                 }
             }
         }
+        if (g_xe_abi6 && tc.bindless_recording != bindless_serial)
+            pin_slots(~changes);
         if (!changes) {
             tc.samplers_any_gen = draw->samplers_any_gen;
-            return reuse(tc);
+            if (g_xe_abi6) {
+                tc.bindless_recording = bindless_serial;
+                out->tables = &tables;
+            } else {
+                out->set = tc.set;
+            }
+            if (out_linear_gamma_mask)
+                *out_linear_gamma_mask = tc.linear_gamma_mask;
+            return true;
         }
-        if (patch_tables)
+        if (g_xe_abi6) {
+            patch_tables = true;
             changed_slots = changes;
+        }
     }
     // written before they are read (count): not zeroed on every draw (-ftrivial-auto-var-init)
     [[clang::uninitialized]] uint32_t binding[k_xe_max_texture_writes];
@@ -13732,7 +14033,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             cacheable = false;
         if (g_texture_recheck || sgen == 0 || sc.gen != sgen || sc.resolve_epoch != slot_resolve_epoch ||
             sc.view_epoch != slot_view_epoch || sc.touch_epoch != slot_touch_epoch ||
-            sc.export_serial != g_xe_export_serial || sc.draw_scale != draw_scale) {
+            sc.export_serial != g_xe_tex_export_serial || sc.draw_scale != draw_scale) {
             const s_port_vk_sampler &slot = draw->samplers[fetch];
             s_texture_entry *resolved = slot.bound ? slot_resolved(draw, fetch) : 0;
             sc.actual_type = resolved != 0 ? (uint32_t)k_gpu_view_2d
@@ -13745,7 +14046,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             sc.resolve_epoch = slot_resolve_epoch;
             sc.view_epoch = slot_view_epoch;
             sc.touch_epoch = slot_touch_epoch;
-            sc.export_serial = g_xe_export_serial;
+            sc.export_serial = g_xe_tex_export_serial;
             sc.draw_scale = draw_scale;
         }
         return sc;
@@ -13857,20 +14158,19 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             tc.resolve_epoch = resolve_epoch;
             tc.view_epoch = cur_epoch;
             tc.touch_epoch = touch_epoch;
-            tc.export_serial = g_xe_export_serial;
+            tc.export_serial = g_xe_tex_export_serial;
             tc.draw_scale = draw_scale;
             tc.linear_gamma_mask = linear_gamma_mask;
             tc.set = set;
             if (g_xe_abi6) {
-                tc.bindless_recording = gpu_fp_bindless_serial(g_vk);
+                tc.bindless_recording = bindless_serial;
                 tc.bindless_revision = gpu_fp_bindless_revision(g_vk);
             }
         }
     };
     if (g_xe_abi6) {
-        s_xe_v6_texture_tables &tables = g_xe_v6_texture_tables[tex_cache_idx];
-        if (!same_shaders) // table lengths can differ even when their common prefix has the same indices
-            tables.dirty_tables = 15u;
+        if (!same_shaders)
+            tables.dirty_tables = 15u; // lengths can differ even when the common prefix matches
         tc.valid = 0;
         static const uint32_t types[] = { k_gpu_view_2d, k_gpu_view_3d, k_gpu_view_cube, k_gpu_view_2d_array };
         for (uint32_t stage = 0; stage < meta_count; ++stage) {
@@ -13996,8 +14296,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
             fm &= fm - 1u;
             g_xe_slot_cache[s].gen = 0;
         }
-        for (uint32_t i = 0; i < k_xe_tex_set_cache_size; i++)
-            g_xe_last_tex_set[i].valid = 0;
+        xe_invalidate_tex_set_cache();
         gpu_bind_group set = gpu_bind_group_allocate(g_gpu, g_xe_set_layout[1], k_gpu_bind_frame_textures);
         if (set == GPU_NULL_HANDLE)
             return false;
@@ -14014,8 +14313,7 @@ bool xe_texture_set_once(const s_port_vk_draw *draw, const s_shader_pack_xenos *
         g_xe_texture_set_epoch = epoch;
         g_xe_texture_sets.count = 0;
         map_free(&g_xe_texture_set_index);
-        for (uint32_t i = 0; i < k_xe_tex_set_cache_size; i++)
-            g_xe_last_tex_set[i].valid = 0;
+        xe_invalidate_tex_set_cache();
     }
     uint32_t hash = xe_hash_words(handle, count * 8u, xe_hash_words(binding, count * 4u));
     hash = hash != 0 ? hash : 1u;
@@ -14109,6 +14407,12 @@ void xe_system_fill(const s_port_vk_draw *draw, xe_system *sys)
 {
     memset(sys, 0, sizeof(*sys));
     sys->ndc_scale[0] = sys->ndc_scale[1] = sys->ndc_scale[2] = sys->ndc_scale[3] = 1.0f;
+    // The main scene grows with a custom back buffer. The texture camera retains its authored guest grid.
+    // The system cache is invalidated by render-target binds and back-buffer resizes (g_rt_bias_epoch).
+    const s_target_entry *target = g_bound_color[0];
+    if (g_back_buffer_height > 640u && target && !texture_camera_target(target->logical_target) &&
+        target->width == g_back_buffer_width && target->height == g_back_buffer_height)
+        sys->ndc_scale[3] = 640.0f / (float)g_back_buffer_height;
     // guest pixels per host pixel (1/HALO3_RES_SCALE): VPOS = floor(host pixel) * pixel_scale stays in guest pixels, as
     // xenia applies its resolution scale inversion after truncating; VPOS is tile-relative as on the Xbox (the shaders
     // add their own tile offset, the render target is the tile's), and the half-pixel offset is the viewport's
@@ -14154,29 +14458,25 @@ const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out
     const uint32_t res_scale = bound_res_scale();
     const s_port_vk_render_state &rs = draw->state;
     const uint32_t alpha_packed = (rs.alpha_test_enable ? (rs.alpha_func & 7u) : 7u) | ((rs.alpha_ref & 0xffu) << 8);
-    int32_t biases[4];
-    for (uint32_t i = 0; i < 4; i++) {
-        int32_t b = g_bound_color[i] != 0 ? g_bound_color[i]->color_exp_bias : 0;
-        biases[i] = b < -32 ? -32 : b > 31 ? 31 : b;
-    }
     float viewport_width = draw->viewport[2], viewport_height = draw->viewport[3];
     if (viewport_width <= 0.0f || viewport_height <= 0.0f) {
         uint32_t width = 0, height = 0;
-        gpu_rendering(g_gpu, &width, &height);
+        if (g_vk)
+            gpu_fp_rendering_size(g_vk, &width, &height);
+        else
+            gpu_rendering(g_gpu, &width, &height);
         viewport_width = (float)width / (float)res_scale;
         viewport_height = (float)height / (float)res_scale;
     }
     s_xe_sys_cache &c = g_xe_sys_cache;
-    if (!c.valid || c.res_scale != res_scale || c.alpha_packed != alpha_packed ||
-        c.color_exp_bias[0] != biases[0] || c.color_exp_bias[1] != biases[1] ||
-        c.color_exp_bias[2] != biases[2] || c.color_exp_bias[3] != biases[3] ||
+    if (!c.valid || c.rt_epoch != g_rt_bias_epoch || c.res_scale != res_scale || c.alpha_packed != alpha_packed ||
         c.point_min != draw->point_size_min || c.point_max != draw->point_size_max ||
         c.viewport_w != viewport_width || c.viewport_h != viewport_height) {
         xe_system_fill(draw, &c.sys);
         c.valid = 1;
+        c.rt_epoch = g_rt_bias_epoch;
         c.res_scale = res_scale;
         c.alpha_packed = alpha_packed;
-        memcpy(c.color_exp_bias, biases, sizeof(biases));
         c.point_min = draw->point_size_min;
         c.point_max = draw->point_size_max;
         c.viewport_w = viewport_width;
@@ -14238,9 +14538,9 @@ uint32_t xe_prepare_fetch_block(const s_port_vk_draw *draw, const s_xe_rows &row
     return fetch_gen;
 }
 
-void xe_v6_push(s_xe_v6_arena &arena, const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw,
-                const s_shader_pack_xenos *vs, const s_shader_pack_xenos *ps, const s_xe_rows_memo &live,
-                s_xe_v6_texture_tables &tables)
+void xe_v6_bind(s_xe_v6_arena &arena, const s_gpu_pipeline *pipeline, const s_gpu_fp_dynamic_state *dynamic,
+                const s_port_vk_draw *draw, const s_shader_pack_xenos *vs, const s_shader_pack_xenos *ps,
+                const s_xe_rows_memo &live, s_xe_v6_texture_tables &tables, const uint32_t offsets[4])
 {
     auto &push = tables.push;
     push.vs_chunk_table_off = xe_v6_chunk_table(arena, 0, *draw, live, vs);
@@ -14263,9 +14563,7 @@ void xe_v6_push(s_xe_v6_arena &arena, const s_gpu_pipeline *pipeline, const s_po
         tables.arena_epoch = arena.epoch;
         tables.dirty_tables = 0;
     }
-    constexpr uint32_t chunks = offsetof(xe_push_v6, vs_chunk_table_off);
-    constexpr uint32_t textures = offsetof(xe_push_v6, vs_tex_table_off);
-    gpu_fp_push_xenos_v6(g_vk, pipeline, &push, sizeof(push), chunks, textures);
+    gpu_fp_bind_xenos_v6(g_vk, pipeline, dynamic, &push, g_xe_constant_set[gpu_fp_frame_index(g_vk)], offsets);
 }
 
 template <uint32_t block>
@@ -14289,6 +14587,30 @@ inline bool xe_v6_block_hit(const s_xe_rows &rows, uint32_t gen, uint32_t &offse
     return true;
 }
 
+template <uint32_t block, class Fn>
+inline bool xe_v6_bind_small_block(const s_xe_rows &rows, uint32_t gen, Fn &&get_data, const s_xe_rows_memo &live,
+                                   s_xe_small_block_ring (&ring)[16], uint32_t &offset)
+{
+    static_assert(k_xe_block_size[block] <= 32u * 16u, "single bitmask word block");
+    if (xe_v6_block_hit<block>(rows, gen, offset))
+        return true;
+    if (gen != 0) {
+        s_xe_small_block_ring &e = ring[gen & 15u];
+        if (e.frame == g_frame_serial && e.gen == gen && (rows.bits[0] & ~e.bits) == 0) {
+            offset = e.offset;
+            return true;
+        }
+        if (!xe_block(block, get_data(), live, &offset, 0, gen))
+            return false;
+        e.frame = g_frame_serial;
+        e.gen = gen;
+        e.bits = g_xe_blocks[block].valid.bits[0];
+        e.offset = offset;
+        return true;
+    }
+    return xe_block(block, get_data(), live, &offset, 0, 0);
+}
+
 bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, const xe_system *sys,
                        const xe_vertex_fetch *vertex_fetch, uint32_t sys_gen, uint32_t vf_gen,
                        uint32_t linear_gamma_mask, uint32_t offsets[4])
@@ -14296,8 +14618,8 @@ bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, c
     static const xe_vertex_fetch zero_vf = {};
     static uint32_t fetch_gamma, fetch_slots;
     const auto &system_rows = live.rows[k_xe_block_system];
-    if (!xe_v6_block_hit<k_xe_block_system>(system_rows, sys_gen, offsets[0]) &&
-        !xe_block(k_xe_block_system, sys, live, &offsets[0], 0, sys_gen))
+    if (!xe_v6_bind_small_block<k_xe_block_system>(system_rows, sys_gen, [&] { return sys; }, live,
+                                                   g_xe_sys_ring, offsets[0]))
         return false;
 
     const auto &bool_rows = live.rows[k_xe_block_bool_loop];
@@ -14307,10 +14629,10 @@ bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, c
     if (bool_rows.chunk_mask && bool_gen && flow.last_gen && flow.last_gen != bool_gen &&
         changes && flow.last_gen == changes->flow_gen && !(flow.valid.bits[0] & changes->flow_rows))
         flow.last_gen = bool_gen;
-    if (!xe_v6_block_hit<k_xe_block_bool_loop>(bool_rows, bool_gen, offsets[1])) {
-        if (!xe_block(k_xe_block_bool_loop, xe_bool_loop_data(draw, bool_gen), live, &offsets[1], 0, bool_gen))
-            return false;
-    }
+    if (!xe_v6_bind_small_block<k_xe_block_bool_loop>(bool_rows, bool_gen,
+                                                      [&] { return xe_bool_loop_data(draw, bool_gen); }, live,
+                                                      g_xe_bool_ring, offsets[1]))
+        return false;
 
     const auto &fetch_rows = live.rows[k_xe_block_fetch];
     offsets[2] = 0;
@@ -14373,8 +14695,17 @@ bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, c
 bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const xe_system *sys,
              const s_shader_pack_xenos *vs, const s_shader_pack_xenos *ps, const xe_vertex_fetch *vertex_fetch,
              s_gpu_buffer *const *stream_views, const s_xe_draw_textures &textures, const s_xe_rows_memo &live,
-             uint32_t vf_gen, uint32_t sys_gen, uint32_t linear_gamma_mask, uint32_t (*export_targets)[4] = 0)
+             uint32_t vf_gen, uint32_t sys_gen, uint32_t linear_gamma_mask, const s_xe_pipeline_fast_cache *graphics,
+             uint32_t (*export_targets)[4] = 0)
 {
+    if (!g_xe_abi6) {
+        if (graphics)
+            xe_bind_graphics_pipeline(*graphics);
+        else if (g_vk)
+            gpu_fp_bind_pipeline(g_vk, pipeline);
+        else
+            gpu_cmd_bind_pipeline(g_gpu, pipeline);
+    }
     static const float k_zero_floats[1024] = {};
     static const xe_vertex_fetch zero_fetch = {};
     [[clang::uninitialized]] s_gpu_buffer *export_views[XE_D3D12_MEMEXPORT_BUFFERS];
@@ -14408,8 +14739,8 @@ bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const x
             report(0x61626936u, "unable to allocate a new ABI 6 constant arena");
             return false;
         }
-        xe_v6_push(*arena, pipeline, draw, vs, ps, live, *textures.tables);
-        gpu_fp_bind_group_with_bindless(g_vk, pipeline, g_xe_constant_set[gpu_fp_frame_index(g_vk)], 4, offsets);
+        xe_v6_bind(*arena, pipeline, graphics ? &graphics->dynamic_state : nullptr, draw, vs, ps, live,
+                   *textures.tables, offsets);
         if (export_targets && has_memexport)
             memcpy(export_targets, sys->memexport, sizeof(sys->memexport));
         return true;
@@ -14836,7 +15167,9 @@ void prewarm_start()
     const char *optimize = getenv("HALO3_PIPELINE_OPTIMIZE");
     g_xe_optimize = optimize == 0 || strcmp(optimize, "0") != 0;
     const char *async = getenv("HALO3_PIPELINE_ASYNC");
-    g_xe_async = async != 0 ? strcmp(async, "0") != 0 : (g_dump_directory == 0);
+    // Workers still prewarm shaders. Dropping a draw while its pipeline compiles can
+    // expose the unlit BSP, so only skip draws when explicitly requested.
+    g_xe_async = async != 0 && strcmp(async, "0") != 0;
     const char *prewarm = getenv("HALO3_PIPELINE_PREWARM");
     if (prewarm != 0 && strcmp(prewarm, "0") == 0)
         return;
@@ -15944,8 +16277,13 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     s_gpu_pipeline *pipeline = xe_compute_pipeline(cs, cs_entry);
     if (pipeline == 0)
         return;
-    [[clang::uninitialized]] xe_system sys; // written whole by xe_system_fill
-    xe_system_fill(draw.packet, &sys);
+    [[clang::uninitialized]] xe_system sys;
+    if (draw->clip_plane_enable == 0) {
+        uint32_t sys_gen = 0;
+        sys = *xe_system_fill_cached(draw.packet, &sys_gen);
+    } else {
+        xe_system_fill(draw.packet, &sys);
+    }
     sys.vertex[1] = start;
     sys.vertex[2] = count;
     s_vertex_range range = {};
@@ -15967,14 +16305,10 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
     if (!g_xe_abi6 && !xe_texture_set(draw.packet, metas, 1, &textures, &linear_gamma_mask))
         return;
     end_pass();
-    if (g_vk) {
-        gpu_fp_bind_pipeline(g_vk, pipeline);
-    } else {
+    if (!g_vk)
         gpu_cmd_memory_barrier(g_gpu);
-        gpu_cmd_bind_pipeline(g_gpu, pipeline);
-    }
     if (!xe_bind(pipeline, draw.packet, &sys, &cs, 0, vf_ptr, g_vk ? 0 : stream_views, textures, *live, vf_gen, 0,
-                 linear_gamma_mask, g_vk ? sys.memexport : 0))
+                 linear_gamma_mask, nullptr, g_vk ? sys.memexport : 0))
         return;
     if (g_vk) {
         const uint32_t read_slots = export_slots & live->rows[k_xe_block_vertex_fetch].bits[0];
@@ -16079,6 +16413,81 @@ bool xe_graphics_pipeline(s_xe_pipeline_fast_cache &cache, const s_xe_rows_memo 
     cache.scale = scale;
     cache.pass_epoch = g_pass_format_epoch;
     return cache.pipeline != 0;
+}
+
+// These seven retail pairs all fetch Position0.xy unchanged and export one
+// color unconditionally. Only the exact DrawVerticesUP screen rectangle with
+// D3D integer pixel centers covers the right and bottom sample of odd extents.
+static bool bloom_shader_pair(const s_shader_entry &vs, const s_shader_entry &ps)
+{
+    const uint64_t v = uint64_t(vs.hash_hi) << 32 | vs.hash_lo;
+    const uint64_t p = uint64_t(ps.hash_hi) << 32 | ps.hash_lo;
+    switch (v) {
+    case 0xd38fdb6f409aa7d9ull: return p == 0x66ed286eb1e6201full; // kernel_5
+    case 0x1dcd51f22807adc2ull: return p == 0x59d9eb30815c4a5dull; // blur_11_horizontal
+    case 0x555a236921130f3bull: return p == 0x7b6cbec2c1734e5dull; // add
+    case 0x9d88cd14e49d2926ull: return p == 0x83ec0290ab022a49ull; // downsample_4x4_block_bloom
+    case 0xf65766a3a32882c2ull: return p == 0xa945c48bb5adbdebull; // LDR variant
+    case 0xd1f3fe5c30902d90ull: return p == 0x7172237315bd1e7dull; // bloom_add_alpha1
+    case 0x9fa07c779d717fe9ull: return p == 0x6e18e399ae6acb82ull; // downsample_4x4_gaussian
+    default: return false;
+    }
+}
+
+static s_target_entry *bloom_overwrite(s_draw_geometry draw, s_shader_entry *vs, s_shader_entry *ps,
+                                       uint32_t slots)
+{
+    static const bool enabled = [] {
+        const char *setting = getenv("HALO3_BLOOM_DISCARD");
+        return !setting || strcmp(setting, "0") != 0;
+    }();
+    auto *t = g_bound_color[0];
+    if (!enabled || !g_vk || !t || !t->snapshot_texture || slots != 1 || g_bound_depth ||
+        (t->logical_target != 32 && t->logical_target != 36 && t->logical_target != 40) ||
+        t->scale != 1 || t->msaa || t->host_format != k_gpu_format_r16g16b16a16_sfloat ||
+        t->pending_clear_flags || logical_needs_sync(t) || g_active_query || g_export.base ||
+        tracing() || resolve_dumping() || g_present_resolve >= 0)
+        return nullptr;
+    if (!ps || !bloom_shader_pair(*vs, *ps))
+        return nullptr;
+    const auto &rs = draw->state;
+    if (rs.color_write_enable[0] != 15 || rs.blend_control[0] != 0x10001 || rs.alpha_test_enable ||
+        rs.scissor_test_enable || rs.z_enable || rs.stencil_enable || rs.cull_mode || draw->clip_plane_enable ||
+        (rs.fill_mode != 0 && rs.fill_mode != 2) || draw->viewport[0] != 0 || draw->viewport[1] != 0 ||
+        draw->viewport[2] != float(t->host_width) || draw->viewport[3] != float(t->host_height) ||
+        draw->pixel_center_offset != 0.5f || draw->fragment_offset[0] || draw->fragment_offset[1])
+        return nullptr;
+    const auto &v = draw.stream(0);
+    const auto *e = static_cast<const s_xenos_d3d_vertex_element *>(draw.declaration());
+    if (!draw.override || !v.data || v.key || v.big_endian || v.stride != 20 || v.offset || v.size != 60 ||
+        !e || e[0].stream || e[0].offset || e[0].type != k_xenos_decltype_float2 ||
+        e[0].usage != k_xenos_declusage_position || e[0].usage_index || e[0].method)
+        return nullptr;
+    float pos[3][2];
+    for (unsigned i = 0; i < 3; ++i)
+        memcpy(pos[i], static_cast<const uint8_t *>(v.data) + v.stride * i, sizeof(pos[i]));
+    const float x = float(-1.0 / t->width), y = float(1.0 / t->height);
+    if (pos[0][0] != -1.f + x || pos[0][1] !=  1.f + y ||
+        pos[1][0] !=  1.f + x || pos[1][1] !=  1.f + y ||
+        pos[2][0] != -1.f + x || pos[2][1] != -1.f + y)
+        return nullptr;
+    // Only enable known translated screen shaders. A different pack may use a
+    // different vertex transform or discard a fragment before color export.
+    const uint32_t pack = shader_pack_table_crc(g_pack);
+    if (pack != 0x337d2757 && pack != 0x84021b23 && pack != 0x9870c880)
+        return nullptr;
+    const s_shader_pack_xenos *programs[] = {xe_meta_ptr(vs), xe_meta_ptr(ps)};
+    for (const auto *program : programs) {
+        for (unsigned i = 0; i < program->texture_count; ++i) {
+            const unsigned fetch = program->textures[i].fetch;
+            if (fetch >= PORT_VK_SAMPLER_COUNT)
+                return nullptr;
+            const auto *sampled = slot_resolved(draw.packet, fetch);
+            if (sampled && sampled->image == t->image)
+                return nullptr;
+        }
+    }
+    return t;
 }
 
 void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_type, uint32_t start, uint32_t count, int base_vertex,
@@ -16239,12 +16648,22 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         }
         index_binding.buffer = ring_buffer();
     }
-    if (!ensure_pass(touches_depth(draw->state), slots, written, &slots))
+    // Keep the snapshot authoritative until record_draw. A pipeline or binding
+    // failure must close the discarded pass so the next use restores the snapshot.
+    struct s_provisional_bloom {
+        s_target_entry *target = nullptr;
+        ~s_provisional_bloom() { if (target) end_pass(); }
+    } bloom;
+    if (primitive_type == PORT_VK_PT_RECTLIST && !indexed && !start && count == 3)
+        bloom.target = bloom_overwrite(draw, vs_entry, ps_entry, slots);
+    if (bloom.target)
+        end_pass();
+    if (!ensure_pass(touches_depth(draw->state), slots, written, &slots, bloom.target))
         return;
     auto &graphics = xe_pipe_fast_slot(live, topology, slots, restart);
     if (!xe_graphics_pipeline(graphics, live, draw.packet, vs, ps, topology, restart, slots))
         return;
-    // after the pass has begun (edram_written): a depth restore names the targets' content as this draw leaves it
+    // after the pass has begun (logical_written): a depth restore names the targets' content as this draw leaves it
     if (!depth_only)
         note_depth_restore(draw.packet);
     [[clang::uninitialized]] xe_system sys_local;
@@ -16267,15 +16686,19 @@ void xenos_draw(s_draw_geometry draw, uint64_t dirty_mask, uint32_t primitive_ty
         sys_ptr = &sys_local;
     }
     checkpoint_draw(draw, vs_entry, ps_entry, primitive_type, start, count, indexed);
-    xe_bind_graphics_pipeline(graphics);
     if (!xe_bind(graphics.pipeline, draw.packet, sys_ptr, vs, ps, vf_ptr, g_vk ? 0 : stream_views, textures, live, vf_gen, sys_gen,
-                 linear_gamma_mask))
+                 linear_gamma_mask, &graphics))
         return;
     set_viewport_scissor(draw.packet);
     if (indexed || quads || fan) {
         draw_indexed_from(index_binding, index_count, indexed ? base_vertex : 0, 1, 0);
     } else {
         record_draw(count, 1, start, 0);
+        if (bloom.target) {
+            unlink_color_snapshot(bloom.target);
+            logical_written(bloom.target);
+            bloom.target = nullptr;
+        }
     }
 }
 
@@ -16360,9 +16783,8 @@ void xenos_draw_tessellated(s_draw_geometry draw, uint64_t dirty_mask, uint32_t 
     const uint32_t endian = factors_exported || draw.indices().big_endian ? 2u : 0u;
     memcpy(&sys.tessellation[2], &endian, 4);
     checkpoint_draw(draw, vs_entry, ps_entry, primitive_type, start_index, index_count, 1);
-    xe_bind_graphics_pipeline(graphics);
     if (!xe_bind(graphics.pipeline, draw.packet, &sys, vs, ps, vf_ptr, g_vk ? 0 : stream_views, textures, live, vf_gen, 0,
-                 linear_gamma_mask))
+                 linear_gamma_mask, &graphics))
         return;
     set_viewport_scissor(draw.packet);
     draw_indexed_from(factor_binding, factors, 0, 1, 0, true);

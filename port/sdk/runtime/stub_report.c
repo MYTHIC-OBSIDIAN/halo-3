@@ -34,6 +34,9 @@ static int port_first_report(const char *name)
     return 1;
 }
 
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((used))
+#endif
 void port_stub_called(const char *name, int can_return)
 {
     if (can_return && port_continue_mode()) {

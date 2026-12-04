@@ -7,6 +7,9 @@
 // already used in tools/rust/debugnames-rs.
 #include "../runtime/port_runtime.h"
 #include "map_swap.h"
+#if defined(__clang__) && defined(__x86_64__)
+#include <cpuid.h>
+#endif
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -374,6 +377,64 @@ static void sha1_block(u32 state[5], const u8 block[64])
     state[0] += a; state[1] += b; state[2] += c; state[3] += d; state[4] += e;
 }
 
+#if defined(__clang__) && defined(__x86_64__)
+static int cpu_has_sha1(void)
+{
+    static int supported;
+    int value = __atomic_load_n(&supported, __ATOMIC_RELAXED);
+    if (!value) {
+        unsigned int a, b, c, d;
+        value = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3)
+             && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_SHA) ? 1 : -1;
+        __atomic_store_n(&supported, value, __ATOMIC_RELAXED);
+    }
+    return value > 0;
+}
+
+// SHA1RNDS4 consumes four message words with A and W[0] in the high lanes.
+// SHA1NEXTE derives the next E from the ABCD saved four rounds earlier.
+__attribute__((target("sha,ssse3")))
+static void sha1_blocks_x86(u32 state[5], const u8 *blocks, u32 count)
+{
+    typedef u32 words4 __attribute__((vector_size(16)));
+    typedef unsigned char bytes16 __attribute__((vector_size(16)));
+    words4 abcd = { state[3], state[2], state[1], state[0] };
+    words4 e = { 0, 0, 0, state[4] };
+    while (count--) {
+        const words4 initial_abcd = abcd;
+        words4 previous_abcd = abcd;
+        words4 message[4];
+#pragma clang loop unroll(full)
+        for (int group = 0; group < 20; ++group) {
+            const int i = group & 3;
+            if (group < 4) {
+                bytes16 bytes;
+                __builtin_memcpy(&bytes, blocks + 16 * i, sizeof(bytes));
+                message[i] = (words4)__builtin_shufflevector(bytes, bytes,
+                    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+            } else {
+                words4 next = __builtin_ia32_sha1msg1(message[i], message[(i + 1) & 3]);
+                message[i] = __builtin_ia32_sha1msg2(next ^ message[(i + 2) & 3], message[(i + 3) & 3]);
+            }
+            words4 input = group ? __builtin_ia32_sha1nexte(previous_abcd, message[i]) : e + message[i];
+            previous_abcd = abcd;
+            if (group < 5)       abcd = __builtin_ia32_sha1rnds4(abcd, input, 0);
+            else if (group < 10) abcd = __builtin_ia32_sha1rnds4(abcd, input, 1);
+            else if (group < 15) abcd = __builtin_ia32_sha1rnds4(abcd, input, 2);
+            else                 abcd = __builtin_ia32_sha1rnds4(abcd, input, 3);
+        }
+        abcd += initial_abcd;
+        e = __builtin_ia32_sha1nexte(previous_abcd, e);
+        blocks += 64;
+    }
+    state[0] = abcd[3];
+    state[1] = abcd[2];
+    state[2] = abcd[1];
+    state[3] = abcd[0];
+    state[4] = e[3];
+}
+#endif
+
 void XeCryptShaInit(void *raw_state)
 {
     port_sha1_state *s = (port_sha1_state *)raw_state;
@@ -403,6 +464,14 @@ void XeCryptShaUpdate(void *raw_state, const void *data, u32 size)
         p += need;
         size -= need;
     }
+#if defined(__clang__) && defined(__x86_64__)
+    if (size >= 64u && cpu_has_sha1()) {
+        u32 blocks = size / 64u;
+        sha1_blocks_x86(s->state, p, blocks);
+        p += blocks * 64u;
+        size %= 64u;
+    }
+#endif
     while (size >= 64u) {
         sha1_block(s->state, p);
         p += 64u;
