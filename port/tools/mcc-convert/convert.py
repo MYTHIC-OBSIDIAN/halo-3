@@ -18,9 +18,9 @@ import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texco
 
 # tag groups that carry render methods inside them (MCC's are converted like shader tags)
 EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
-# tags whose render methods inside stay as MCC has them: Diamondback's dripping pipe looked right that way (the
-# dripping water as it was on 2026-12-04 before the re-routing)
-EMBEDDED_RENDER_METHOD_KEEP = {('prt3', 'fx\\particles\\weather\\waterdrops_falling')}
+# tags whose render methods inside stay as MCC has them (none: Diamondback's falling drops, waterdrops_falling, kept
+# its MCC template that way, which the game cannot draw, so the dripping pipe showed its spray and no drops)
+EMBEDDED_RENDER_METHOD_KEEP = set()
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -1059,7 +1059,31 @@ class Converter:
         ('efsc', 'levels\\multi\\s3d_reactor\\fx\\mancannon\\mancannon'),
     }
 
+    # MCC's object placement flags (FlagsMCC, its own bit order) -> the 360's (Flags): bit in MCC -> bit on the 360.
+    # Dropped before (the 360 layout has no FlagsMCC), so every placement lost its flags: Sky Bridge's two TRAXUS crates
+    # (crate_tech_semi_short, not automatically created) were created inside the red and blue Cobb crates.
+    PLACEMENT_FLAGS_MCC = {0: 0, 1: 4, 2: 5, 3: 6, 4: 7, 5: 8, 6: 9, 8: 10}      # MCC bit 7 (pvs bound): no 360 bit
+
+    def placement_flags(self, t):
+        st = [t]
+        changed = collections.Counter()
+        while st:
+            v = st.pop()
+            if isinstance(v, list):
+                st.extend(v)
+            elif isinstance(v, dict):
+                pf = v.get('PlacementFlags')
+                if isinstance(pf, dict) and 'FlagsMCC' in pf:
+                    m = pf['FlagsMCC']
+                    v['PlacementFlags'] = {'Flags': sum(1 << b360 for bm, b360 in self.PLACEMENT_FLAGS_MCC.items()
+                                                        if m & (1 << bm))}
+                    if m: changed[m] += 1
+                st.extend(x for k, x in v.items() if k != 'PlacementFlags' and isinstance(x, (list, dict)))
+        if changed:
+            note('object placement flags kept (MCC flags: count)', dict(changed))
+
     def mcc_scnr(self, ref, t):
+        self.placement_flags(t)
         if self.ho_scenario is not None:
             self.ho_effects(t)
         for pal in ('EffectSceneryPalette', 'MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):

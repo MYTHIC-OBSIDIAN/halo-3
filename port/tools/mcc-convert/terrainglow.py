@@ -331,6 +331,14 @@ class TerrainGlow:
         origin = '360:' + path
         self.map_refs(tree, lambda r: conv.want(r, origin))
         pp = next(p for p in tree['ShaderProperties'] if p['Template'] == GLOW_TEMPLATE)
+        # none of the sample's animation: its functions (guardian's scroll its maps and pulse a colour) routed to the
+        # glow's maps made the lava's glow race and flicker
+        pp['Functions'] = []
+        pp['RoutingInfo'] = []
+        pp['Passes'] = []
+        pp['EntryPoints'] = []                 # as a retail render method with no functions has them
+        for prm in tree.get('Parameters', []):
+            if 'AnimatedParameters' in prm: prm['AnimatedParameters'] = []
         htree = conv.shaders.template_tree(GLOW_TEMPLATE, '360')
         tn = [x['Name'] for x in htree['TextureParameterNames']]
         rn = [x['Name'] for x in htree['RealParameterNames']]
