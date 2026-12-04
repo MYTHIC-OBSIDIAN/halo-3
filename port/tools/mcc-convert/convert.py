@@ -693,10 +693,75 @@ class Converter:
             geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
+        if ref in self.UPSIDE_DOWN_TEXTURE:
+            req = self.upright_texture(ref, geo, d, req, self.UPSIDE_DOWN_TEXTURE[ref])
         dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo),
                                                           water=water)
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
+
+    # A model's faces whose texture is laid upside down, by material: made upright (texture V mirrored within the
+    # mesh's bounds, binormal negated) where the texture runs downward up the face. Sky Bridge's distant helipad towers
+    # (the sky model): the top sections' windows have their glass texture upside down (101 of the material's 333 vertices),
+    # so its rain, which scrolls along the texture, ran up them, in Halo Online too. Asked for (2026-12-04), a change
+    # from Halo Online.
+    UPSIDE_DOWN_TEXTURE = {('mode', 'levels\\multi\\s3d_sky_bridgenew\\sky\\sky'): ('sbr_window_glass_01',)}
+
+    def upright_texture(self, ref, geo, d, req, materials):
+        """MCC geometry data `req` (a copy) with the texture made upright on faces of `materials` that have it upside
+        down (V decreasing upward). Vertices only such faces use are changed (texcoord V mirrored, binormal negated);
+        a vertex shared with an upright face is left alone and counted."""
+        import geomdef, geomconv
+        import numpy as np
+        req = bytearray(req)
+        p = geomdef.parse(self.mr.definition(d), self.mr.entry(d), '<')
+        mats = self.mcc.read_tag(self.mcc.index[ref])['Materials']
+        cb = geo['Compression'][0] if geo.get('Compression') else None
+        flipped = shared = 0
+        for me in geo['Meshes']:
+            vbi, ibi = me['VertexBufferIndices'][0], me['IndexBufferIndices'][0]
+            if vbi < 0 or ibi < 0: continue
+            vb, ib = p['vertex'][vbi], p['index'][ibi]
+            kinds = geomconv.MCC.get(vb['format'])
+            if not kinds or kinds[:2] != ['u16x4', 'u16x2'] or len(kinds) < 5 or cb is None: continue
+            stride = sum(geomconv.SIZE[k] for k in kinds)
+            offs = list(np.cumsum([0] + [geomconv.SIZE[k] for k in kinds]))
+            o = vb['addr'] & 0x1fffffff
+            io = ib['addr'] & 0x1fffffff
+            idx = np.frombuffer(bytes(req[io:io + ib['size']]), '<u2')
+            strip = me.get('IndexBufferType') == 5
+            def pos(v):
+                x = struct.unpack_from('<4H', req, o + v * stride)
+                return np.array([cb[a][0] + x[i] / 65535.0 * (cb[a][1] - cb[a][0]) for i, a in enumerate('XYZ')])
+            def tv(v):
+                return struct.unpack_from('<H', req, o + v * stride + offs[1] + 2)[0] / 65535.0
+            down, up = set(), set()
+            for part in me['Parts']:
+                rm = mats[part['MaterialIndex']]['RenderMethod'] if part['MaterialIndex'] >= 0 else None
+                mine = rm is not None and rm[1].rpartition('\\')[2] in materials
+                f, c = part['FirstIndex'][0], part['IndexCount'][0]
+                ii = idx[f:f + c]
+                tris = range(c - 2) if strip else range(0, c - 2, 3)
+                for k in tris:
+                    a, b, cc = int(ii[k]), int(ii[k + 1]), int(ii[k + 2])
+                    if a == b or b == cc or a == cc: continue
+                    if not mine:
+                        up.update((a, b, cc)); continue
+                    P = np.array([pos(b) - pos(a), pos(cc) - pos(a)])
+                    T = np.array([tv(b) - tv(a), tv(cc) - tv(a)])
+                    g = np.linalg.lstsq(P, T, rcond=None)[0]
+                    (down if g[2] < -1e-9 else up).update((a, b, cc))
+            for v in down:
+                if v in up:
+                    shared += 1; continue
+                t = o + v * stride + offs[1] + 2
+                struct.pack_into('<H', req, t, 65535 - struct.unpack_from('<H', req, t)[0])
+                bn = o + v * stride + offs[4]
+                x, y, z, w = struct.unpack_from('<4h', req, bn)
+                struct.pack_into('<4h', req, bn, min(32767, -x), min(32767, -y), min(32767, -z), w)
+                flipped += 1
+        note('texture made upright on upside-down faces', (ref[1], materials, flipped, 'shared left', shared))
+        return bytes(req)
 
     def decorator_strips(self, ref, geo):
         """A decorator mesh (non-indexed triangle strips, a subpart a variant) in the 360's layout: the game draws a
