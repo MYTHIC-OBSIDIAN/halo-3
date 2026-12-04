@@ -8,9 +8,12 @@ sys.path.insert(0, '/home/claude/mcc/conv')
 from caches import Cache
 
 H3_DIRS = ['/home/claude/h3maps/nf', '/home/claude/h3maps/req']
-# global tags every map has; always the donor's
+# global tags every map has; always the donor's. Not camera fx settings (cfxs): a map's own (the scenario's default
+# camera fx: its exposure, bloom and self-illumination scale) is its look; the donor's made Lockup two stops and Sky
+# Bridge one stop brighter than Halo Online. Both games' global default (globals\default, what a field flagged
+# use-default falls back to) is the same.
 DONOR_ONLY = {'matg', 'mulg', 'ugh!', 'zone', 'play', 'draw', 'rasg', 'gpdt', 'gldf', 'wgtz', 'wigl', 'sncl', 'snmx',
-              'sfx+', 'cfxs', 'pdm!', 'vmdx', 'perf', 'scnr'}
+              'sfx+', 'pdm!', 'vmdx', 'perf', 'scnr'}
 NEVER_FROM_MCC = {'cmpu', 'rsod', 'Lbsp'}
 
 
