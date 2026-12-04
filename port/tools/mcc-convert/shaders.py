@@ -211,6 +211,13 @@ class ShaderMapper:
                 mbn = names(mtree, 'BooleanParameterNames')
                 if 'use_soft_z' in mbn and (pp['BooleanConstants'] >> mbn.index('use_soft_z')) & 1:
                     hide = hide + [ref[1].rpartition('\\')[2]]
+            # DIAGNOSTIC ONLY (MCC_DEBUG_TINT=name,name): a card's self-illumination pure red, its alpha left alone
+            tint = [x for x in os.environ.get('MCC_DEBUG_TINT', '').split(',') if x]
+            if tint and ref[1].rpartition('\\')[2] in tint:
+                hn = names(htree, 'RealParameterNames')
+                if 'self_illum_color' in hn and hn.index('self_illum_color') < len(pp['RealConstants']):
+                    pp['RealConstants'][hn.index('self_illum_color')]['Values'] = [1.0, 0.0, 0.0, 1.0]
+                    note('DEBUG card tinted red', ref[1])
             if hide and ref[1].rpartition('\\')[2] in hide:
                 # albedo colour 0 (alpha-blended: transparent; additive: black) and no self-illumination
                 hn = names(htree, 'RealParameterNames')
