@@ -23,6 +23,8 @@ EXAMPLES = collections.defaultdict(list)
 def note(kind, detail=None):
     LOG[kind] += 1
     if detail is not None and len(EXAMPLES[kind]) < 5: EXAMPLES[kind].append(detail)
+    if detail is not None and os.environ.get('MCC_NOTE_FILE'):       # DIAGNOSTIC: every note, not the first 5
+        with open(os.environ['MCC_NOTE_FILE'], 'a') as f: f.write('%s\t%r\n' % (kind, detail))
 
 
 def map_refs(tree, fn):
