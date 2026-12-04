@@ -35,20 +35,18 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 ENVIRONMENT_LOSS_COST = 3
 # shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal (alpha
 # tested, double multiply, which no 360 template has with an alpha test: the nearest drew black boxes round every
-# letter). Its letters are lit near black on the crates however they are drawn (diffuse only, or its own cook_torrance
-# without reflection), so it keeps its alpha test (the background cut away) and its letters glow with their own light
-# grey (self-illumination from its texture, SHADER_TEXTURE_FROM and SHADER_REAL_OVERRIDE): asked for, much lighter
+# letter, diffuse only drew the letters black) keeps its alpha test with its own material (the background cut away),
+# its reflection and specular off (SHADER_REAL_OVERRIDE). (Self-illuminated letters were tried on 2026-12-04 and
+# reverted.)
 SHADER_TEMPLATE_OVERRIDE = {
-    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_0_0_0_1_0_0_0',
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_2_1_2_0_0_0_0',
 }
-# {shader: {texture parameter: the parameter whose texture it takes}}
-SHADER_TEXTURE_FROM = {
-    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': {'self_illum_map': 'base_map'},
-}
+# {shader: {texture parameter: the parameter whose texture it takes}} (none at present)
+SHADER_TEXTURE_FROM = {}
 SHADER_REAL_OVERRIDE = {
     'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': {
-        'albedo_color': [1.0, 1.0, 1.0, 1.0], 'self_illum_map': [1.0, 1.0, 0.0, 0.0],
-        'self_illum_color': [1.0, 1.0, 1.0, 1.0], 'self_illum_intensity': [1.0] * 4},
+        'albedo_color': [1.0, 1.0, 1.0, 1.0], 'specular_coefficient': [0.0] * 4, 'area_specular_contribution': [0.0] * 4,
+        'analytical_specular_contribution': [0.0] * 4, 'environment_map_specular_contribution': [0.0] * 4},
 }
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /

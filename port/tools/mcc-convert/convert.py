@@ -729,7 +729,7 @@ class Converter:
                     break
         return out
 
-    def rain_upright(self, ref, geo, d, req, mats, mesh_space=None, count=None):
+    def rain_upright(self, ref, geo, d, req, mats, mesh_space=None, count=None, mesh_signs=None):
         """MCC geometry data `req` (a copy) with the running rain falling down every face of a rain material
         (rain_scroll_signs): faces whose V runs against the scroll get V mirrored and the binormal negated. Vertices
         shared with a face left as it is are left alone and counted. `mesh_space` {mesh: (compression index, world z
@@ -742,7 +742,7 @@ class Converter:
         if count is None:
             # the way most of each material's faces run (gz > 0: V increasing upward), made the way all run
             count = {}
-            self.rain_upright(ref, geo, d, req, mats, mesh_space, count)
+            self.rain_upright(ref, geo, d, req, mats, mesh_space, count, mesh_signs)
             signs = {n: (1 if c[1] > c[0] else -1) for n, c in count.items()}
             note('running rain: faces V decreasing / increasing upward, by material', (ref[1], count))
         counting = count if count is not None and not count else None   # the first pass only counts
@@ -753,8 +753,9 @@ class Converter:
         for mi, me in enumerate(geo['Meshes']):
             vbi, ibi = me['VertexBufferIndices'][0], me['IndexBufferIndices'][0]
             if vbi < 0 or ibi < 0: continue
+            mine = dict(signs, **(mesh_signs or {}).get(mi, {}))
             parts = [pt for pt in me['Parts'] if 0 <= pt['MaterialIndex'] < len(mats) and mats[pt['MaterialIndex']].get(
-                'RenderMethod') and mats[pt['MaterialIndex']]['RenderMethod'][1].rpartition('\\')[2] in signs]
+                'RenderMethod') and mats[pt['MaterialIndex']]['RenderMethod'][1].rpartition('\\')[2] in mine]
             if not parts: continue
             ci, zaxis = (mesh_space or {}).get(mi, (0, (0.0, 0.0, 1.0)))
             if zaxis is None:
@@ -781,7 +782,7 @@ class Converter:
             wrong, right = set(), set()
             for pt in me['Parts']:
                 rm = mats[pt['MaterialIndex']].get('RenderMethod') if 0 <= pt['MaterialIndex'] < len(mats) else None
-                sign = signs.get(rm[1].rpartition('\\')[2]) if rm else None
+                sign = mine.get(rm[1].rpartition('\\')[2]) if rm else None
                 f = pt['FirstIndex'][0] if isinstance(pt['FirstIndex'], tuple) else pt['FirstIndex']
                 c = pt['IndexCount'][0] if isinstance(pt['IndexCount'], tuple) else pt['IndexCount']
                 ii = idx[f:f + c]
@@ -794,7 +795,7 @@ class Converter:
                     T = np.array([tv(b) - tv(a), tv(cc) - tv(a)])
                     g = np.linalg.lstsq(P, T, rcond=None)[0]
                     gz = float(np.dot(g, zaxis))
-                    if counting is not None and abs(gz) >= 1e-6:
+                    if counting is not None and abs(gz) >= 1e-6 and rm[1].rpartition('\\')[2] in signs:
                         counting.setdefault(rm[1].rpartition('\\')[2], [0, 0])[1 if gz > 0 else 0] += 1
                     if abs(gz) < 1e-6: right.update((a, b, cc))
                     elif (gz > 0) == (sign > 0): right.update((a, b, cc))
@@ -818,6 +819,29 @@ class Converter:
         if flipped or shared:
             note('running rain turned to fall down (vertices; shared left)', (ref[1], flipped, shared))
         return bytes(req)
+
+    # {map: {instance name part: {material: the way its rain must run (-1: V decreasing upward)}}}: instanced meshes
+    # whose faces of a material all run against its scroll. Sky Bridge's red facade over the red base's central man
+    # cannon (sbr_fasad_02_red): its curved window's sbr_window_02_ext (scrolling +V) runs V decreasing upward, so
+    # its rain ran up it (asked for, 2026-12-04)
+    RAIN_INSTANCE_SIGNS = {'s3d_sky_bridgenew': {'sbr_fasad_02_red': {'sbr_window_02_ext': 1}}}
+
+    def rain_mesh_signs(self, sbsp_ref):
+        """{Lbsp mesh: {material: sign}} for the instanced meshes RAIN_INSTANCE_SIGNS names"""
+        want = next((v for k, v in self.RAIN_INSTANCE_SIGNS.items() if k in self.mcc_path), None)
+        if not want: return {}
+        b = self.mcc.read_tag(self.mcc.index[sbsp_ref])
+        tr = self.structured(sbsp_ref, b['CollisionBspResource'], 'TagTool.Tags.Resources.StructureBspTagResources', None)
+        if not tr: return {}
+        igs = tr['InstancedGeometry'][2]
+        out = {}
+        for inst in b.get('InstancedGeometryInstances', []):
+            di = inst['DefinitionIndex']
+            if not 0 <= di < len(igs): continue
+            for part, signs in want.items():
+                if part in (inst.get('Name') or ''):
+                    out.setdefault(igs[di]['MeshIndex'], {}).update(signs)
+        return out
 
     def instanced_mesh_space(self, sbsp_ref):
         """{Lbsp mesh: (compression index, world z of the mesh's local axes)} for a BSP's instanced geometry, the axes'
@@ -889,13 +913,15 @@ class Converter:
         return t
 
     # effects given a second copy of one of their particle systems, drawn with a copy of its particle converted for
-    # the 360: (map, effect) -> (particle, the copy). Diamondback's dripping pipe: its falling drops as MCC has them
-    # (EMBEDDED_RENDER_METHOD_KEEP, as on 2026-12-03) and, besides them, as converted (both asked for, 2026-12-04)
-    EFFECT_PARTICLE_TWINS = {
-        ('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright')):
-            (('prt3', 'fx\\particles\\weather\\waterdrops_falling'),
-             ('prt3', 'fx\\particles\\weather\\waterdrops_falling_converted')),
-    }
+    # the 360: (map, effect) -> (particle, the copy). (None at present: Diamondback's dripping pipe was given converted
+    # falling drops beside MCC's on 2026-12-04, which made no difference that showed.)
+    EFFECT_PARTICLE_TWINS = {}
+
+    # (map, effect) whose particle systems marked "turn off near fade on enhanced graphics" have it off, as MCC draws
+    # them: the 360 fades a particle out as it grows large on screen, which MCC's enhanced graphics turn off. Diamondback's
+    # dripping pipe: MCC shows a bright spray of water at the top of the drip by the pipe, the 360 faded it to a small
+    # glow (asked for, 2026-12-04). Done with the 360's own override: OverrideNearFade, the override 0.
+    EFFECT_NEAR_FADE_OFF = {('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'))}
 
     def mcc_effe(self, ref, t):
         for (mp, eref), (pref, twin) in self.EFFECT_PARTICLE_TWINS.items():
@@ -908,6 +934,13 @@ class Converter:
                         q['Particle'] = twin
                         ev['ParticleSystems'].append(q)
                         note('particle system given a converted twin', (ref[1], twin[1]))
+        if any(mp in self.mcc_path and eref == ref for mp, eref in self.EFFECT_NEAR_FADE_OFF):
+            for ev in t.get('Events', []):
+                for ps in ev.get('ParticleSystems', []):
+                    if ps.get('Flags', 0) & 0x4000:
+                        ps['Flags'] |= 0x800
+                        ps['NearFadeOverride'] = 0.0
+                        note('particle system near fade turned off (as MCC draws it)', (ref[1], ps['Particle'][1] if ps.get('Particle') else None))
         self.drop_mcc_resources(ref, t)
         return t
 
@@ -1047,7 +1080,7 @@ class Converter:
             rain = None
             if self.rain_map() and ('sbsp', lr[1]) in self.mcc.index:
                 rain = (self.mcc.read_tag(self.mcc.index[('sbsp', lr[1])])['Materials'],
-                        self.instanced_mesh_space(('sbsp', lr[1])))
+                        self.instanced_mesh_space(('sbsp', lr[1])), None, self.rain_mesh_signs(('sbsp', lr[1])))
             if ('sbsp', lr[1]) in self.mcc.index:
                 self.glow.add_lightmap(lr, lb['Geometry'], self.mcc.read_tag(self.mcc.index[('sbsp', lr[1])])['Materials'])
             self.geometry(ref, lb['Geometry'], self.water_meshes(lr, lb), rain=rain)
