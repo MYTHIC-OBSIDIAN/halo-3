@@ -316,4 +316,14 @@ class TerrainGlow:
         set_real('self_illum_color', list(s['colour'][:3]) + [1.0])
         set_real('self_illum_intensity', [s['intensity']] * 4)
         set_real('albedo_color', [0.0, 0.0, 0.0, 1.0])       # the halogram's albedo * light term: nothing
+        # DIAGNOSTIC ONLY (MCC_DEBUG_GLOW_TINT=1): each terrain shader's glow one pure colour, at least intensity 4
+        import os
+        if os.environ.get('MCC_DEBUG_GLOW_TINT'):
+            leaf = ref[1].rpartition('\\')[2]
+            col = next((c for k, c in (('distant_mountains', [1, 0, 0]), ('terrainmesh', [0, 1, 0]),
+                                       ('island_rock', [0, 0, 1]), ('lct_rocks', [1, 1, 0]), ('lava_ground', [1, 0, 1]),
+                                       ('main_wall', [0, 1, 1])) if k in leaf), [1, 1, 1])
+            set_real('self_illum_color', col + [1.0])
+            set_real('self_illum_intensity', [max(4.0, s['intensity'])] * 4)
+            self.note('DEBUG terrain glow tinted', (leaf, col))
         return tree
