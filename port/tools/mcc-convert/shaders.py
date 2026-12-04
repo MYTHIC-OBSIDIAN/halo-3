@@ -24,6 +24,12 @@ WEIGHTS = {
 # albedo constant_color (2) draws one colour instead of the textures: from or to it costs much more (Burnout's lava
 # falls became black slabs on a constant colour the MCC shader had no value for)
 CONSTANT_ALBEDO_COST = 8
+# MCC-only shader bump options and the 360 option each comes nearest: detail_masked (3, detail * mask) and
+# detail_plus_detail_masked (4, detail + masked detail * mask) -> detail (the masked detail's strength scaled by its
+# mask's mean for 3; for 4 the unmasked detail exactly, the masked one left out); detail_unorm (5) -> standard. Scored as
+# they were, every one of them went to bump off: Sky Bridge's walls lost their bump maps and its windows the running
+# rain (an animated bump detail).
+SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
 # _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
@@ -100,7 +106,10 @@ class ShaderMapper:
             for c, name in cands:
                 if len(c) != ncat: continue
                 if weights:
-                    d = sum(weights[i] for i in range(ncat) if c[i] != head[i]) + sum(1 for x in tail if x)
+                    want = head
+                    if base.endswith('shader_templates') and head[1] in SHADER_BUMP_NEAREST:
+                        want = (head[0], SHADER_BUMP_NEAREST[head[1]]) + tuple(head[2:])
+                    d = sum(weights[i] for i in range(ncat) if c[i] != want[i]) + sum(1 for x in tail if x)
                     if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
                 elif base.endswith('terrain_templates'):
                     near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))
@@ -222,12 +231,14 @@ class ShaderMapper:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
             self.bools_as_reals(ref, mtree, htree, pp, note)
+            mcc_reals = self.masked_bump_detail(ref, mt, ht, mtree, pp, mcc_reals, note)
             self.bump_detail_strength(ref, htree, pp, mcc_reals, note)
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
             self.soft_fade(ref, mt, ht, mtree, htree, pp, mcc_reals, note)
             self.overlay_glow(ref, mt, ht, htree, pp, mcc_reals, note)
+            self.default_albedo_as_overlay(ref, mt, ht, htree, pp, mcc_reals, note)
             # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
             # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
             k = os.environ.get('MCC_SELF_ILLUM_SCALE')
@@ -313,6 +324,34 @@ class ShaderMapper:
             rc = pp['RealConstants'][i]
             rc['Values'] = [v, v, v, v] if isinstance(rc['Values'], list) else type(rc['Values'])((v, v, v, v))
             note('shader boolean taken as the 360 real', (ref[1], n, v))
+
+    def masked_bump_detail(self, ref, mt, ht, mtree, pp, mcc_reals, note):
+        """MCC's detail_masked bump (bump + detail * coefficient * mask) drawn with the 360's detail bump, which has no
+        mask: the coefficient times the mask's mean, so the detail keeps its average strength (Sky Bridge's dust walls'
+        cmask, the envelope walls' rain mask). Returns mcc_reals with that coefficient."""
+        if 'shader_templates' not in mt[1] or 'shader_templates' not in ht[1]: return mcc_reals
+        mv = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hv = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if len(mv) < 2 or mv[1] != 3 or hv[1] != 2 or 'bump_detail_coefficient' not in mcc_reals: return mcc_reals
+        tn = [x['Name'] for x in mtree['TextureParameterNames']]
+        if 'bump_detail_mask_map' not in tn: return mcc_reals
+        # (pp's texture constants are the 360 template's by now: the mask comes from the MCC shader tag)
+        src = self.conv.mcc.read_tag(self.conv.mcc.index[ref]) if ref in self.conv.mcc.index else None
+        mask = None
+        if src is not None:
+            spp = next((p for p in src['ShaderProperties'] if p['Template'] == mt), None)
+            k = tn.index('bump_detail_mask_map')
+            if spp is not None and k < len(spp['TextureConstants']) and spp['TextureConstants'][k].get('Bitmap'):
+                mask = tuple(spp['TextureConstants'][k]['Bitmap'])
+        top = self.conv.glow._top(mask) if mask else None
+        if top is None:
+            note('masked bump detail at full strength (mask not readable)', (ref[1], mask and mask[1])); return mcc_reals
+        mean = float(top[1][..., :3].mean())
+        k = float(mcc_reals['bump_detail_coefficient'][0]) * mean
+        note('masked bump detail scaled by its mask mean', (ref[1], mask[1].rpartition('\\')[2], round(mean, 3)))
+        out = dict(mcc_reals)
+        out['bump_detail_coefficient'] = [k] * 4
+        return out
 
     def bump_detail_strength(self, ref, htree, pp, mcc_reals, note):
         """MCC's bump_detail_coefficient (Halo Online's: bump.xy += detail.xy * coefficient) where the 360 template
@@ -446,6 +485,41 @@ class ShaderMapper:
         real('self_illum_intensity', [k] * 4)
         if 'self_illum_color' in mcc_reals: real('self_illum_color', mcc_reals['self_illum_color'])
         note('additive two_detail_overlay glow drawn with self_illum_times_diffuse', (ref[1], round(k, 3)))
+
+    NEUTRAL_DETAIL = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\default_detail')
+
+    def default_albedo_as_overlay(self, ref, mt, ht, htree, pp, mcc_reals, note):
+        """A default-albedo MCC shader drawn with a two_detail_overlay template (the nearest 360 one with its self-
+        illumination and blend: Diamondback's man cannon field f_field_04, Sky Bridge's and Waterfall's screens, Sky
+        Bridge's decals). two_detail_overlay is base * 4.59^2 * lerp(detail, detail2, base.a) * overlay: with detail2
+        the detail map again and the overlay the neutral default_detail (4.59 * it = 1), that is the default albedo
+        without albedo_color. detail2 and the overlay had come from another shader (midship's thruster cards), and the
+        tint was lost: f_field_04's blue field glowed white. The tint goes into self_illum_color for a glow from the
+        albedo (from_diffuse, self_illum_times_diffuse); the diffuse light, if any, is drawn untinted."""
+        if ref[0] != 'rmsh' or 'shader_templates' not in mt[1] or 'shader_templates' not in ht[1]: return
+        mv = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hv = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if mv[0] != 0 or hv[0] != 6: return
+        tn = [x['Name'] for x in htree['TextureParameterNames']]
+        rn = [x['Name'] for x in htree['RealParameterNames']]
+        def tex(nm, bitmap):
+            if nm in tn and tn.index(nm) < len(pp['TextureConstants']):
+                e = copy.deepcopy(pp['TextureConstants'][tn.index(nm)]); e['Bitmap'] = bitmap
+                pp['TextureConstants'][tn.index(nm)] = e
+        def real(nm, values):
+            if nm in rn and rn.index(nm) < len(pp['RealConstants']):
+                pp['RealConstants'][rn.index(nm)]['Values'] = [float(x) for x in values]
+        if 'detail_map' not in tn or tn.index('detail_map') >= len(pp['TextureConstants']): return
+        detail = pp['TextureConstants'][tn.index('detail_map')].get('Bitmap')
+        tex('detail_map2', detail)
+        real('detail_map2', mcc_reals.get('detail_map', [1.0, 1.0, 0.0, 0.0]))
+        tex('detail_map_overlay', self.NEUTRAL_DETAIL)
+        real('detail_map_overlay', [1.0, 1.0, 0.0, 0.0])
+        tint = [float(x) for x in mcc_reals.get('albedo_color', [1.0, 1.0, 1.0, 1.0])[:3]]
+        if hv[6] in (4, 7) and any(abs(x - 1.0) > 1e-3 for x in tint):
+            c = [float(x) for x in mcc_reals.get('self_illum_color', [1.0, 1.0, 1.0, 1.0])]
+            real('self_illum_color', [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3] if len(c) > 3 else 1.0])
+        note('default albedo drawn with two_detail_overlay (detail twice, neutral overlay)', (ref[1], [round(x, 2) for x in tint]))
 
     def soft_fade(self, ref, mt, ht, mtree, htree, pp, mcc_reals, note):
         """MCC's (Halo Online's) soft fade: with use_soft_z, a card fades out where the scene behind it comes within
