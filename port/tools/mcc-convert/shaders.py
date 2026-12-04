@@ -33,6 +33,10 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
 # map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
 ENVIRONMENT_LOSS_COST = 3
+# dropping a multiplying shader's alpha test draws the cut-out parts as solid quads: Sky Bridge's container decals (alpha tested, double
+# multiply, which no 360 template has with an alpha test) showed black boxes round every letter. Kept, at the cost of
+# another blend mode (alpha blend)
+ALPHA_TEST_LOSS_COST = 15
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
 # _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
@@ -116,6 +120,8 @@ class ShaderMapper:
                         want = (head[0], SHADER_BUMP_NEAREST[head[1]]) + tuple(head[2:])
                     d = sum(weights[i] for i in range(ncat) if c[i] != want[i]) + sum(1 for x in tail if x)
                     if base.endswith('shader_templates') and head[5] != 0 and c[5] == 0: d += ENVIRONMENT_LOSS_COST
+                    if base.endswith('shader_templates') and head[2] == 1 and c[2] == 0 and head[7] in (2, 4):
+                        d += ALPHA_TEST_LOSS_COST
                     if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
                 elif base.endswith('terrain_templates'):
                     near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))
@@ -216,6 +222,7 @@ class ShaderMapper:
                 note('render method left without template', ref)
                 continue
             mtree = self.template_tree(mt, origin)
+            mtree = self.masked_detail_as_detail(ref, mt, ht, mtree, pp, note)
             htree = self.template_tree(ht, '360')
             names = lambda tr, k: [x['Name'] for x in tr[k]]
             sample = self.sample(ref[0], ht)
@@ -251,6 +258,7 @@ class ShaderMapper:
             self.soft_fade(ref, mt, ht, mtree, htree, pp, mcc_reals, note)
             self.overlay_glow(ref, mt, ht, htree, pp, mcc_reals, note)
             self.default_albedo_as_overlay(ref, mt, ht, htree, pp, mcc_reals, note)
+            self.cook_torrance_as_phong(ref, mt, ht, htree, pp, mcc_reals, note)
             # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
             # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
             k = os.environ.get('MCC_SELF_ILLUM_SCALE')
@@ -336,6 +344,36 @@ class ShaderMapper:
             rc = pp['RealConstants'][i]
             rc['Values'] = [v, v, v, v] if isinstance(rc['Values'], list) else type(rc['Values'])((v, v, v, v))
             note('shader boolean taken as the 360 real', (ref[1], n, v))
+
+    SWAP_MASKED = {'bump_detail_map': 'bump_detail_masked_map', 'bump_detail_masked_map': 'bump_detail_map',
+                   'bump_detail_coefficient': 'bump_detail_masked_coefficient',
+                   'bump_detail_masked_coefficient': 'bump_detail_coefficient'}
+
+    def masked_detail_as_detail(self, ref, mt, ht, mtree, pp, note):
+        """MCC's detail_plus_detail_masked bump drawn with the 360's detail bump, which has one detail layer: the masked
+        layer is the one kept when its mask is a plain white (it applies everywhere) and it alone is animated. Sky
+        Bridge's far towers run rain down their windows that way (an animated masked layer over a still puddle
+        detail); keeping the unmasked layer, the rain was lost. Returns the MCC template tree with the two layers'
+        names traded, or as it was."""
+        if 'shader_templates' not in mt[1] or 'shader_templates' not in ht[1]: return mtree
+        mv = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hv = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if len(mv) < 2 or mv[1] != 4 or hv[1] != 2: return mtree
+        tn = [x['Name'] for x in mtree['TextureParameterNames']]
+        tex = {n: pp['TextureConstants'][i] for i, n in enumerate(tn) if i < len(pp['TextureConstants'])}
+        need = ('bump_detail_map', 'bump_detail_masked_map', 'bump_detail_mask_map')
+        if any(n not in tex for n in need): return mtree
+        mask = tex['bump_detail_mask_map'].get('Bitmap')
+        animated = lambda n: bool(tex[n]['TextureTransformOverlayIndices']['Integer'])
+        if not (mask and mask[1].endswith('\\color_white')) or not animated('bump_detail_masked_map') or \
+                animated('bump_detail_map'):
+            return mtree
+        out = copy.deepcopy(mtree)
+        for key in ('TextureParameterNames', 'RealParameterNames'):
+            for x in out[key]:
+                if x['Name'] in self.SWAP_MASKED: x['Name'] = self.SWAP_MASKED[x['Name']]
+        note('bump detail: the masked layer kept (white mask, animated)', ref[1])
+        return out
 
     def masked_bump_detail(self, ref, mt, ht, mtree, pp, mcc_reals, note):
         """MCC's detail_masked bump (bump + detail * coefficient * mask) drawn with the 360's detail bump, which has no
@@ -497,6 +535,35 @@ class ShaderMapper:
         real('self_illum_intensity', [k] * 4)
         if 'self_illum_color' in mcc_reals: real('self_illum_color', mcc_reals['self_illum_color'])
         note('additive two_detail_overlay glow drawn with self_illum_times_diffuse', (ref[1], round(k, 3)))
+
+    def cook_torrance_as_phong(self, ref, mt, ht, htree, pp, mcc_reals, note):
+        """An MCC cook_torrance shader drawn with a two_lobe_phong template (no 360 one has its other options with
+        cook_torrance: Sky Bridge's colour-masked wall panels and container doors). The phong lobes' power, tints and
+        steepness, which cook_torrance has none of, had come from another shader, and its reflection is not dimmed by a
+        fresnel term: the crates shone like chrome where ElDewrito's are matte. The lobes now follow the roughness
+        (power 2 / roughness^2 - 2) and the fresnel colour (the specular at normal incidence), as does the reflection."""
+        if ref[0] != 'rmsh' or 'shader_templates' not in mt[1] or 'shader_templates' not in ht[1]: return
+        mv = [int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_')]
+        hv = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if len(mv) < 5 or mv[4] != 1 or hv[4] != 2: return
+        rn = [x['Name'] for x in htree['RealParameterNames']]
+        def real(nm, values):
+            if nm in rn and rn.index(nm) < len(pp['RealConstants']):
+                pp['RealConstants'][rn.index(nm)]['Values'] = [float(x) for x in values]
+        r = max(0.02, float(mcc_reals.get('roughness', [0.4])[0]))
+        power = min(200.0, max(1.0, 2.0 / (r * r) - 2.0))
+        f0 = [float(x) for x in mcc_reals.get('fresnel_color', [0.5, 0.5, 0.5, 1.0])[:3]]
+        tint = [float(x) for x in mcc_reals.get('specular_tint', [1.0, 1.0, 1.0, 1.0])[:3]]
+        lobe = [tint[i] * f0[i] for i in range(3)] + [1.0]
+        real('normal_specular_power', [power] * 4)
+        real('glancing_specular_power', [power] * 4)
+        real('normal_specular_tint', lobe)
+        real('glancing_specular_tint', [1.0, 1.0, 1.0, 1.0])
+        real('fresnel_curve_steepness', [5.0] * 4)
+        env = float(mcc_reals.get('environment_map_specular_contribution', [0.0])[0]) * (sum(f0) / 3.0)
+        real('environment_map_specular_contribution', [env] * 4)
+        if 'albedo_blend' in mcc_reals: real('albedo_specular_tint_blend', mcc_reals['albedo_blend'])
+        note('cook_torrance drawn as two_lobe_phong (lobes from roughness and fresnel colour)', (ref[1], round(power, 1)))
 
     NEUTRAL_DETAIL = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\default_detail')
 
