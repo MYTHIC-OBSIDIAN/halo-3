@@ -18,6 +18,9 @@ import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texco
 
 # tag groups that carry render methods inside them (MCC's are converted like shader tags)
 EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
+# tags whose render methods inside stay as MCC has them: Diamondback's dripping pipe looked right that way (the
+# dripping water as it was on 2026-12-04 before the re-routing)
+EMBEDDED_RENDER_METHOD_KEEP = {('prt3', 'fx\\particles\\weather\\waterdrops_falling')}
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -341,6 +344,8 @@ class Converter:
             # parameter order under another template (the dripping water on Diamondback and Sky Bridge), and every
             # one kept MCC's register routing.
             for rm in shaders.render_methods_in(tree):
+                if ref in EMBEDDED_RENDER_METHOD_KEEP:
+                    note('render method inside kept as MCC has it', ref); break
                 self.shaders.convert(ref, rm)
         if handler is not None:
             tree = handler(ref, tree)
@@ -914,9 +919,6 @@ class Converter:
         # Reactor's electric arc from the broken pipes to the man cannon (effect scenery driving a light volume):
         # ElDewrito's tags have neither this effect scenery nor its effect
         ('efsc', 'levels\\multi\\s3d_reactor\\fx\\mancannon\\mancannon'),
-        # Diamondback's bright dripping pipe (a white spray blob over a column of falling drops): Halo Online's
-        # Diamondback has no effect there (its drips are the three under the bridge, as MCC's dripping_large)
-        ('efsc', 'levels\\multi\\s3d_avalanche\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'),
     }
 
     def mcc_scnr(self, ref, t):
