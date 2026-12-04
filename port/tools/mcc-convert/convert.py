@@ -18,9 +18,9 @@ import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texco
 
 # tag groups that carry render methods inside them (MCC's are converted like shader tags)
 EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
-# tags whose render methods inside stay as MCC has them (none: Diamondback's falling drops, waterdrops_falling, kept
-# its MCC template that way, which the game cannot draw, so the dripping pipe showed its spray and no drops)
-EMBEDDED_RENDER_METHOD_KEEP = set()
+# (map, tag) whose render methods inside stay as MCC has them: Diamondback's falling drops as they were on 2026-12-03
+# (asked for, 2026-12-04)
+EMBEDDED_RENDER_METHOD_KEEP = {('s3d_avalanche', ('prt3', 'fx\\particles\\weather\\waterdrops_falling'))}
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -345,7 +345,7 @@ class Converter:
             # parameter order under another template (the dripping water on Diamondback and Sky Bridge), and every
             # one kept MCC's register routing.
             for rm in shaders.render_methods_in(tree):
-                if ref in EMBEDDED_RENDER_METHOD_KEEP:
+                if any(m in self.mcc_path and r == ref for m, r in EMBEDDED_RENDER_METHOD_KEEP):
                     note('render method inside kept as MCC has it', ref); break
                 self.shaders.convert(ref, rm)
         if handler is not None:
@@ -701,15 +701,14 @@ class Converter:
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
 
-    # Running rain on glass: shaders whose rain (a bump map) scrolls along the texture's V (an animated translation_y)
-    # fall down a face only where V runs the same way as the scroll (V decreasing upward for a scroll toward -V, as
-    # sbr_window_glass_01's and sbr_window_02's; increasing for +V, as sbr_window_02_a's and sbr_window_02_ext's, which
-    # Bungie laid the other way to match). Sky Bridge has faces of these laid against their scroll, so the rain ran up
-    # them, in Halo Online too: the distant helipad towers (the sky model, 152 of sbr_window_glass_01's 223 faces), the
-    # facade sbr_fasad_02_red, the windows of sbr_windows_03/04 and sbr_build_part_05, and a world mesh by the bridge.
+    # Running rain on glass: shaders whose rain (a bump map) scrolls along the texture's V (an animated translation_y).
+    # Sky Bridge has faces of these laid the other way from the rest of their model, so the rain ran up them, in Halo
+    # Online too: the top sections of the distant helipad towers (the sky model: 71 of sbr_window_glass_01's 223 faces
+    # against 152), the windows of sbr_build_part_05 (16 of 30) and a world mesh by the bridge (32 of 52). Each model's faces of a rain material are made to run the way most of them do (in the BSP the way
+    # the shader's scroll falls; in the sky model the other way, as the towers' lower sections showed it falling, 2026-12-04).
     # Asked for (2026-12-04), a change from Halo Online: those faces' texture is mirrored in V (binormal negated).
-    RAIN_SCROLL_MATERIALS = {'s3d_sky_bridgenew': ('sbr_window_glass_01', 'sbr_window_02', 'sbr_window_02_a',
-                                                   'sbr_window_02_ext')}
+    # (sbr_window_glass_01 alone: the other window materials' faces split no clearer, and none was seen wrong)
+    RAIN_SCROLL_MATERIALS = {'s3d_sky_bridgenew': ('sbr_window_glass_01',)}
 
     def rain_map(self):
         return any(k in self.mcc_path for k in self.RAIN_SCROLL_MATERIALS)
@@ -730,7 +729,7 @@ class Converter:
                     break
         return out
 
-    def rain_upright(self, ref, geo, d, req, mats, mesh_space=None):
+    def rain_upright(self, ref, geo, d, req, mats, mesh_space=None, count=None):
         """MCC geometry data `req` (a copy) with the running rain falling down every face of a rain material
         (rain_scroll_signs): faces whose V runs against the scroll get V mirrored and the binormal negated. Vertices
         shared with a face left as it is are left alone and counted. `mesh_space` {mesh: (compression index, world z
@@ -740,6 +739,13 @@ class Converter:
         import numpy as np
         signs = self.rain_scroll_signs(mats)
         if not signs: return req
+        if count is None:
+            # the way most of each material's faces run (gz > 0: V increasing upward), made the way all run
+            count = {}
+            self.rain_upright(ref, geo, d, req, mats, mesh_space, count)
+            signs = {n: (1 if c[1] > c[0] else -1) for n, c in count.items()}
+            note('running rain: faces V decreasing / increasing upward, by material', (ref[1], count))
+        counting = count if count is not None and not count else None   # the first pass only counts
         req = bytearray(req)
         p = geomdef.parse(self.mr.definition(d), self.mr.entry(d), '<')
         comp = geo.get('Compression') or []
@@ -788,10 +794,12 @@ class Converter:
                     T = np.array([tv(b) - tv(a), tv(cc) - tv(a)])
                     g = np.linalg.lstsq(P, T, rcond=None)[0]
                     gz = float(np.dot(g, zaxis))
+                    if counting is not None and abs(gz) >= 1e-6:
+                        counting.setdefault(rm[1].rpartition('\\')[2], [0, 0])[1 if gz > 0 else 0] += 1
                     if abs(gz) < 1e-6: right.update((a, b, cc))
                     elif (gz > 0) == (sign > 0): right.update((a, b, cc))
                     else: wrong.update((a, b, cc))
-            if not wrong: continue
+            if not wrong or counting is not None: continue
             vs = [v for v in wrong if v not in right]
             shared += len(wrong) - len(vs)
             if not packed and vs:
@@ -1052,7 +1060,10 @@ class Converter:
         return self.WIDTHS[vt] if vt < len(self.WIDTHS) else 4
 
     # objects MCC's scenario places that Halo Online's (ElDewrito's) own scenario for the map does not have
-    EFFECT_SCENERY_FIRST = {'s3d_avalanche': 'av_mancannon'}
+    # effect scenery placed (created) first, in this order. Diamondback's dripping pipe and its splash, then the man
+    # cannon trails: with the trails first the pipe, created among the last, showed its spray and none of its drops,
+    # which it had while it came before them (2026-12-03, 12-04 morning)
+    EFFECT_SCENERY_FIRST = {'s3d_avalanche': ('dripping_waterpipe_point_bright', 'waterfall_end_small', 'av_mancannon')}
     NOT_IN_HALO_ONLINE = {
         # Reactor's electric arc from the broken pipes to the man cannon (effect scenery driving a light volume):
         # ElDewrito's tags have neither this effect scenery nor its effect
@@ -1061,26 +1072,26 @@ class Converter:
 
     # MCC's object placement flags (FlagsMCC, its own bit order) -> the 360's (Flags): bit in MCC -> bit on the 360.
     # Dropped before (the 360 layout has no FlagsMCC), so every placement lost its flags: Sky Bridge's two TRAXUS crates
-    # (crate_tech_semi_short, not automatically created) were created inside the red and blue Cobb crates.
+    # (crate_tech_semi_short, not automatically created) were created inside the red and blue Cobb crates. Not
+    # automatically is kept for scenery alone: Diamondback's nine equipment placements marked so (bubble shields, power
+    # drains, regenerators, a trip mine) stay created, as asked (2026-12-04).
     PLACEMENT_FLAGS_MCC = {0: 0, 1: 4, 2: 5, 3: 6, 4: 7, 5: 8, 6: 9, 8: 10}      # MCC bit 7 (pvs bound): no 360 bit
+    NOT_AUTOMATICALLY_KEPT = ('Scenery',)
 
     def placement_flags(self, t):
-        st = [t]
         changed = collections.Counter()
-        while st:
-            v = st.pop()
-            if isinstance(v, list):
-                st.extend(v)
-            elif isinstance(v, dict):
-                pf = v.get('PlacementFlags')
-                if isinstance(pf, dict) and 'FlagsMCC' in pf:
-                    m = pf['FlagsMCC']
-                    v['PlacementFlags'] = {'Flags': sum(1 << b360 for bm, b360 in self.PLACEMENT_FLAGS_MCC.items()
-                                                        if m & (1 << bm))}
-                    if m: changed[m] += 1
-                st.extend(x for k, x in v.items() if k != 'PlacementFlags' and isinstance(x, (list, dict)))
+        for key, block in t.items():
+            if not isinstance(block, list): continue
+            for v in block:
+                pf = v.get('PlacementFlags') if isinstance(v, dict) else None
+                if not isinstance(pf, dict) or 'FlagsMCC' not in pf: continue
+                m = pf['FlagsMCC']
+                if key not in self.NOT_AUTOMATICALLY_KEPT: m &= ~1
+                v['PlacementFlags'] = {'Flags': sum(1 << b360 for bm, b360 in self.PLACEMENT_FLAGS_MCC.items()
+                                                    if m & (1 << bm))}
+                if m: changed[(key, m)] += 1
         if changed:
-            note('object placement flags kept (MCC flags: count)', dict(changed))
+            note('object placement flags kept (block, MCC flags: count)', dict(changed))
 
     def mcc_scnr(self, ref, t):
         self.placement_flags(t)
@@ -1098,14 +1109,15 @@ class Converter:
         # of the eight created, wherever they stand (swapping places moved the missing trails), showed no trail when
         # created after the map's 74 other effect scenery; created first, all eight do. (MCC_DEBUG_EFSC_FIRST=name: any
         # map, testing.)
-        first = os.environ.get('MCC_DEBUG_EFSC_FIRST') or self.EFFECT_SCENERY_FIRST.get(ref[1].rpartition('\\')[2])
-        if first:
+        firsts = os.environ.get('MCC_DEBUG_EFSC_FIRST')
+        firsts = tuple(firsts.split(',')) if firsts else self.EFFECT_SCENERY_FIRST.get(ref[1].rpartition('\\')[2], ())
+        if firsts:
             pal = t.get('EffectSceneryPalette', [])
-            is_first = lambda e: 0 <= e['PaletteIndex'] < len(pal) and pal[e['PaletteIndex']]['Object'] and \
-                pal[e['PaletteIndex']]['Object'][1].rpartition('\\')[2] == first
+            leaf = lambda e: pal[e['PaletteIndex']]['Object'][1].rpartition('\\')[2] \
+                if 0 <= e['PaletteIndex'] < len(pal) and pal[e['PaletteIndex']]['Object'] else None
             es = t.get('EffectScenery', [])
-            t['EffectScenery'] = [e for e in es if is_first(e)] + [e for e in es if not is_first(e)]
-            note('effect scenery placed first', (first, sum(1 for e in es if is_first(e))))
+            t['EffectScenery'] = [e for f in firsts for e in es if leaf(e) == f] + [e for e in es if leaf(e) not in firsts]
+            note('effect scenery placed first', [(f, sum(1 for e in es if leaf(e) == f)) for f in firsts])
         # DIAGNOSTIC ONLY (MCC_DEBUG_SWAP_EFSC=a:b,c:d): effect scenery a and b trade places (position and rotation), so
         # objects created in another order stand where the others stood
         for pair in [x for x in os.environ.get('MCC_DEBUG_SWAP_EFSC', '').split(',') if x]:

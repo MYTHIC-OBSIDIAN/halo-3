@@ -35,10 +35,16 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 ENVIRONMENT_LOSS_COST = 3
 # shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal (alpha
 # tested, double multiply, which no 360 template has with an alpha test: the nearest drew black boxes round every
-# letter) keeps its alpha test, the background cut away, and draws its white letters lit by diffuse light alone, as
-# the crates' TRAXUS logo decal does (cook_torrance with a dynamic reflection tinted them)
+# letter, diffuse only drew the letters black) keeps its alpha test with its own material (the background cut away,
+# as tried on 2026-12-04 with the right transparency), its reflection and specular off (SHADER_REAL_OVERRIDE) so its
+# letters show their own light grey lit as the crates' TRAXUS logo decal is
 SHADER_TEMPLATE_OVERRIDE = {
-    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_0_0_0_0_0_0_0',
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_2_1_2_0_0_0_0',
+}
+SHADER_REAL_OVERRIDE = {
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': {
+        'albedo_color': [1.0, 1.0, 1.0, 1.0], 'specular_coefficient': [0.0] * 4, 'area_specular_contribution': [0.0] * 4,
+        'analytical_specular_contribution': [0.0] * 4, 'environment_map_specular_contribution': [0.0] * 4},
 }
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
@@ -265,6 +271,11 @@ class ShaderMapper:
             self.overlay_glow(ref, mt, ht, htree, pp, mcc_reals, note)
             self.default_albedo_as_overlay(ref, mt, ht, htree, pp, mcc_reals, note)
             self.cook_torrance_as_phong(ref, mt, ht, htree, pp, mcc_reals, note)
+            for nm, values in SHADER_REAL_OVERRIDE.get(ref[1], {}).items():
+                hn = names(htree, 'RealParameterNames')
+                if nm in hn and hn.index(nm) < len(pp['RealConstants']):
+                    pp['RealConstants'][hn.index(nm)]['Values'] = list(values)
+                    note('shader value chosen for this shader', (ref[1], nm, values[0]))
             # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
             # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
             k = os.environ.get('MCC_SELF_ILLUM_SCALE')
