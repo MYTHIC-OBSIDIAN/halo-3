@@ -141,7 +141,7 @@ static const struct {
 static const struct {
     unsigned long halo;
     unsigned char contexts, role;
-    unsigned short controller_button;
+    unsigned controller_button; // PORT_XINPUT_*, or the KBM translator's own k_kbm_* (kbm_context.h)
 } k_meaning[PORT_KBM_ACTION_COUNT] = {
     [PORT_KBM_MOVE_FORWARD] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_AXIS, 0 },
     [PORT_KBM_MOVE_BACK] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_AXIS, 0 },
@@ -190,7 +190,10 @@ static const struct {
     [PORT_KBM_FORGE_ITEM_MENU] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_X },
     [PORT_KBM_FORGE_FLY_UP] = { HALO(PORT_HALO_RISE), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_FORGE_FLY_DOWN] = { HALO(PORT_HALO_DESCEND), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_FORGE_THRUST] = { HALO(PORT_HALO_FIRE_LEFT), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_FORGE_THRUST] = { HALO(PORT_HALO_FIRE_LEFT), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, k_kbm_boost },
+    [PORT_KBM_FORGE_PRECISION] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_precision },
+    [PORT_KBM_FORGE_ROTATION_LOCK] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_rotation_lock },
+    [PORT_KBM_FORGE_REPEAT] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_repeat_placement },
 };
 
 static int valid_action(int action) { return action >= 0 && action < PORT_KBM_ACTION_COUNT; }
@@ -231,7 +234,7 @@ unsigned long port_kbm_action_halo(int action) { return valid_action(action) ? k
 unsigned port_kbm_action_contexts(int action) { return valid_action(action) ? k_meaning[action].contexts : 0; }
 int port_kbm_action_role(int action) { return valid_action(action) ? k_meaning[action].role : PORT_KBM_ROLE_BUTTON; }
 
-unsigned short port_kbm_action_controller_button(int action)
+unsigned port_kbm_action_controller_button(int action)
 {
     return valid_action(action) ? k_meaning[action].controller_button : 0;
 }

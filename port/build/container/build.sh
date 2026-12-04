@@ -238,6 +238,7 @@ fi
       local dest=$1
       local src=/src/port/data/fonts
       install -Dm644 "$src/halo3.otf" "$dest/halo3.otf"
+      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf"
       if [[ -f "$src/D-DIN.ttf" ]]; then
         install -m644 "$src/D-DIN.ttf" "$src/COPYING.txt" "$dest/"
       fi

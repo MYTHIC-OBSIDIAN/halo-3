@@ -3162,7 +3162,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
                                         s_px(16), s_px(16), LR_DEFAULTCOLOR);
 
     static const struct { const wchar_t *path, *face; } fonts[] = {
-        { L"fonts\\halo3.otf", L"Halo 3 Conduit" },
+        { L"fonts\\halo3.otf", L"Halo 3 Display" },
         { L"fonts\\D-DIN.ttf", L"D-DIN" },
     };
     wchar_t font_path[PATH_CAP];

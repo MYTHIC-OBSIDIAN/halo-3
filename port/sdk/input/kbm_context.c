@@ -1,5 +1,7 @@
 #include "port_input.h"
 
+_Static_assert(PORT_KBM_ACTION_COUNT <= 64, "port_kbm_mapping.bindings has a bit per action");
+
 #define ROLE(c) (1u << k_kbm_##c)
 #define PLAY (ROLE(gameplay) | ROLE(vehicle) | ROLE(forge_player))
 #define UI (ROLE(main_menu) | ROLE(menu) | ROLE(scoreboard))
@@ -28,7 +30,7 @@ static const struct {
     { NAV, k_port_key_backspace, PORT_XINPUT_B, 0 },
     { NAV | FIELD, k_port_key_return, PORT_XINPUT_A, 0 },
     { NAV, k_port_key_space, PORT_XINPUT_A, 0 },
-    { UI | EDIT | ROLE(theater), k_port_key_x, PORT_XINPUT_X, 0 },
+    { UI | ROLE(editor_camera) | ROLE(theater), k_port_key_x, PORT_XINPUT_X, 0 },
     { NAV, k_port_key_y, PORT_XINPUT_Y, 0 },
     { NAV, k_port_key_q, PORT_XINPUT_LEFT_SHOULDER, 0 },
     { NAV, k_port_key_e, PORT_XINPUT_RIGHT_SHOULDER, 0 },
@@ -50,17 +52,13 @@ static const struct {
     { EDIT | ROLE(theater), k_port_key_d, k_kbm_right, 0 },
 
     { ROLE(forge_player) | EDIT, k_port_key_b, PORT_XINPUT_DPAD_UP, 0 },
-    { EDIT, PORT_KBM_MOUSE(k_port_mouse_left), PORT_XINPUT_A, 0 },
-    { EDIT, k_port_key_delete, PORT_XINPUT_Y, 0 },
-    { EDIT, k_port_key_backspace, PORT_XINPUT_Y, 0 },
-    { EDIT, k_port_key_r, PORT_XINPUT_B, 0 }, // hold to release a placement
-    { ROLE(monitor), PORT_KBM_MOUSE(k_port_mouse_right), 0, ACTION(FIRE) },
-    { ROLE(monitor), k_port_key_space, 0, ACTION(RISE) },
-    { ROLE(monitor), k_port_key_lctrl, 0, ACTION(DESCEND) },
-    { ROLE(monitor), k_port_key_insert, k_kbm_repeat_placement, 0 },
-    { ROLE(monitor), k_port_key_lshift, k_kbm_boost, ACTION(FIRE_LEFT) },
-    { ROLE(monitor), k_port_key_z, k_kbm_rotation_lock, 0 },
-    { ROLE(monitor), k_port_key_lalt, k_kbm_precision, 0 },
+    // The monitor's own controls are the Forge bindings (kbm_bindings.h: PORT_KBM_FORGE_*, whose defaults are these
+    // keys: LMB A, RMB Manipulate, R B, Delete / Backspace Y, X X, Space / Left Ctrl rise / descend, Left Shift boost,
+    // Left Alt precision, Z rotation lock, Insert repeat placement), added by port_kbm_build_layout.
+    { ROLE(editor_camera), PORT_KBM_MOUSE(k_port_mouse_left), PORT_XINPUT_A, 0 },
+    { ROLE(editor_camera), k_port_key_delete, PORT_XINPUT_Y, 0 },
+    { ROLE(editor_camera), k_port_key_backspace, PORT_XINPUT_Y, 0 },
+    { ROLE(editor_camera), k_port_key_r, PORT_XINPUT_B, 0 }, // hold to release a placement
     { ROLE(monitor), PORT_KBM_WHEEL_UP, k_kbm_forward, 0 },
     { ROLE(monitor), PORT_KBM_WHEEL_DOWN, k_kbm_back, 0 },
 
@@ -127,9 +125,9 @@ static unsigned prompt_controls(enum e_kbm_context context, const port_kbm_mappi
 static int bound_key(int action, int code, const port_kbm_mapping *layout)
 {
     if (code == PORT_KBM_WHEEL) {
-        if ((layout[PORT_KBM_WHEEL_UP].bindings & layout[PORT_KBM_WHEEL_DOWN].bindings) & (1u << action))
+        if ((layout[PORT_KBM_WHEEL_UP].bindings & layout[PORT_KBM_WHEEL_DOWN].bindings) & (1ull << action))
             return code;
-    } else if (code > 0 && code < PORT_KBM_WHEEL && (layout[code].bindings & (1u << action)) &&
+    } else if (code > 0 && code < PORT_KBM_WHEEL && (layout[code].bindings & (1ull << action)) &&
                !(layout[code].controls & PORT_XINPUT_GUIDE))
         return code;
     return PORT_KBM_NONE;
@@ -184,7 +182,7 @@ int port_kbm_context_button_key(enum e_kbm_context context, unsigned control,
 static void bind_code(port_kbm_mapping *map, int action)
 {
     static const unsigned directions[] = { k_kbm_forward, k_kbm_back, k_kbm_left, k_kbm_right };
-    map->bindings |= 1u << action;
+    map->bindings |= 1ull << action;
     if (port_kbm_action_role(action) == PORT_KBM_ROLE_AXIS)
         map->controls |= directions[action - PORT_KBM_MOVE_FORWARD];
     else {
@@ -228,8 +226,7 @@ void port_kbm_build_layout(enum e_kbm_context context, unsigned weapon_context, 
             map->actions = map->hold = fixed[i].actions;
         }
     }
-    // This fork's Forge bindings (PORT_KBM_FORGE_*, the monitor's own customizable keys: Drop / Pick Up, Manipulate,
-    // Rotate, Delete, Item Menu, Fly Up / Down, Thrust) win over the fixed monitor keys on the same key.
+    // The monitor's controls: the Forge bindings (PORT_KBM_FORGE_*), each over whatever fixed use its key has here.
     if (context == k_kbm_monitor) {
         for (int pass = 0; pass < 2; ++pass)
             for (int a = 0; a < PORT_KBM_ACTION_COUNT; ++a) {

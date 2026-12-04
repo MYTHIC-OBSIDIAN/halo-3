@@ -110,14 +110,17 @@ int port_kbm_codes_overlap(int a, int b);
     X(DPAD_RIGHT, "dpad_right", "D-Pad Right", "right", "right")                                                    \
     X(SCOREBOARD, "scoreboard", "Scoreboard", "1", "tab")                                                         \
     X(PAUSE, "pause", "Pause Menu", "escape", "escape")                                                             \
-    X(FORGE_GRAB, "forge_grab", "Forge: Drop / Pick Up", "mouse_left", "mouse_left")                                                  \
-    X(FORGE_MANIPULATE, "forge_manipulate", "Forge: Manipulate Object", "mouse_middle", "mouse_middle")                 \
-    X(FORGE_ROTATE, "forge_rotate", "Forge: Rotate Item (hold)", "lalt", "lalt")                                          \
-    X(FORGE_DELETE, "forge_delete", "Forge: Delete", "x", "x")                                      \
-    X(FORGE_ITEM_MENU, "forge_item_menu", "Forge: Item Menu", "r", "r")                                             \
-    X(FORGE_FLY_UP, "forge_fly_up", "Forge: Fly Up", "e", "e")                                              \
-    X(FORGE_FLY_DOWN, "forge_fly_down", "Forge: Fly Down", "q", "q")                                        \
-    X(FORGE_THRUST, "forge_thrust", "Forge: Thrust", "space, lctrl", "space, lctrl")
+    X(FORGE_GRAB, "monitor_grab", "Forge: Drop / Pick Up", "mouse_left", "mouse_left")                                \
+    X(FORGE_MANIPULATE, "monitor_manipulate", "Forge: Manipulate Object", "mouse_right", "mouse_right")               \
+    X(FORGE_ROTATE, "monitor_rotate", "Forge: Rotate / Release (hold)", "r", "r")                                     \
+    X(FORGE_DELETE, "monitor_delete", "Forge: Delete", "delete, backspace", "delete, backspace")                      \
+    X(FORGE_ITEM_MENU, "monitor_item_menu", "Forge: Item Menu", "x", "x")                                             \
+    X(FORGE_FLY_UP, "monitor_fly_up", "Forge: Fly Up", "space", "space")                                              \
+    X(FORGE_FLY_DOWN, "monitor_fly_down", "Forge: Fly Down", "lctrl", "lctrl")                                        \
+    X(FORGE_THRUST, "monitor_boost", "Forge: Boost", "lshift", "lshift")                                              \
+    X(FORGE_PRECISION, "monitor_precision", "Forge: Precision Movement", "lalt", "lalt")                              \
+    X(FORGE_ROTATION_LOCK, "monitor_rotation_lock", "Forge: Rotation Lock", "z", "z")                                 \
+    X(FORGE_REPEAT, "monitor_repeat", "Forge: Repeat Placement", "insert", "insert")
 
 enum port_kbm_action {
 #define PORT_KBM_ENUM(id, key, label, modern, classic) PORT_KBM_##id,
@@ -200,7 +203,7 @@ enum port_kbm_role {
 unsigned long port_kbm_action_halo(int action);
 unsigned port_kbm_action_contexts(int action);
 int port_kbm_action_role(int action);
-unsigned short port_kbm_action_controller_button(int action);
+unsigned port_kbm_action_controller_button(int action);
 // Two actions may share an input: they never apply in the same context.
 int port_kbm_compatible(int a, int b);
 
