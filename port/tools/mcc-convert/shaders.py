@@ -104,17 +104,29 @@ class ShaderMapper:
     def halogram_as_shader(self, template):
         """The 360 shader (rmsh) template drawing an MCC halogram template the same way, when no 360 halogram template
         has its options: halogram albedo, self-illumination, blend mode and misc are the shader's own categories (same
-        option lists), so _a_s_b_m (no warp, overlay, edge fade, distortion or soft fade) is shader _a_0_0_0_0_0_s_b_0_m.
-        Edge's and Waterfall's skies are from_diffuse alpha-blended halograms (_0_4_3), which the 360 has only as
-        shaders (sidewinder's _0_0_0_0_0_0_4_3_0_0)."""
+        option lists), so _a_s_b_m is shader _a_0_0_0_0_0_s_b_0_m. Edge's and Waterfall's skies are from_diffuse
+        alpha-blended halograms (_0_4_3), which the 360 has only as shaders (sidewinder's _0_0_0_0_0_0_4_3_0_0).
+        Soft fade, edge fade and distortion are left out of the match: the nearest 360 halogram for Sky Bridge's
+        edge-faded cloud deck (_0_4_3_0_0_0_1) was _6_1_3_0_0_0_1, another albedo and self-illumination, and drew it as
+        an opaque fog-coloured slab with a straight rim; Lockup's smoke sheet the same. Warp and overlay still need a
+        halogram. Where the 360 has no shader of the halogram's albedo either, the default albedo is taken when the
+        nearest halogram would change more (self-illumination or blend mode)."""
         if template is None or template[0] != 'rmt2' or 'halogram_templates' not in template[1]: return None
         v = tuple(int(x) for x in template[1].rpartition('\\')[2].strip('_').split('_'))
-        # soft fade (MCC's ninth category) only softens where the card meets geometry: a halogram that has it is
-        # still drawn as the shader rather than as a 360 halogram of other blend or self-illumination
-        if len(v) < 7 or any(v[4:8]): return None
-        if any(c == v[:7] for c, _ in self.h3.get('shaders\\halogram_templates', [])): return None
-        name = 'shaders\\shader_templates\\_%d_0_0_0_0_0_%d_%d_0_%d' % (v[0], v[1], v[2], v[3])
-        return ('rmt2', name) if ('rmt2', name) in self.conv.S.where else None
+        if len(v) < 7 or any(v[4:6]): return None
+        hal = [c for c, _ in self.h3.get('shaders\\halogram_templates', [])]
+        if any(c == v[:7] for c in hal): return None
+        w = WEIGHTS['halogram_templates']
+        nearest = min((sum(w[i] for i in range(7) if c[i] != v[i]) for c in hal if len(c) == 7), default=99)
+        for albedo in (v[0], 0):
+            if albedo != v[0] and nearest < 7: break
+            name = 'shaders\\shader_templates\\_%d_0_0_0_0_0_%d_%d_0_%d' % (albedo, v[1], v[2], v[3])
+            if ('rmt2', name) in self.conv.S.where:
+                note = _note()
+                if any(v[6:8]): note('halogram edge fade / distortion left out (drawn with a 360 shader)', template[1])
+                if albedo != v[0]: note('halogram albedo drawn as the default (no 360 shader has it)', template[1])
+                return ('rmt2', name)
+        return None
 
     def template_tree(self, ref, origin):
         if origin == 'mcc':
