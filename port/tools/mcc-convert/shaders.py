@@ -48,6 +48,20 @@ def _note():
     return note
 
 
+def render_methods_in(tree):
+    """every render method in a tag tree: the tag itself (rmsh, rmhg, ...) or the ones a particle, decal, beam, contrail
+    or light volume carries inside it (a dict with BaseRenderMethod and ShaderProperties)"""
+    out, todo = [], [tree]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            if 'ShaderProperties' in v and 'BaseRenderMethod' in v: out.append(v)
+            todo.extend(x for x in v.values() if isinstance(x, (dict, list)))
+        elif isinstance(v, list):
+            todo.extend(x for x in v if isinstance(x, (dict, list)))
+    return out
+
+
 class ShaderMapper:
     def __init__(self, conv):
         self.conv = conv
@@ -73,6 +87,12 @@ class ShaderMapper:
         v = tuple(int(x) for x in opts.strip('_').split('_'))
         cands = self.h3.get(base, [])
         best = None
+        glow = self.overlay_glow_template(base, v)
+        if glow is not None:
+            self.memo[n] = glow
+            if glow not in self.conv.origin:
+                self.conv.add(glow, '360:' + self.conv.S.where[glow])
+            return glow
         if cands:
             ncat = len(cands[0][0])
             head, tail = v[:ncat], v[ncat:]
@@ -148,8 +168,11 @@ class ShaderMapper:
         for i, g, n in c.tags():
             if g != group: continue
             t = c.read_tag(i)
-            if any(pp['Template'] == template for pp in t['ShaderProperties']):
-                found = (t, path)
+            # a render method tag, or the render methods inside a particle, decal, beam, contrail or light volume
+            hit = next((rm for rm in render_methods_in(t) if any(pp['Template'] == template
+                                                                 for pp in rm['ShaderProperties'])), None)
+            if hit is not None:
+                found = (hit, path)
                 break
         self.samples[key] = found
         return found
@@ -204,6 +227,7 @@ class ShaderMapper:
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
             self.soft_fade(ref, mt, ht, mtree, htree, pp, mcc_reals, note)
+            self.overlay_glow(ref, mt, ht, htree, pp, mcc_reals, note)
             # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
             # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
             k = os.environ.get('MCC_SELF_ILLUM_SCALE')
@@ -382,6 +406,47 @@ class ShaderMapper:
     SOFT_Z_ALPHA = 1048577.0
     SOFT_Z_RGB = 2097153.0
 
+    OVERLAY_GLOW = ('rmt2', 'shaders\\shader_templates\\_6_0_0_0_0_0_7_1_0_0')
+    OVERLAY_GLOW_MAP = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\gray_50_percent_linear')
+    OVERLAY_GLOW_MAP_VALUE = 128.0 / 255.0
+
+    def overlay_glow_template(self, base, v):
+        """the 360 template for an additive two_detail_overlay shader that glows with its albedo (self-illumination
+        from_diffuse), which no 360 shader has: OVERLAY_GLOW (two_detail_overlay, diffuse only, self_illum_times_diffuse,
+        additive), or None. See overlay_glow."""
+        if not base.endswith('shader_templates') or len(v) < 8: return None
+        if (v[0], v[6], v[7]) != (6, 4, 1): return None
+        if any(c == v[:10] for c, _ in self.h3.get(base, [])): return None
+        return self.OVERLAY_GLOW if self.OVERLAY_GLOW in self.conv.S.where else None
+
+    def overlay_glow(self, ref, mt, ht, htree, pp, mcc_reals, note):
+        """Sky Bridge's falling water (settlement_pipe_small_water): two_detail_overlay albedo (base * detail *
+        detail2 * overlay, the overlay map carving the thin streams), drawn additive as its own glow (from_diffuse:
+        albedo * self_illum_color * intensity, and no diffuse light). The nearest 360 template by options had the
+        default albedo, so the streams lost their mask and detail and fell as broad bright sheets. OVERLAY_GLOW keeps
+        the albedo; its self_illum_times_diffuse gives albedo * colour * intensity * self_illum_map (with the map's
+        green at or below 0.9), so the map is a flat 50% grey with the intensity doubled. Left out: the specular and
+        environment reflection; and the diffuse light is drawn on top (from_diffuse leaves none; the template has no
+        diffuse coefficient to turn it off)."""
+        if ht != self.OVERLAY_GLOW or ref[0] != 'rmsh' or 'shader_templates' not in mt[1]: return
+        v = tuple(int(x) for x in mt[1].rpartition('\\')[2].strip('_').split('_'))
+        if (v[0], v[6], v[7]) != (6, 4, 1): return      # (a halogram drawn with this template keeps its own maps)
+        hn = [x['Name'] for x in htree['RealParameterNames']]
+        tn = [x['Name'] for x in htree['TextureParameterNames']]
+        def real(nm, values):
+            if nm in hn and hn.index(nm) < len(pp['RealConstants']):
+                pp['RealConstants'][hn.index(nm)]['Values'] = [float(x) for x in values]
+        if 'self_illum_map' not in tn or tn.index('self_illum_map') >= len(pp['TextureConstants']):
+            note('overlay glow without a self_illum_map (left as the 360 shader had it)', ref[1]); return
+        e = copy.deepcopy(pp['TextureConstants'][tn.index('self_illum_map')])     # its own transform register
+        e['Bitmap'] = self.OVERLAY_GLOW_MAP
+        pp['TextureConstants'][tn.index('self_illum_map')] = e
+        real('self_illum_map', [1.0, 1.0, 0.0, 0.0])
+        k = float(mcc_reals.get('self_illum_intensity', [1.0])[0]) / self.OVERLAY_GLOW_MAP_VALUE
+        real('self_illum_intensity', [k] * 4)
+        if 'self_illum_color' in mcc_reals: real('self_illum_color', mcc_reals['self_illum_color'])
+        note('additive two_detail_overlay glow drawn with self_illum_times_diffuse', (ref[1], round(k, 3)))
+
     def soft_fade(self, ref, mt, ht, mtree, htree, pp, mcc_reals, note):
         """MCC's (Halo Online's) soft fade: with use_soft_z, a card fades out where the scene behind it comes within
         1 / soft_z_range world units (saturate((scene depth - card depth) * soft_z_range)), so a flat smoke or fog sheet
@@ -401,6 +466,8 @@ class ShaderMapper:
         if not rng > 0.0:
             note('soft z without a range (left hard)', ref[1]); return
         hopts = [int(x) for x in ht[1].rpartition('\\')[2].strip('_').split('_')]
+        if 'shader_templates' not in ht[1] and 'halogram_templates' not in ht[1]:
+            note('soft z on a particle, decal or light volume (left hard)', ref[1]); return
         blend_at = 2 if ref[0] == 'rmhg' and 'halogram' in ht[1] else 7
         blend = hopts[blend_at] if len(hopts) > blend_at else 0
         if blend == 1: tag = self.SOFT_Z_RGB

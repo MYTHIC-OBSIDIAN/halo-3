@@ -16,6 +16,11 @@ from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
 import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv, terrainglow
 
+# tag groups that carry render methods inside them (MCC's are converted like shader tags)
+EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
+# BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
+HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
+
 LOG = collections.Counter()
 EXAMPLES = collections.defaultdict(list)
 
@@ -309,6 +314,13 @@ class Converter:
         if g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
             handler = self.shaders.convert
         self.clear_undefined_blocks(ref, tree)
+        if g in EMBEDDED_RENDER_METHOD_GROUPS:
+            # the render methods inside: their parameters re-routed by name to the 360 template the MCC template maps
+            # to, as a shader tag's are. Left as MCC had them, a particle whose template the 360 lacks kept MCC's
+            # parameter order under another template (the dripping water on Diamondback and Sky Bridge), and every
+            # one kept MCC's register routing.
+            for rm in shaders.render_methods_in(tree):
+                self.shaders.convert(ref, rm)
         if handler is not None:
             tree = handler(ref, tree)
         else:
@@ -741,7 +753,13 @@ class Converter:
         block, rock and door reflected cube map 0, wherever that was taken (Diamondback's walls a green and pink sheen).
         That nearest sample is what the maps that keep their instances' cube maps name (Edge 510 of 511, Icebox 1448 of
         1451, Waterfall 1531 of 1532) and what Halo Online's Diamondback names (520 of 520). Only a BSP whose instances
-        all say 0 (Diamondback, Reactor, Skybridge) is filled in; the others keep MCC's."""
+        all say 0 (Diamondback, Reactor, Skybridge) is filled in; the others keep MCC's. Sky Bridge is left at 0: Halo
+        Online's own Sky Bridge BSP (ElDewrito's, the same 27 cube maps) names cube map 0 for all 1146 instances.
+        MCC_NO_INSTANCE_CUBEMAPS=1 (testing) fills none."""
+        if ref[1].rpartition('\\')[2] in HALO_ONLINE_INSTANCE_CUBEMAP_0:
+            note('instance cube maps left at 0 (as Halo Online names them)', ref); return
+        if os.environ.get('MCC_NO_INSTANCE_CUBEMAPS'):
+            note('TEST instance cube maps left as MCC has them', ref); return
         samples = [(cc['Position'], cc['CubemapBitmapIndex']) for cl in t.get('Clusters', [])
                    for cc in cl.get('ClusterCubemaps', []) if cc.get('CubemapBitmapIndex', -1) >= 0]
         instances = t.get('InstancedGeometryInstances', [])
