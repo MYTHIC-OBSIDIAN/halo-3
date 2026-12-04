@@ -30,6 +30,9 @@ CONSTANT_ALBEDO_COST = 8
 # they were, every one of them went to bump off: Sky Bridge's walls lost their bump maps and its windows the running
 # rain (an animated bump detail).
 SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
+# losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
+# map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
+ENVIRONMENT_LOSS_COST = 3
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
 # _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
@@ -42,6 +45,8 @@ def neutral_texture(name):
         return 'shaders\\default_bitmaps\\bitmaps\\default_vector'
     if 'detail_map' in name:
         return 'shaders\\default_bitmaps\\bitmaps\\default_detail'
+    if name == 'specular_mask_texture':
+        return 'shaders\\default_bitmaps\\bitmaps\\color_white'      # a full mask: the specular as if unmasked
     return None
 
 
@@ -110,6 +115,7 @@ class ShaderMapper:
                     if base.endswith('shader_templates') and head[1] in SHADER_BUMP_NEAREST:
                         want = (head[0], SHADER_BUMP_NEAREST[head[1]]) + tuple(head[2:])
                     d = sum(weights[i] for i in range(ncat) if c[i] != want[i]) + sum(1 for x in tail if x)
+                    if base.endswith('shader_templates') and head[5] != 0 and c[5] == 0: d += ENVIRONMENT_LOSS_COST
                     if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
                 elif base.endswith('terrain_templates'):
                     near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))
