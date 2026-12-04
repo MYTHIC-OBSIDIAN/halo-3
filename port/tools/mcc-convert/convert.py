@@ -913,6 +913,9 @@ class Converter:
         # Reactor's electric arc from the broken pipes to the man cannon (effect scenery driving a light volume):
         # ElDewrito's tags have neither this effect scenery nor its effect
         ('efsc', 'levels\\multi\\s3d_reactor\\fx\\mancannon\\mancannon'),
+        # Diamondback's bright dripping pipe (a white spray blob over a column of falling drops): Halo Online's
+        # Diamondback has no effect there (its drips are the three under the bridge, as MCC's dripping_large)
+        ('efsc', 'levels\\multi\\s3d_avalanche\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'),
     }
 
     def mcc_scnr(self, ref, t):
