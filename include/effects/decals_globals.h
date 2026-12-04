@@ -14,6 +14,18 @@
 
 class c_decal;
 class c_decal_system;
+
+// Scenario (preplaced) decals alive at once. PC 64-bit: converted Halo Online maps place more than the 360's 448
+// (Diamondback 670, Reactor 481), and the ones past it never drew; retail maps stay under 448, so they draw as before.
+#ifdef HALO3_64BIT
+#define DECALS_PREPLACED_MAXIMUM 1024
+#define DECALS_PREPLACED_VERTICES 24576
+#define DECALS_PREPLACED_INDICES 98304
+#else
+#define DECALS_PREPLACED_MAXIMUM 448
+#define DECALS_PREPLACED_VERTICES 10240
+#define DECALS_PREPLACED_INDICES 40960
+#endif
 struct s_data_array;
 #include "math/real_math_types.h"
 struct s_collision_test_flags;
@@ -40,7 +52,7 @@ extern __declspec(thread) s_decals_pass_counts *g_decal_counts;
 extern __declspec(thread) s_data_array *g_decal_array;
 extern s_game_cluster_bit_vectors g_decal_system_pvs;
 extern real_plane3d g_decals_scratch_plane;
-extern const c_decal *g_decal_preplaced_render_list[][0x700 / 4];
+extern const c_decal *g_decal_preplaced_render_list[][DECALS_PREPLACED_MAXIMUM];
 extern const c_decal *g_decal_runtime_render_list[][0x400 / 4];
 }
 

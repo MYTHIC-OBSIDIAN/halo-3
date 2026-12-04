@@ -169,9 +169,9 @@ typedef char decal_layout_check_3[(offsetof(c_decal, m_vertices) == 0x44) ? 1 : 
 typedef char decal_layout_check_4[(sizeof(c_decal_system) == 0x50) ? 1 : -1];
 
 // @address 0x7830c0 g_decal_preplaced_vertex_allocator
-c_decal::c_vertex_allocator g_decal_preplaced_vertex_allocator(10240);
+c_decal::c_vertex_allocator g_decal_preplaced_vertex_allocator(DECALS_PREPLACED_VERTICES);
 // @address 0x7830d8 g_decal_preplaced_index_allocator
-c_decal::c_index_allocator g_decal_preplaced_index_allocator(40960);
+c_decal::c_index_allocator g_decal_preplaced_index_allocator(DECALS_PREPLACED_INDICES);
 // @address 0x7830f0 g_decal_runtime_vertex_allocator
 c_decal::c_vertex_allocator g_decal_runtime_vertex_allocator(2048);
 // @address 0x783108 g_decal_runtime_index_allocator
@@ -579,7 +579,7 @@ bool s_decal_mesh_builder::push_neighbor_surface(long index, const s_fold *fold)
 
 __forceinline void c_decal::initialize_for_game()
 {
-    g_decal_array = data_new("decal", 704, sizeof(c_decal), 0, (c_allocation_base *)&g_decal_array_allocator);
+    g_decal_array = data_new("decal", DECALS_PREPLACED_MAXIMUM + 256, sizeof(c_decal), 0, (c_allocation_base *)&g_decal_array_allocator);
     g_decal_preplaced_vertex_allocator.initialize_for_game();
     g_decal_preplaced_index_allocator.initialize_for_game();
     g_decal_runtime_vertex_allocator.initialize_for_game();
@@ -588,7 +588,7 @@ __forceinline void c_decal::initialize_for_game()
 // @address 0x22e650 ?initialize@c_decal_system@@SAXXZ
 void c_decal_system::initialize()
 {
-    g_decal_system_data = data_new("decal_system", 704, sizeof(c_decal_system), 0, (c_allocation_base *)&g_decal_system_allocator);
+    g_decal_system_data = data_new("decal_system", DECALS_PREPLACED_MAXIMUM + 256, sizeof(c_decal_system), 0, (c_allocation_base *)&g_decal_system_allocator);
     g_decal_counts =
         (s_decals_pass_counts *)((void *(*)(s_decals_restricted_allocation *, const char *, const char *, unsigned int,
             long))decals_reserve_counts_memory)(
@@ -1289,7 +1289,7 @@ typedef char decal_system_definition_offset[(offsetof(c_decal_system, m_definiti
 
 
 // @address 0x8c29d8 g_decal_preplaced_render_list
-const c_decal *g_decal_preplaced_render_list[2][0x700 / 4];
+const c_decal *g_decal_preplaced_render_list[2][DECALS_PREPLACED_MAXIMUM];
 // @address 0x8c37d8 g_decal_preplaced_render_counts
 long g_decal_preplaced_render_counts[2];
 // @address 0x8c37e0 g_decal_runtime_render_list
@@ -1514,7 +1514,7 @@ static __forceinline unsigned long *decals_get_current_count_modifiable(bool pre
 }
 static __forceinline unsigned long decals_get_max_count(bool preplaced)
 {
-    return preplaced ? 448 : 256;
+    return preplaced ? DECALS_PREPLACED_MAXIMUM : 256;
 }
 
 // @address 0x230150 ?create@c_decal@@SAJEJJ@Z
@@ -2524,7 +2524,7 @@ extern "C" long decal_system_create(unsigned char type, long system_index, long 
     const s_decals_system_definition *definition = s_decals_system_definition::get(definition_index);
     system_index = NONE;
     unsigned long count = *decals_get_current_system_count(preplaced);
-    if (count < (preplaced ? 448UL : 256UL)
+    if (count < (preplaced ? (unsigned long)DECALS_PREPLACED_MAXIMUM : 256UL)
         && (preplaced || count + 1 <= g_effect_budget_limits->table->blocks[13].limits[(unsigned char)type].maximum_count))
     {
         (*decals_get_current_system_count(preplaced))++;

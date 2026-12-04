@@ -433,6 +433,19 @@ void c_visibility_collection::generate_cluster_visible_parts(s_visible_clusters 
                     memset(visible->visible_parts, -1, ((mesh->parts.count + 31) >> 5) * sizeof(unsigned long));
                     success = true;
                 }
+#if !defined(_XBOX) || defined(__clang__)
+                // PC: parts past those the MOPP's keys reach (the part tables are 2 entries per subpart, an order entry
+                // per part, then a key entry per part the MOPP knows; retail meshes have one key per part) are drawn
+                // wherever their cluster is: a converted Halo Online map's twin parts, which draw its terrain's glow
+                // over the same triangles (port/tools/mcc-convert/terrainglow.py)
+                if (success) {
+                    s_per_mesh_mopp *mopp = (s_per_mesh_mopp *)tag_block_get_element_with_size(
+                        &geometry->per_mesh_mopp, cluster->mesh_index, sizeof(s_per_mesh_mopp));
+                    for (long part = mopp->part_indices.count - (mesh->subparts.count << 1) - mesh->parts.count;
+                         part >= 0 && part < mesh->parts.count; part++)
+                        visible->visible_parts[part >> 5] |= 1ul << (part & 31);
+                }
+#endif
             }
         }
     }
