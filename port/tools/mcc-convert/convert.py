@@ -586,7 +586,7 @@ class Converter:
             return t['Images'][image_index], mdd, segs
         return None
 
-    def geometry(self, ref, geo):
+    def geometry(self, ref, geo, water=None):
         # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) is kept: the game only
         # draws a cluster whose parts its MOPP found (c_visibility_collection::generate_cluster_visible_parts sets flag
         # 8, which c_structure_renderer::submit_visibility requires), so without it the lightmap geometry's clusters
@@ -605,7 +605,8 @@ class Converter:
             geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
-        dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo))
+        dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo),
+                                                          water=water)
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
 
@@ -749,6 +750,29 @@ class Converter:
             cs['BitmapIndex0'] = best
         note('instance cube maps set to the nearest cluster sample', (ref, changed))
 
+    def water_meshes(self, lr, lb):
+        """build360.halo3_water specs for the water meshes of lightmap BSP lr (its BSP's parts say which parts are water,
+        a water render method, and their index ranges)"""
+        sb = ('sbsp', lr[1])
+        if sb not in self.mcc.index: return []
+        bsp = self.mcc.read_tag(self.mcc.index[sb])
+        mats = bsp['Materials']
+        out = []
+        for mi, me in enumerate(lb['Geometry']['Meshes']):
+            vb, ib = me['VertexBufferIndices'], me['IndexBufferIndices']
+            if vb[6] == -1 or vb[7] == -1 or mi >= len(bsp['Geometry']['Meshes']): continue
+            parts = []
+            for pt in bsp['Geometry']['Meshes'][mi]['Parts']:
+                rm = mats[pt['MaterialIndex']]['RenderMethod'] if pt['MaterialIndex'] >= 0 else None
+                if rm and rm[0] == 'rmw ':
+                    first = pt['FirstIndex'][0] if isinstance(pt['FirstIndex'], tuple) else pt['FirstIndex']
+                    count = pt['IndexCount'][0] if isinstance(pt['IndexCount'], tuple) else pt['IndexCount']
+                    parts.append((first, count))
+            if parts:
+                out.append({'vb6': vb[6], 'vb7': vb[7], 'ib0': ib[0], 'parts': parts})
+                note('water mesh rebuilt in Halo 3 layout', (lr[1], mi, parts))
+        return out
+
     def mcc_sLdT(self, ref, t):
         maps = []
         for r in t.get('PerPixelLightmapDataReferences', []):
@@ -757,7 +781,7 @@ class Converter:
                 lr = next((v for v in r.values() if isinstance(v, tuple)), None) if isinstance(r, dict) else None
             if lr is None or lr not in self.mcc.index: continue
             lb = self.mcc.read_tag(self.mcc.index[lr])
-            self.geometry(ref, lb['Geometry'])
+            self.geometry(ref, lb['Geometry'], self.water_meshes(lr, lb))
             maps.append(lb)
         t['Lightmaps'] = maps
         t['PerPixelLightmapDataReferences'] = []

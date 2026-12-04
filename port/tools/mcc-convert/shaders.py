@@ -7,7 +7,7 @@ have it, else the nearest the 360 maps have (fewest differing categories; albedo
 A render method's constants follow its template's parameter name lists: the MCC values are re-ordered by name for
 the 360 template; a parameter the MCC shader lacks takes its value from a 360 shader of that template.
 """
-import collections, copy, json, sys
+import os, collections, copy, json, sys
 sys.path.insert(0, '/home/claude/mcc/conv')
 import rmroutes
 
@@ -192,6 +192,25 @@ class ShaderMapper:
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
             self.soft_fade(ref, mt, ht, mtree, pp, mcc_reals, note)
+            # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
+            # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
+            k = os.environ.get('MCC_SELF_ILLUM_SCALE')
+            if k:
+                hn = names(htree, 'RealParameterNames')
+                for nm in ('self_illum_intensity',):
+                    if nm in hn and hn.index(nm) < len(pp['RealConstants']):
+                        rc = pp['RealConstants'][hn.index(nm)]
+                        rc['Values'] = [v * float(k) for v in rc['Values']]
+                        note('TEST self-illumination scaled', (ref[1], float(k)))
+            # DIAGNOSTIC ONLY (MCC_DEBUG_HIDE=name,name): an alpha-blended card drawn fully transparent, to find which
+            # card forms something on screen
+            hide = [x for x in os.environ.get('MCC_DEBUG_HIDE', '').split(',') if x]
+            if hide and ref[1].rpartition('\\')[2] in hide:
+                hn = names(htree, 'RealParameterNames')
+                if 'albedo_color' in hn and hn.index('albedo_color') < len(pp['RealConstants']):
+                    v = pp['RealConstants'][hn.index('albedo_color')]['Values']
+                    pp['RealConstants'][hn.index('albedo_color')]['Values'] = [v[0], v[1], v[2], 0.0]
+                    note('DEBUG card hidden', ref[1])
             # booleans: a bit per name
             mb, hb = names(mtree, 'BooleanParameterNames'), names(htree, 'BooleanParameterNames')
             bits = 0

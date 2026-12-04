@@ -143,21 +143,61 @@ def geometry_definition(vertex_buffers, index_buffers, segment):
     return bytes(dd), bytes(seg), fx, interops, enc(ADDR_DEF, root)
 
 
-def convert_geometry(mcc_definition, entry, req, vertex_order=None):
+def halo3_water(p, req, w):
+    """Halo 3's water buffers for a mesh that carries Halo Online's (PC) ones. Halo Online keeps, per triangle corner
+    in index order, a pre-expanded world vertex in slot 6 (bitmap-era format 28 here, 0x34 bytes a corner) and its
+    tessellation parameters in slot 7 (0x18 bytes a corner: local info, base texcoord, each three floats, packed at
+    0x18 though the buffer is declared 0x24 a vertex). Halo 3's water renderer reads slot 6 as water triangle indices
+    (format 26: per triangle, three (mesh vertex, water vertex) pairs; the tessellation pass and the shading pass fetch
+    the mesh vertex from stream 0 and the water vertex from slot 7) and slot 7 as 0x24-byte parameters (local info,
+    three unused floats, base texcoord). Read as they were, Reactor's pool tessellated garbage and never drew, though
+    its collision and splashes worked. w: {'vb6', 'vb7', 'ib0', 'parts': [(first index, index count)]}, the water
+    parts in mesh part order. Returns {vertex buffer index: (format, count, MCC-layout bytes)}."""
+    ib = p['index'][w['ib0']]
+    o = ib['addr'] & 0x1fffffff
+    idx = struct.unpack_from('<%dH' % (ib['size'] // 2), req, o)
+    v7 = p['vertex'][w['vb7']]
+    corners = min(v7['count'], v7['size'] // 0x18)          # the rest is the declared 0x24 stride's zero padding
+    o7 = v7['addr'] & 0x1fffffff
+    tri = bytearray()
+    for first, count in w['parts']:
+        for t in range(count // 3):
+            pairs = []
+            for k in range(3):
+                j = first + 3 * t + k
+                if j >= corners: raise ValueError('water corner %d beyond the %d parameters' % (j, corners))
+                pairs += [idx[j], j]
+            tri += struct.pack('<6H', *pairs)
+    par = bytearray()
+    for j in range(corners):
+        li0, li1, li2, bt0, bt1, bt2 = struct.unpack_from('<6f', req, o7 + 0x18 * j)
+        par += struct.pack('<9f', li0, li1, li2, 0.0, 0.0, 0.0, bt0, bt1, bt2)
+    return {w['vb6']: (26, len(tri) // 12, bytes(tri)), w['vb7']: (27, corners, bytes(par))}
+
+
+def convert_geometry(mcc_definition, entry, req, vertex_order=None, water=None):
     """an MCC render_geometry_api_resource_definition -> 360 (definition, segment, fixups, interops, root).
-    vertex_order: {vertex buffer index: [source vertex for each new vertex]} (a decorator mesh's strips rebuilt)"""
+    vertex_order: {vertex buffer index: [source vertex for each new vertex]} (a decorator mesh's strips rebuilt).
+    water: [halo3_water spec] for meshes whose water buffers are Halo Online's"""
     p = geomdef.parse(mcc_definition, entry, '<')
+    replaced = {}
+    for w in water or ():
+        if p['vertex'][w['vb6']]['format'] == 28:
+            replaced.update(halo3_water(p, req, w))
     vbs, ibs = [], []
     for k, vb in enumerate(p['vertex']):
         o = vb['addr'] & 0x1fffffff
         data = bytes(req[o:o + vb['size']])
-        out, stride, _, count = geomconv.convert_vertices(vb['format'], vb['count'], data)
+        fmt, n = vb['format'], vb['count']
+        if k in replaced:
+            fmt, n, data = replaced[k]
+        out, stride, _, count = geomconv.convert_vertices(fmt, n, data)
         if vertex_order and k in vertex_order:
-            if count != vb['count']:
+            if count != n:
                 raise ValueError('vertex buffer %d: %d elements for %d vertices' % (k, count, vb['count']))
             out = b''.join(out[i * stride:(i + 1) * stride] for i in vertex_order[k])
             count = len(vertex_order[k])
-        vbs.append((count, vb['format'], stride, out))
+        vbs.append((count, fmt, stride, out))
     for ib in p['index']:
         o = ib['addr'] & 0x1fffffff
         ibs.append((ib['format'], geomconv.convert_indices(2, bytes(req[o:o + ib['size']]))))
