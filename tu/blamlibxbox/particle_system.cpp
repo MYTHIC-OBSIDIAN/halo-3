@@ -34,6 +34,7 @@
 #include "effects/particle_emitter_allocator.h"
 #include "gpu_particle/common_gpu.h"
 #include "gpu_particle/gpu_particle_globals.h"
+#include "effects/effects_particle_system_list_types.h"
 #include "memory/data.h"
 #include "effects/particle_location_limits.h"
 #include "render/render_lightmap_shadows_globals.h"
@@ -581,7 +582,7 @@ void __tls_set_g_particle_system_data_array_allocator(void *object)
 }
 extern "C" void particle_system_create_data_arrays(void)
 {
-    g_particle_system_data_array = (s_data_array *)data_new("particle_system", 0x140, 0x58, 0,
+    g_particle_system_data_array = (s_data_array *)data_new("particle_system", PARTICLE_SYSTEMS_MAXIMUM, 0x58, 0,
         (c_allocation_base *)&g_particle_system_allocator);
     g_particle_data = data_new("particles", 0x200, 0x7c, 0, (c_allocation_base *)&g_particle_allocator);
     g_particle_emitter_data = (s_data_array *)data_new(k_particle_emitter_array_name, 0x240, 0x90, 0,

@@ -329,6 +329,8 @@ class Converter:
             self.rb.remap_tree(self.source(path), tree)
             if g == 'snd!' and path != self.donor_path:
                 self.sounds.merge(path, tree)
+            if g == 'effg':
+                self.mcc_effect_budgets(tree)
             map_refs(tree, lambda r: self.want(r, origin))
             return tree
         # MCC
@@ -355,6 +357,23 @@ class Converter:
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
+
+    def mcc_effect_budgets(self, tree):
+        """effect globals' holdbacks (how many particle systems, locations, emitters... may live at once, by priority)
+        as MCC's map has them: MCC raised the particle systems' to 576 (448 at the lowest priority) from the 360's
+        320 (192), and its maps place for it: Diamondback's effect scenery alone runs 177 systems, past which the 360's
+        budget left effects unmade by creation order (the engine holds 576 on PC 64-bit)"""
+        i = self.mcc.index.get(('effg', 'globals\\effect_globals'))
+        if i is None: return
+        m = self.mcc.read_tag(i).get('Holdbacks', [])
+        h = tree.get('Holdbacks', [])
+        for a, b in zip(h, m):
+            if a['HoldbackType'] != b['HoldbackType']: continue
+            if a['OverallBudget'] != b['OverallBudget'] or [p['CountAvailableAtThisPriority'] for p in a['PriorityLevels']] != [p['CountAvailableAtThisPriority'] for p in b['PriorityLevels']]:
+                note('effect budget as MCC has it', (a['HoldbackType'], a['OverallBudget'], b['OverallBudget']))
+                a['OverallBudget'] = b['OverallBudget']
+                for pa, pb in zip(a['PriorityLevels'], b['PriorityLevels']):
+                    pa.update({k: pb[k] for k in ('AbsoluteCount', 'RelativePercentage', 'CountAvailableAtThisPriority')})
 
     def ho_tag(self, ref):
         """a Halo Online tag (ElDewrito's tags.dat), read by TagTool's HaloOnlineED layouts and written as the 360's by
