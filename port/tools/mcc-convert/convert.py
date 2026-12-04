@@ -831,6 +831,9 @@ class Converter:
     def mcc_scnr(self, ref, t):
         for pal in ('EffectSceneryPalette', 'MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
             for e in t.get(pal, []):
+                # DIAGNOSTIC ONLY (MCC_DEBUG_UNPLACE=name,name): leave these objects unplaced
+                if e.get('Object') and e['Object'][1].rpartition('\\')[2] in os.environ.get('MCC_DEBUG_UNPLACE', '').split(','):
+                    note('DEBUG object unplaced', e['Object'][1]); e['Object'] = None; continue
                 if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
                     note('palette entry left empty (not in Halo Online)', e['Object'][1])
                     e['Object'] = None
