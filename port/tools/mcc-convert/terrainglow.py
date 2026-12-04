@@ -177,33 +177,69 @@ class TerrainGlow:
         self.decoded[bref] = out
         return out
 
-    def add_bsp(self, ref, t):
-        """the glow materials and twin parts of BSP `ref` (an MCC sbsp tree, changed in place)"""
+    def twin_map(self, mats):
+        """{material index: [(glow material index, glow halogram)]} for an MCC BSP's materials `mats`: the glow materials
+        follow the BSP's own, in this order (add_bsp appends them)"""
         conv = self.conv
-        mats = t.get('Materials', [])
-        twin = {}                                  # material index -> [glow material indices]
-        for k, mat in enumerate(list(mats)):
+        twin, n = {}, len(mats)
+        for k, mat in enumerate(mats):
             rm = mat.get('RenderMethod')
             if not rm or rm[0] != 'rmtr' or rm not in conv.mcc.index: continue
             for g in self.glows_of(rm):
-                mats.append(dict(copy.deepcopy(mat), RenderMethod=g))
-                twin.setdefault(k, []).append(len(mats) - 1)
-        if not twin: return
+                twin.setdefault(k, []).append((n, g))
+                n += 1
+        return twin
+
+    def add_twins(self, geometry, twin):
+        """each mesh part of `geometry` drawn with a glowing terrain shader gets a twin part per glow, after the mesh's
+        own: the same indices and subparts (no subparts are added: the part tables of the mesh's visibility MOPP index
+        by subpart count, and the port draws parts past them wherever their cluster is drawn), typed as retail types
+        its additive halogram parts (cluster meshes 2, instanced ones 3). Returns the number of parts added."""
         parts = 0
-        for me in t['Geometry']['Meshes']:
-            for pi, p in enumerate(list(me['Parts'])):
-                for gm in twin.get(p['MaterialIndex'], ()):
+        visibility = geometry.get('MeshClusterVisibility', [])
+        for mi, me in enumerate(geometry['Meshes']):
+            before = len(me['Parts'])
+            for p in list(me['Parts']):
+                for gm, _ in twin.get(p['MaterialIndex'], ()):
                     q = copy.deepcopy(p)
                     q['MaterialIndex'] = gm
                     q['TransparentSortingIndex'] = -1
                     q['TypeNew'] = 2 if me.get('Type') == 0 else 3
                     q['FlagsNew'] = 0
-                    q['FirstSubPartIndex'] = len(me['SubParts'])
-                    for sp in me['SubParts'][p['FirstSubPartIndex']:p['FirstSubPartIndex'] + p['SubPartCount']]:
-                        me['SubParts'].append(dict(copy.deepcopy(sp), PartIndex=len(me['Parts'])))
                     me['Parts'].append(q)
                     parts += 1
-        self.note('terrain self-illumination as twin glow parts', (ref[1], len(twin), parts))
+            # the visibility MOPP's part tables: 2 entries per subpart, the order (an entry per part: the twins' added
+            # at its end, never reached), then the MOPP keys' (one per part it knows, read after the order)
+            added = len(me['Parts']) - before
+            if added and mi < len(visibility):
+                key = next((k for k in visibility[mi] if k != 'MoppCode'), None)
+                table = visibility[mi].get(key) if key else None
+                at = 2 * len(me['SubParts']) + before
+                if table is not None and len(table) == at + before:
+                    visibility[mi][key] = list(table[:at]) + list(range(before, before + added)) + list(table[at:])
+                elif table:
+                    self.note('terrain glow twin parts: unexpected part table (left)', (mi, len(table), at + before))
+        return parts
+
+    def add_bsp(self, ref, t):
+        """the glow materials and twin parts of BSP `ref` (an MCC sbsp tree, changed in place)"""
+        mats = t.get('Materials', [])
+        twin = self.twin_map(mats)
+        if not twin: return
+        base = len(mats)
+        glow = sorted((gm, k, g) for k, gs in twin.items() for gm, g in gs)
+        for gm, k, g in glow:
+            mats.append(dict(copy.deepcopy(mats[k]), RenderMethod=g))
+        parts = self.add_twins(t['Geometry'], twin)
+        self.note('terrain self-illumination as twin glow parts', (ref[1], len(twin), parts, base))
+
+    def add_lightmap(self, ref, geometry, sbsp_mats):
+        """the twin parts in a BSP's lightmap geometry (what the game draws the BSP with), from the MCC BSP's
+        materials"""
+        twin = self.twin_map(sbsp_mats)
+        if not twin: return
+        parts = self.add_twins(geometry, twin)
+        self.note('terrain glow twin parts in the lightmap geometry', (ref[1], parts))
 
     def glows_of(self, rm):
         """the glow halograms of MCC terrain shader `rm` (registered with the converter), one per self-illuminated

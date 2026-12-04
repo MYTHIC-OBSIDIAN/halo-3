@@ -58,6 +58,7 @@ class Converter:
     def __init__(self, mcc_path, donor='sidewinder'):
         t0 = time.time()
         self.mcc = Cache(mcc_path)
+        self.mcc_path = mcc_path
         self.mr = MccResources(self.mcc)
         self.S = Sources(donor)
         self.donor_path = self.S.order[0]
@@ -674,7 +675,7 @@ class Converter:
             return t['Images'][image_index], mdd, segs
         return None
 
-    def geometry(self, ref, geo, water=None):
+    def geometry(self, ref, geo, water=None, rain=None):
         # Per-mesh part visibility (MeshClusterVisibility: MOPP codes and part reorder tables) is kept: the game only
         # draws a cluster whose parts its MOPP found (c_visibility_collection::generate_cluster_visible_parts sets flag
         # 8, which c_structure_renderer::submit_visibility requires), so without it the lightmap geometry's clusters
@@ -693,75 +694,141 @@ class Converter:
             geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
-        if ref in self.UPSIDE_DOWN_TEXTURE:
-            req = self.upright_texture(ref, geo, d, req, self.UPSIDE_DOWN_TEXTURE[ref])
+        if rain is not None:
+            req = self.rain_upright(ref, geo, d, req, *rain)
         dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo),
                                                           water=water)
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
 
-    # A model's faces whose texture is laid upside down, by material: made upright (texture V mirrored within the
-    # mesh's bounds, binormal negated) where the texture runs downward up the face. Sky Bridge's distant helipad towers
-    # (the sky model): the top sections' windows have their glass texture upside down (101 of the material's 333 vertices),
-    # so its rain, which scrolls along the texture, ran up them, in Halo Online too. Asked for (2026-12-04), a change
-    # from Halo Online.
-    UPSIDE_DOWN_TEXTURE = {('mode', 'levels\\multi\\s3d_sky_bridgenew\\sky\\sky'): ('sbr_window_glass_01',)}
+    # Running rain on glass: shaders whose rain (a bump map) scrolls along the texture's V (an animated translation_y)
+    # fall down a face only where V runs the same way as the scroll (V decreasing upward for a scroll toward -V, as
+    # sbr_window_glass_01's and sbr_window_02's; increasing for +V, as sbr_window_02_a's and sbr_window_02_ext's, which
+    # Bungie laid the other way to match). Sky Bridge has faces of these laid against their scroll, so the rain ran up
+    # them, in Halo Online too: the distant helipad towers (the sky model, 152 of sbr_window_glass_01's 223 faces), the
+    # facade sbr_fasad_02_red, the windows of sbr_windows_03/04 and sbr_build_part_05, and a world mesh by the bridge.
+    # Asked for (2026-12-04), a change from Halo Online: those faces' texture is mirrored in V (binormal negated).
+    RAIN_SCROLL_MATERIALS = {'s3d_sky_bridgenew': ('sbr_window_glass_01', 'sbr_window_02', 'sbr_window_02_a',
+                                                   'sbr_window_02_ext')}
 
-    def upright_texture(self, ref, geo, d, req, materials):
-        """MCC geometry data `req` (a copy) with the texture made upright on faces of `materials` that have it upside
-        down (V decreasing upward). Vertices only such faces use are changed (texcoord V mirrored, binormal negated);
-        a vertex shared with an upright face is left alone and counted."""
+    def rain_map(self):
+        return any(k in self.mcc_path for k in self.RAIN_SCROLL_MATERIALS)
+
+    def rain_scroll_signs(self, mats):
+        """{material name: -1 / +1, the direction its running rain scrolls in V} for this map's rain materials"""
+        names = next((v for k, v in self.RAIN_SCROLL_MATERIALS.items() if k in self.mcc_path), ())
+        out = {}
+        for m in mats:
+            rm = m.get('RenderMethod')
+            if not rm or rm[1].rpartition('\\')[2] not in names or rm not in self.mcc.index: continue
+            sp = self.mcc.read_tag(self.mcc.index[rm])['ShaderProperties'][0]
+            for f in sp.get('Functions', []):
+                if f['Type'] != 6: continue
+                a, b = struct.unpack_from('>ff', bytes(f['Function']['Data']), 4)
+                if b != a:
+                    out[rm[1].rpartition('\\')[2]] = 1 if b > a else -1
+                    break
+        return out
+
+    def rain_upright(self, ref, geo, d, req, mats, mesh_space=None):
+        """MCC geometry data `req` (a copy) with the running rain falling down every face of a rain material
+        (rain_scroll_signs): faces whose V runs against the scroll get V mirrored and the binormal negated. Vertices
+        shared with a face left as it is are left alone and counted. `mesh_space` {mesh: (compression index, world z
+        of the mesh's x, y, z axes)} for instanced geometry; other meshes are in world space (the map's compression 0
+        for compressed ones)."""
         import geomdef, geomconv
         import numpy as np
+        signs = self.rain_scroll_signs(mats)
+        if not signs: return req
         req = bytearray(req)
         p = geomdef.parse(self.mr.definition(d), self.mr.entry(d), '<')
-        mats = self.mcc.read_tag(self.mcc.index[ref])['Materials']
-        cb = geo['Compression'][0] if geo.get('Compression') else None
+        comp = geo.get('Compression') or []
         flipped = shared = 0
-        for me in geo['Meshes']:
+        for mi, me in enumerate(geo['Meshes']):
             vbi, ibi = me['VertexBufferIndices'][0], me['IndexBufferIndices'][0]
             if vbi < 0 or ibi < 0: continue
+            parts = [pt for pt in me['Parts'] if 0 <= pt['MaterialIndex'] < len(mats) and mats[pt['MaterialIndex']].get(
+                'RenderMethod') and mats[pt['MaterialIndex']]['RenderMethod'][1].rpartition('\\')[2] in signs]
+            if not parts: continue
+            ci, zaxis = (mesh_space or {}).get(mi, (0, (0.0, 0.0, 1.0)))
+            if zaxis is None:
+                note('rain faces left: instances of the mesh differ in orientation', (ref[1], mi)); continue
             vb, ib = p['vertex'][vbi], p['index'][ibi]
             kinds = geomconv.MCC.get(vb['format'])
-            if not kinds or kinds[:2] != ['u16x4', 'u16x2'] or len(kinds) < 5 or cb is None: continue
+            if not kinds or kinds[0] not in ('f3', 'u16x4') or kinds[1] not in ('f2', 'u16x2') or len(kinds) < 5:
+                continue
+            packed = kinds[0] == 'u16x4'
+            cb = comp[ci] if packed and ci < len(comp) else None
+            if packed and cb is None: continue
             stride = sum(geomconv.SIZE[k] for k in kinds)
             offs = list(np.cumsum([0] + [geomconv.SIZE[k] for k in kinds]))
-            o = vb['addr'] & 0x1fffffff
-            io = ib['addr'] & 0x1fffffff
+            o, io = vb['addr'] & 0x1fffffff, ib['addr'] & 0x1fffffff
             idx = np.frombuffer(bytes(req[io:io + ib['size']]), '<u2')
             strip = me.get('IndexBufferType') == 5
             def pos(v):
+                if not packed: return np.array(struct.unpack_from('<3f', req, o + v * stride))
                 x = struct.unpack_from('<4H', req, o + v * stride)
                 return np.array([cb[a][0] + x[i] / 65535.0 * (cb[a][1] - cb[a][0]) for i, a in enumerate('XYZ')])
             def tv(v):
+                if not packed: return struct.unpack_from('<f', req, o + v * stride + offs[1] + 4)[0]
                 return struct.unpack_from('<H', req, o + v * stride + offs[1] + 2)[0] / 65535.0
-            down, up = set(), set()
-            for part in me['Parts']:
-                rm = mats[part['MaterialIndex']]['RenderMethod'] if part['MaterialIndex'] >= 0 else None
-                mine = rm is not None and rm[1].rpartition('\\')[2] in materials
-                f, c = part['FirstIndex'][0], part['IndexCount'][0]
+            wrong, right = set(), set()
+            for pt in me['Parts']:
+                rm = mats[pt['MaterialIndex']].get('RenderMethod') if 0 <= pt['MaterialIndex'] < len(mats) else None
+                sign = signs.get(rm[1].rpartition('\\')[2]) if rm else None
+                f = pt['FirstIndex'][0] if isinstance(pt['FirstIndex'], tuple) else pt['FirstIndex']
+                c = pt['IndexCount'][0] if isinstance(pt['IndexCount'], tuple) else pt['IndexCount']
                 ii = idx[f:f + c]
-                tris = range(c - 2) if strip else range(0, c - 2, 3)
-                for k in tris:
+                for k in (range(c - 2) if strip else range(0, c - 2, 3)):
                     a, b, cc = int(ii[k]), int(ii[k + 1]), int(ii[k + 2])
                     if a == b or b == cc or a == cc: continue
-                    if not mine:
-                        up.update((a, b, cc)); continue
+                    if sign is None:
+                        right.update((a, b, cc)); continue
                     P = np.array([pos(b) - pos(a), pos(cc) - pos(a)])
                     T = np.array([tv(b) - tv(a), tv(cc) - tv(a)])
                     g = np.linalg.lstsq(P, T, rcond=None)[0]
-                    (down if g[2] < -1e-9 else up).update((a, b, cc))
-            for v in down:
-                if v in up:
-                    shared += 1; continue
-                t = o + v * stride + offs[1] + 2
-                struct.pack_into('<H', req, t, 65535 - struct.unpack_from('<H', req, t)[0])
+                    gz = float(np.dot(g, zaxis))
+                    if abs(gz) < 1e-6: right.update((a, b, cc))
+                    elif (gz > 0) == (sign > 0): right.update((a, b, cc))
+                    else: wrong.update((a, b, cc))
+            if not wrong: continue
+            vs = [v for v in wrong if v not in right]
+            shared += len(wrong) - len(vs)
+            if not packed and vs:
+                mid = min(tv(v) for v in vs) + max(tv(v) for v in vs)
+            for v in vs:
+                t = o + v * stride + offs[1]
+                if packed:
+                    struct.pack_into('<H', req, t + 2, 65535 - struct.unpack_from('<H', req, t + 2)[0])
+                else:
+                    struct.pack_into('<f', req, t + 4, mid - struct.unpack_from('<f', req, t + 4)[0])
                 bn = o + v * stride + offs[4]
                 x, y, z, w = struct.unpack_from('<4h', req, bn)
                 struct.pack_into('<4h', req, bn, min(32767, -x), min(32767, -y), min(32767, -z), w)
                 flipped += 1
-        note('texture made upright on upside-down faces', (ref[1], materials, flipped, 'shared left', shared))
+            note('running rain turned to fall down', (ref[1], mi, len(vs)))
+        if flipped or shared:
+            note('running rain turned to fall down (vertices; shared left)', (ref[1], flipped, shared))
         return bytes(req)
+
+    def instanced_mesh_space(self, sbsp_ref):
+        """{Lbsp mesh: (compression index, world z of the mesh's local axes)} for a BSP's instanced geometry, the axes'
+        z None where its instances differ"""
+        b = self.mcc.read_tag(self.mcc.index[sbsp_ref])
+        tr = self.structured(sbsp_ref, b['CollisionBspResource'], 'TagTool.Tags.Resources.StructureBspTagResources', None)
+        if not tr: return {}
+        igs = tr['InstancedGeometry'][2]
+        out = {}
+        for inst in b.get('InstancedGeometryInstances', []):
+            di = inst['DefinitionIndex']
+            if not 0 <= di < len(igs): continue
+            mi, ci = igs[di]['MeshIndex'], igs[di]['CompressionIndex']
+            M, s = inst['Matrix'], inst['Scale'] or 1.0
+            z = (round(M[2] / s, 3), round(M[5] / s, 3), round(M[8] / s, 3))
+            if mi in out and out[mi][1] != z: z = None
+            if mi not in out or out[mi][1] is not None:
+                out[mi] = (ci, z)
+        return out
 
     def decorator_strips(self, ref, geo):
         """A decorator mesh (non-indexed triangle strips, a subpart a variant) in the 360's layout: the game draws a
@@ -802,7 +869,7 @@ class Converter:
         return order
 
     def mcc_mode(self, ref, t):
-        self.geometry(ref, t['Geometry'])
+        self.geometry(ref, t['Geometry'], rain=(t.get('Materials', []),) if self.rain_map() else None)
         return t
 
     def mcc_skya(self, ref, t):
@@ -946,7 +1013,13 @@ class Converter:
                 lr = next((v for v in r.values() if isinstance(v, tuple)), None) if isinstance(r, dict) else None
             if lr is None or lr not in self.mcc.index: continue
             lb = self.mcc.read_tag(self.mcc.index[lr])
-            self.geometry(ref, lb['Geometry'], self.water_meshes(lr, lb))
+            rain = None
+            if self.rain_map() and ('sbsp', lr[1]) in self.mcc.index:
+                rain = (self.mcc.read_tag(self.mcc.index[('sbsp', lr[1])])['Materials'],
+                        self.instanced_mesh_space(('sbsp', lr[1])))
+            if ('sbsp', lr[1]) in self.mcc.index:
+                self.glow.add_lightmap(lr, lb['Geometry'], self.mcc.read_tag(self.mcc.index[('sbsp', lr[1])])['Materials'])
+            self.geometry(ref, lb['Geometry'], self.water_meshes(lr, lb), rain=rain)
             maps.append(lb)
         t['Lightmaps'] = maps
         t['PerPixelLightmapDataReferences'] = []

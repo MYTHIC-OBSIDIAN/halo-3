@@ -33,9 +33,13 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
 # map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
 ENVIRONMENT_LOSS_COST = 3
-# shaders drawn with a template of their own choosing, not the nearest by options (none at present: Sky Bridge's
-# container decal was tried alpha tested and alpha blended, and kept as it was)
-SHADER_TEMPLATE_OVERRIDE = {}
+# shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal (alpha
+# tested, double multiply, which no 360 template has with an alpha test: the nearest drew black boxes round every
+# letter) keeps its alpha test, the background cut away, and draws its white letters lit by diffuse light alone, as
+# the crates' TRAXUS logo decal does (cook_torrance with a dynamic reflection tinted them)
+SHADER_TEMPLATE_OVERRIDE = {
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_0_0_0_0_0_0_0',
+}
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
 # _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
