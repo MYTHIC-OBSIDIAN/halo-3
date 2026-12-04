@@ -35,10 +35,11 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 ENVIRONMENT_LOSS_COST = 3
 # shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal
 # (alpha tested, double multiply, which no 360 template has with an alpha test) drew black boxes round every letter;
-# it keeps its alpha test, drawn opaque, as ElDewrito shows it. (Sky Bridge's other decals of the same template stay
-# with the nearest.)
+# it is drawn alpha blended by its texture's alpha (the letters), lit by diffuse light only, as the crates' TRAXUS
+# logo decal (decal_templates _0_3_0_0_0_0: diffuse only, alpha blend, before lighting) is. (Sky Bridge's other decals
+# of the same template stay with the nearest.)
 SHADER_TEMPLATE_OVERRIDE = {
-    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_2_1_2_0_0_0_0',
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_0_0_0_0_0_3_0_0',
 }
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
@@ -557,6 +558,14 @@ class ShaderMapper:
             if nm in rn and rn.index(nm) < len(pp['RealConstants']):
                 pp['RealConstants'][rn.index(nm)]['Values'] = [float(x) for x in values]
         r = max(0.02, float(mcc_reals.get('roughness', [0.4])[0]))
+        spec_scale = env_scale = 1.0
+        mat = self.material_texture_means(ref, mt)
+        if mat is not None:
+            # use_material_texture: the texture's red scales the specular, blue the reflection, alpha is the roughness
+            # (Sky Bridge's crates and wall panels: a rough, half-strength specular where the shader's own values are
+            # glossy and full)
+            spec_scale, env_scale, r = mat[0], mat[2], max(0.02, mat[3])
+            note('cook_torrance material texture as constants (means)', (ref[1], [round(x, 3) for x in mat]))
         power = min(200.0, max(1.0, 2.0 / (r * r) - 2.0))
         f0 = [float(x) for x in mcc_reals.get('fresnel_color', [0.5, 0.5, 0.5, 1.0])[:3]]
         tint = [float(x) for x in mcc_reals.get('specular_tint', [1.0, 1.0, 1.0, 1.0])[:3]]
@@ -566,10 +575,29 @@ class ShaderMapper:
         real('normal_specular_tint', lobe)
         real('glancing_specular_tint', [1.0, 1.0, 1.0, 1.0])
         real('fresnel_curve_steepness', [5.0] * 4)
-        env = float(mcc_reals.get('environment_map_specular_contribution', [0.0])[0]) * (sum(f0) / 3.0)
+        env = float(mcc_reals.get('environment_map_specular_contribution', [0.0])[0]) * (sum(f0) / 3.0) * env_scale
+        if spec_scale != 1.0 and 'specular_coefficient' in mcc_reals:
+            real('specular_coefficient', [float(mcc_reals['specular_coefficient'][0]) * spec_scale] * 4)
         real('environment_map_specular_contribution', [env] * 4)
         if 'albedo_blend' in mcc_reals: real('albedo_specular_tint_blend', mcc_reals['albedo_blend'])
         note('cook_torrance drawn as two_lobe_phong (lobes from roughness and fresnel colour)', (ref[1], round(power, 1)))
+
+    def material_texture_means(self, ref, mt):
+        """(r, g, b, a) means of MCC shader `ref`'s material texture when its use_material_texture switch is on, or None"""
+        if ref not in self.conv.mcc.index: return None
+        src = self.conv.mcc.read_tag(self.conv.mcc.index[ref])
+        spp = next((p for p in src['ShaderProperties'] if p['Template'] == mt), None)
+        if spp is None: return None
+        mtree = self.template_tree(mt, 'mcc')
+        bn = [x['Name'] for x in mtree['BooleanParameterNames']]
+        if 'use_material_texture' not in bn or not (spp['BooleanConstants'] >> bn.index('use_material_texture')) & 1:
+            return None
+        tn = [x['Name'] for x in mtree['TextureParameterNames']]
+        if 'material_texture' not in tn or tn.index('material_texture') >= len(spp['TextureConstants']): return None
+        b = spp['TextureConstants'][tn.index('material_texture')].get('Bitmap')
+        top = self.conv.glow._top(tuple(b)) if b else None
+        if top is None: return None
+        return [float(x) for x in top[1].reshape(-1, top[1].shape[-1]).mean(0)[:4]]
 
     NEUTRAL_DETAIL = ('bitm', 'shaders\\default_bitmaps\\bitmaps\\default_detail')
 

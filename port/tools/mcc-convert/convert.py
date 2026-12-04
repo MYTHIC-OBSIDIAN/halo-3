@@ -909,6 +909,7 @@ class Converter:
         return self.WIDTHS[vt] if vt < len(self.WIDTHS) else 4
 
     # objects MCC's scenario places that Halo Online's (ElDewrito's) own scenario for the map does not have
+    EFFECT_SCENERY_FIRST = {'s3d_avalanche': 'av_mancannon'}
     NOT_IN_HALO_ONLINE = {
         # Reactor's electric arc from the broken pipes to the man cannon (effect scenery driving a light volume):
         # ElDewrito's tags have neither this effect scenery nor its effect
@@ -929,15 +930,18 @@ class Converter:
                 if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
                     note('palette entry left empty (not in Halo Online)', e['Object'][1])
                     e['Object'] = None
-        # DIAGNOSTIC ONLY (MCC_DEBUG_EFSC_FIRST=name): effect scenery of this palette entry placed (created) first
-        first = os.environ.get('MCC_DEBUG_EFSC_FIRST')
+        # effect scenery of this palette entry placed (created) first. Diamondback's man cannon trails: the first three
+        # of the eight created, wherever they stand (swapping places moved the missing trails), showed no trail when
+        # created after the map's 74 other effect scenery; created first, all eight do. (MCC_DEBUG_EFSC_FIRST=name: any
+        # map, testing.)
+        first = os.environ.get('MCC_DEBUG_EFSC_FIRST') or self.EFFECT_SCENERY_FIRST.get(ref[1].rpartition('\\')[2])
         if first:
             pal = t.get('EffectSceneryPalette', [])
             is_first = lambda e: 0 <= e['PaletteIndex'] < len(pal) and pal[e['PaletteIndex']]['Object'] and \
                 pal[e['PaletteIndex']]['Object'][1].rpartition('\\')[2] == first
             es = t.get('EffectScenery', [])
             t['EffectScenery'] = [e for e in es if is_first(e)] + [e for e in es if not is_first(e)]
-            note('DEBUG effect scenery placed first', (first, sum(1 for e in es if is_first(e))))
+            note('effect scenery placed first', (first, sum(1 for e in es if is_first(e))))
         # DIAGNOSTIC ONLY (MCC_DEBUG_SWAP_EFSC=a:b,c:d): effect scenery a and b trade places (position and rotation), so
         # objects created in another order stand where the others stood
         for pair in [x for x in os.environ.get('MCC_DEBUG_SWAP_EFSC', '').split(',') if x]:
