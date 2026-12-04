@@ -219,6 +219,13 @@ class ShaderMapper:
                 if nm in hn and hn.index(nm) < len(pp['RealConstants']):
                     pp['RealConstants'][hn.index(nm)]['Values'] = [1.0, 0.0, 0.0, 1.0]
                     note('DEBUG card tinted red', (ref[1], nm))
+            # DIAGNOSTIC ONLY (MCC_DEBUG_NOENV=name,name): no environment-map reflection on these shaders
+            noenv = [x for x in os.environ.get('MCC_DEBUG_NOENV', '').split(',') if x]
+            if noenv and ref[1].rpartition('\\')[2] in noenv:
+                hn = names(htree, 'RealParameterNames')
+                if 'environment_map_specular_contribution' in hn and hn.index('environment_map_specular_contribution') < len(pp['RealConstants']):
+                    pp['RealConstants'][hn.index('environment_map_specular_contribution')]['Values'] = [0.0, 0.0, 0.0, 0.0]
+                    note('DEBUG environment reflection off', ref[1])
             if hide and ref[1].rpartition('\\')[2] in hide:
                 # albedo colour 0 (alpha-blended: transparent; additive: black) and no self-illumination
                 hn = names(htree, 'RealParameterNames')
