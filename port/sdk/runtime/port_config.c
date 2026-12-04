@@ -663,9 +663,10 @@ static void parse(const char *text, config_size size)
             }
             const int setting = setting_of(section, name, name_length);
             char normal[PORT_CONFIG_VALUE];
-            if (setting < 0 && section == k_section_bindings && name_length > 6 &&
-                __builtin_memcmp(name, "forge_", 6) == 0)
-                ; // an earlier build's Forge bindings, whose defaults the monitor_* ones replace: kept, unread
+            if (setting < 0 && section == k_section_bindings &&
+                ((name_length > 6 && __builtin_memcmp(name, "forge_", 6) == 0) ||
+                 (name_length > 8 && __builtin_memcmp(name, "monitor_", 8) == 0)))
+                ; // earlier builds' Forge editor bindings: the monitor's keys are fixed now (kbm_context.c); kept, unread
             else if (setting < 0)
                 warn(g_config.path, line_number, "unknown key", name, name_length);
             else if (!normalize(setting, value, value_length, normal))

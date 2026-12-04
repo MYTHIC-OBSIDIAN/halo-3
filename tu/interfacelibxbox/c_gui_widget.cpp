@@ -691,6 +691,13 @@ extern "C" c_gui_widget *gui_widget_create_and_add_child_list_widget(c_gui_widge
 // (c_gui_list_item_widget::initialize copies them).
 static s_list_item_widget_block g_main_menu_extra_row;
 
+// PC: rows a list named `g_port_list_extra_rows_name` gets beyond its definition's, each one row's step below the
+// last (set while a screen builds its widgets: the Start Menu's PC settings panes, port/probe/extra/
+// start_menu_pc_settings.cpp).
+long g_port_list_extra_rows = 0;
+long g_port_list_extra_rows_name = -1;
+static s_list_item_widget_block g_port_list_extra_row[8];
+
 // @address 0x48a410 ?create_and_add_child_list_item_widgets@c_gui_widget@@QAAXPBUs_tag_block@@J@Z
 void c_gui_widget::create_and_add_child_list_item_widgets(const s_tag_block *list_items_block, long gui_skin_tag_index)
 {
@@ -712,10 +719,29 @@ void c_gui_widget::create_and_add_child_list_item_widgets(const s_tag_block *lis
             }
             item_count = 7;
         }
+        else if (g_port_list_extra_rows > 0 && m_name == g_port_list_extra_rows_name && item_count >= 2 && items != 0)
+        {
+            const long extra = g_port_list_extra_rows < 8 ? g_port_list_extra_rows : 8;
+            const s_list_item_widget_block &last = items[item_count - 1], &before = items[item_count - 2];
+            for (long e = 0; e < extra; e++)
+            {
+                g_port_list_extra_row[e] = last;
+                for (long r = 0; r < 2; r++)
+                {
+                    const short step = (short)(last.core.bounds[r].top - before.core.bounds[r].top);
+                    g_port_list_extra_row[e].core.bounds[r].top = (short)(last.core.bounds[r].top + step * (e + 1));
+                    if (last.core.bounds[r].bottom != 0)
+                        g_port_list_extra_row[e].core.bounds[r].bottom = (short)(last.core.bounds[r].bottom + step * (e + 1));
+                }
+            }
+            item_count += extra;
+        }
         for (long list_item_index = 0; list_item_index < item_count; list_item_index++)
         {
             const s_list_item_widget_block *list_item_block =
-                list_item_index < list_items_block->count ? &items[list_item_index] : &g_main_menu_extra_row;
+                list_item_index < list_items_block->count ? &items[list_item_index] :
+                g_port_list_extra_rows > 0 && m_name == g_port_list_extra_rows_name ?
+                    &g_port_list_extra_row[list_item_index - list_items_block->count] : &g_main_menu_extra_row;
             c_gui_screen_widget *parent_screen = get_parent_screen();
             c_gui_list_item_widget *list_item_widget = parent_screen ?
                 parent_screen->create_list_item_widget(list_item_block) :

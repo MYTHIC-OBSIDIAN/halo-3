@@ -23,6 +23,7 @@
 #include "port_start_menu_settings.h"
 #include "input/kbm_bindings.h"
 extern const s_tag_block *port_get_screen_widget_groups(long name);
+extern long g_port_list_extra_rows, g_port_list_extra_rows_name; // tu/interfacelibxbox/c_gui_widget.cpp
 
 namespace {
 const long k_look_inversion = 0x10114;
@@ -31,6 +32,8 @@ const long k_items = _start_menu_string_start_menu_items;
 const long k_label = _start_menu_string_display_name;
 const long k_hint = _start_menu_string_description;
 const long k_value = _string_id_value;
+// Rows the settings list shows beyond the retail Game Controls screen's, with its description moved down under them.
+const long k_extra_rows = 4;
 
 class c_pc_settings_data : public c_gui_ordered_data
 {
@@ -96,7 +99,11 @@ public:
     void reload_assets() override
     {
         m_core_definition.name = _start_menu_string_start_menu_settings_controls;
+        g_port_list_extra_rows = k_extra_rows;
+        g_port_list_extra_rows_name = k_items;
         c_gui_screen_widget::reload_assets();
+        g_port_list_extra_rows = 0;
+        g_port_list_extra_rows_name = -1;
         m_name = PORT_SETTINGS_PANE_ID + category;
     }
 
@@ -214,6 +221,7 @@ public:
         if (rows && group) {
             auto *help = static_cast<c_gui_text_widget *>(gui_widget_find_child_by_name(group, _gui_text_widget));
             if (help) {
+                move_below_rows(help);
                 help->definition.string_id = k_items;
                 help->definition.string_list = k_hint;
                 help->definition.core.flags = (help->definition.core.flags & ~0x100) | 0x80;
@@ -254,6 +262,33 @@ public:
     }
 
 private:
+    // The description under the list's last row (as far below it as the retail text sits below the seventh), once.
+    void move_below_rows(c_gui_widget *help)
+    {
+        const real_rectangle2d *first = nullptr, *second = nullptr;
+        long count = 0;
+        for (auto *item = list->get_children(); item; item = item->get_next()) {
+            if (item->get_type() != _gui_list_item_widget) continue;
+            const real_rectangle2d *bounds = &item->get_core_definition()->authored_bounds;
+            if (count == 0) first = bounds;
+            else if (count == 1) second = bounds;
+            count++;
+        }
+        if (count <= k_extra_rows + 1 || !first || !second) return;
+        const float step = second->y0 - first->y0;
+        auto *core = help->get_core_definition();
+        auto &bounds = core->authored_bounds;
+        if (step <= 0.0f || (help == moved_help && bounds.y0 == moved_y0)) return; // already moved
+        const float shift = step * (float)k_extra_rows;
+        bounds.y0 += shift;
+        bounds.y1 += shift;
+        moved_help = help;
+        moved_y0 = bounds.y0;
+        core->current_bounds = bounds;
+        scale_and_position_rectangle_for_display_resolution(_gui_text_widget, &core->current_bounds,
+            static_cast<e_widget_anchoring>(core->unknown));
+    }
+
     void add_scroll_indicators()
     {
         // The Emblem picker has Start Menu's vertical scroll arrow art and animations.
@@ -311,6 +346,8 @@ private:
     int category;
     c_pc_settings_data *rows = nullptr;
     c_gui_list_widget *list = nullptr;
+    c_gui_widget *moved_help = nullptr; // move_below_rows's description, at moved_y0
+    float moved_y0 = 0.0f;
 };
 }
 

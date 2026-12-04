@@ -109,18 +109,7 @@ int port_kbm_codes_overlap(int a, int b);
     X(DPAD_LEFT, "dpad_left", "D-Pad Left", "left", "left")                                                         \
     X(DPAD_RIGHT, "dpad_right", "D-Pad Right", "right", "right")                                                    \
     X(SCOREBOARD, "scoreboard", "Scoreboard", "1", "tab")                                                         \
-    X(PAUSE, "pause", "Pause Menu", "escape", "escape")                                                             \
-    X(FORGE_GRAB, "monitor_grab", "Forge: Drop / Pick Up", "mouse_left", "mouse_left")                                \
-    X(FORGE_MANIPULATE, "monitor_manipulate", "Forge: Manipulate Object", "mouse_right", "mouse_right")               \
-    X(FORGE_ROTATE, "monitor_rotate", "Forge: Rotate / Release (hold)", "r", "r")                                     \
-    X(FORGE_DELETE, "monitor_delete", "Forge: Delete", "delete, backspace", "delete, backspace")                      \
-    X(FORGE_ITEM_MENU, "monitor_item_menu", "Forge: Item Menu", "x", "x")                                             \
-    X(FORGE_FLY_UP, "monitor_fly_up", "Forge: Fly Up", "space", "space")                                              \
-    X(FORGE_FLY_DOWN, "monitor_fly_down", "Forge: Fly Down", "lctrl", "lctrl")                                        \
-    X(FORGE_THRUST, "monitor_boost", "Forge: Boost", "lshift", "lshift")                                              \
-    X(FORGE_PRECISION, "monitor_precision", "Forge: Precision Movement", "lalt", "lalt")                              \
-    X(FORGE_ROTATION_LOCK, "monitor_rotation_lock", "Forge: Rotation Lock", "z", "z")                                 \
-    X(FORGE_REPEAT, "monitor_repeat", "Forge: Repeat Placement", "insert", "insert")
+    X(PAUSE, "pause", "Pause Menu", "escape", "escape")
 
 enum port_kbm_action {
 #define PORT_KBM_ENUM(id, key, label, modern, classic) PORT_KBM_##id,
@@ -184,9 +173,7 @@ enum port_halo_action {
 #define PORT_KBM_CONTEXT_DUAL 0x2u        // dual wielding
 #define PORT_KBM_CONTEXT_SEAT 0x4u        // in a vehicle's seat, no weapon in hand (driving, a turret)
 #define PORT_KBM_CONTEXT_SEAT_ARMED 0x8u  // in a seat with a weapon in hand (a passenger's)
-#define PORT_KBM_CONTEXT_EDITOR 0x10u     // Forge's editor mode: the player is the monitor (the Forge bindings)
-#define PORT_KBM_CONTEXT_PLAYER 0xfu      // any of the player's (not the monitor's)
-#define PORT_KBM_CONTEXT_ALL 0x1fu
+#define PORT_KBM_CONTEXT_ALL 0xfu
 
 // How a binding presses Halo 3's actions (port_kbm_action_role).
 enum port_kbm_role {
@@ -203,7 +190,7 @@ enum port_kbm_role {
 unsigned long port_kbm_action_halo(int action);
 unsigned port_kbm_action_contexts(int action);
 int port_kbm_action_role(int action);
-unsigned port_kbm_action_controller_button(int action);
+unsigned short port_kbm_action_controller_button(int action);
 // Two actions may share an input: they never apply in the same context.
 int port_kbm_compatible(int a, int b);
 

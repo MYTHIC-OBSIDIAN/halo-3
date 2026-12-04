@@ -141,7 +141,7 @@ static const struct {
 static const struct {
     unsigned long halo;
     unsigned char contexts, role;
-    unsigned controller_button; // PORT_XINPUT_*, or the KBM translator's own k_kbm_* (kbm_context.h)
+    unsigned short controller_button;
 } k_meaning[PORT_KBM_ACTION_COUNT] = {
     [PORT_KBM_MOVE_FORWARD] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_AXIS, 0 },
     [PORT_KBM_MOVE_BACK] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_AXIS, 0 },
@@ -149,16 +149,16 @@ static const struct {
     [PORT_KBM_MOVE_RIGHT] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_AXIS, 0 },
     [PORT_KBM_JUMP] = { HALO(PORT_HALO_JUMP) | HALO(PORT_HALO_ACCEPT) | HALO(PORT_HALO_SKIP_CINEMATIC) |
                             HALO(PORT_HALO_RISE),
-                        PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_CROUCH] = { HALO(PORT_HALO_CROUCH) | HALO(PORT_HALO_DESCEND), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON,
+                        PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_CROUCH] = { HALO(PORT_HALO_CROUCH) | HALO(PORT_HALO_DESCEND), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON,
                           0 },
-    [PORT_KBM_FIRE] = { HALO(PORT_HALO_FIRE), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_FIRE] = { HALO(PORT_HALO_FIRE), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_ZOOM] = { HALO(PORT_HALO_ZOOM),
                         PORT_KBM_CONTEXT_FOOT | PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED,
                         PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_FIRE_LEFT] = { HALO(PORT_HALO_FIRE_LEFT), PORT_KBM_CONTEXT_DUAL, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_MELEE] = { HALO(PORT_HALO_MELEE) | HALO(PORT_HALO_MELEE_FIRE) | HALO(PORT_HALO_CANCEL),
-                         PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
+                         PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_THROW_GRENADE] = { HALO(PORT_HALO_THROW_GRENADE),
                                  PORT_KBM_CONTEXT_FOOT | PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED,
                                  PORT_KBM_ROLE_BUTTON, 0 },
@@ -166,12 +166,12 @@ static const struct {
     [PORT_KBM_RELOAD] = { HALO(PORT_HALO_ACTION_RELOAD),
                           PORT_KBM_CONTEXT_FOOT | PORT_KBM_CONTEXT_DUAL | PORT_KBM_CONTEXT_SEAT_ARMED,
                           PORT_KBM_ROLE_TAP, 0 },
-    [PORT_KBM_ACTION] = { HALO(PORT_HALO_ACTION_RELOAD), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_USE_EQUIPMENT] = { HALO(PORT_HALO_USE_EQUIPMENT), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_SWITCH_WEAPON] = { HALO(PORT_HALO_SWITCH_WEAPON), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_ACTION] = { HALO(PORT_HALO_ACTION_RELOAD), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_USE_EQUIPMENT] = { HALO(PORT_HALO_USE_EQUIPMENT), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_SWITCH_WEAPON] = { HALO(PORT_HALO_SWITCH_WEAPON), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_SWITCH_GRENADE] = { HALO(PORT_HALO_SWITCH_GRENADE) | HALO(PORT_HALO_ACTION_RELOAD_LEFT),
-                                  PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_FLASHLIGHT] = { HALO(PORT_HALO_FLASHLIGHT), PORT_KBM_CONTEXT_PLAYER, PORT_KBM_ROLE_BUTTON, 0 },
+                                  PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
+    [PORT_KBM_FLASHLIGHT] = { HALO(PORT_HALO_FLASHLIGHT), PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_VEHICLE_BOOST] = { HALO(PORT_HALO_FIRE_LEFT), PORT_KBM_CONTEXT_SEAT | PORT_KBM_CONTEXT_SEAT_ARMED,
                                  PORT_KBM_ROLE_BUTTON, 0 },
     [PORT_KBM_DPAD_UP] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_DPAD_UP },
@@ -180,20 +180,6 @@ static const struct {
     [PORT_KBM_DPAD_RIGHT] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_DPAD_RIGHT },
     [PORT_KBM_SCOREBOARD] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_BACK },
     [PORT_KBM_PAUSE] = { 0, PORT_KBM_CONTEXT_ALL, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_START },
-    // Forge's editor mode (the monitor): the sandbox editor reads the controller's own buttons for grabbing (A),
-    // rotating (B), deleting (Y) and the item menu (X) (game_engine_sandbox.cpp: input_states[...].buttons), so those
-    // bindings press them; flying and the triggers are the monitor's game actions
-    [PORT_KBM_FORGE_GRAB] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_A },
-    [PORT_KBM_FORGE_MANIPULATE] = { HALO(PORT_HALO_FIRE), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_FORGE_ROTATE] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_B },
-    [PORT_KBM_FORGE_DELETE] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_Y },
-    [PORT_KBM_FORGE_ITEM_MENU] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, PORT_XINPUT_X },
-    [PORT_KBM_FORGE_FLY_UP] = { HALO(PORT_HALO_RISE), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_FORGE_FLY_DOWN] = { HALO(PORT_HALO_DESCEND), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, 0 },
-    [PORT_KBM_FORGE_THRUST] = { HALO(PORT_HALO_FIRE_LEFT), PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_BUTTON, k_kbm_boost },
-    [PORT_KBM_FORGE_PRECISION] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_precision },
-    [PORT_KBM_FORGE_ROTATION_LOCK] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_rotation_lock },
-    [PORT_KBM_FORGE_REPEAT] = { 0, PORT_KBM_CONTEXT_EDITOR, PORT_KBM_ROLE_CONTROLLER, k_kbm_repeat_placement },
 };
 
 static int valid_action(int action) { return action >= 0 && action < PORT_KBM_ACTION_COUNT; }
@@ -234,7 +220,7 @@ unsigned long port_kbm_action_halo(int action) { return valid_action(action) ? k
 unsigned port_kbm_action_contexts(int action) { return valid_action(action) ? k_meaning[action].contexts : 0; }
 int port_kbm_action_role(int action) { return valid_action(action) ? k_meaning[action].role : PORT_KBM_ROLE_BUTTON; }
 
-unsigned port_kbm_action_controller_button(int action)
+unsigned short port_kbm_action_controller_button(int action)
 {
     return valid_action(action) ? k_meaning[action].controller_button : 0;
 }

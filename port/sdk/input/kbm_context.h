@@ -21,7 +21,7 @@ enum {
 
 typedef struct port_kbm_mapping {
     unsigned controls, actions, hold;
-    unsigned long long bindings; // active PORT_KBM_* actions (a bit each) after fixed-key overrides
+    unsigned bindings; // active PORT_KBM_* actions after fixed-key overrides
 } port_kbm_mapping;
 
 static inline int port_kbm_menu_context(enum e_kbm_context context)
