@@ -411,8 +411,8 @@ frag_coord_var :: proc(t: ^T) -> u32 {
 
 // A soft-faded card (MCC's soft fade, which the 360's templates lack; abi.odin SOFT_Z_*): with pixel constant SOFT_Z_REG
 // set (w = SOFT_Z_ALPHA or SOFT_Z_RGB, x = range above 0), every colour output's alpha (and rgb for SOFT_Z_RGB: additive
-// cards) is multiplied by saturate(scene w * range), as Halo Online's shaders compute it (they pass the card's own depth
-// as 0): the card fades where what lies behind it is within 1 / range of the camera. The fragment's w is 1 / gl_FragCoord.w; the scene's comes from the depth at the same guest pixel (fetch
+// cards) is multiplied by saturate((scene w - fragment w) * range), the card fading out as the geometry behind it comes
+// closer. The fragment's w is 1 / gl_FragCoord.w; the scene's comes from the depth at the same guest pixel (fetch
 // constant SOFT_Z_FETCH), through the difference from the fragment's own depth (gl_FragCoord.z).
 @(private)
 soft_z :: proc(t: ^T) {
@@ -460,9 +460,8 @@ soft_z :: proc(t: ^T) {
 	inv_scene := arith(b, .FAdd, t.t_f, inv_frag, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, depth, extract(b, t.t_f, pos, 2)), extract(b, t.t_f, sz, 1)))
 	far := op1(b, .FOrdLessThanEqual, t.t_b, inv_scene, const_f32(b, 0))
 	scene_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), inv_scene)
-	// Halo Online's own shaders pass the card's depth as 0 (TagTool's regenerated ones, with their fixes, pass its w): the
-	// fade is saturate(scene w * range), the distance of what lies behind the card from the camera, not from the card
-	s := ext(b, t.t_f, .NClamp, arith(b, .FMul, t.t_f, scene_w, rng), const_f32(b, 0), const_f32(b, 1))
+	frag_w := arith(b, .FDiv, t.t_f, const_f32(b, 1), inv_frag)
+	s := ext(b, t.t_f, .NClamp, arith(b, .FMul, t.t_f, arith(b, .FSub, t.t_f, scene_w, frag_w), rng), const_f32(b, 0), const_f32(b, 1))
 	s = select(b, t.t_f, far, const_f32(b, 1), s)
 	// the soft fresnel (power sz.z, below 0 none): pow(smoothstep(|N.V|), power), Halo Online's, with the card's normal
 	// from 1 / w, a linear function of the view direction (x', y', 1) across a flat card (SOFT_Z_VIEW_REG maps the guest

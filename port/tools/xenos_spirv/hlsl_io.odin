@@ -222,7 +222,7 @@ hl_vfetch_decode_fn :: proc(h: ^H) {
 
 // ---- texture fetch ----
 
-// io.odin soft_z: a soft-faded card's colour outputs fade by saturate(scene w * range), with pixel
+// io.odin soft_z: a soft-faded card's colour outputs fade by saturate((scene w - fragment w) * range), with pixel
 // constant SOFT_Z_REG as the engine set it (read directly: a literal def of the register does not replace it)
 @(private)
 hl_soft_z :: proc(h: ^H) {
@@ -243,8 +243,7 @@ hl_soft_z :: proc(h: ^H) {
 	// SV_Position.w is the fragment's w itself (gl_FragCoord.w its reciprocal)
 	frag_w := hl_tmp(h, "float", fmt.tprintf("%s.w", pos))
 	inv_scene := hl_tmp(h, "float", fmt.tprintf("(1.0 / %s) + ((%s - %s.z) * %s.y)", frag_w, depth, pos, sz))
-	// Halo Online's fade: saturate(scene w * range) (its shaders pass the card's own depth as 0)
-	s := hl_tmp(h, "float", fmt.tprintf("(%s <= 0.0) ? 1.0 : saturate((1.0 / %s) * %s.x)", inv_scene, inv_scene, sz))
+	s := hl_tmp(h, "float", fmt.tprintf("(%s <= 0.0) ? 1.0 : saturate(((1.0 / %s) - %s) * %s.x)", inv_scene, inv_scene, frag_w, sz))
 	// io.odin soft_z: the soft fresnel from 1 / w's gradient across the card
 	kv := hl_tmp(h, "float4", fmt.tprintf("xe_c[%d]", SOFT_Z_VIEW_REG))
 	inv := hl_tmp(h, "float", fmt.tprintf("1.0 / %s", frag_w))
