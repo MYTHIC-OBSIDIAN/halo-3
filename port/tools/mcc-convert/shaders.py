@@ -205,12 +205,19 @@ class ShaderMapper:
             # DIAGNOSTIC ONLY (MCC_DEBUG_HIDE=name,name): an alpha-blended card drawn fully transparent, to find which
             # card forms something on screen
             hide = [x for x in os.environ.get('MCC_DEBUG_HIDE', '').split(',') if x]
+            # MCC_DEBUG_HIDE_SOFT=path: every soft-faded card under that tag path hidden as well
+            soft_path = os.environ.get('MCC_DEBUG_HIDE_SOFT')
+            if soft_path and soft_path in ref[1]:
+                mbn = names(mtree, 'BooleanParameterNames')
+                if 'use_soft_z' in mbn and (pp['BooleanConstants'] >> mbn.index('use_soft_z')) & 1:
+                    hide = hide + [ref[1].rpartition('\\')[2]]
             if hide and ref[1].rpartition('\\')[2] in hide:
+                # albedo colour 0 (alpha-blended: transparent; additive: black) and no self-illumination
                 hn = names(htree, 'RealParameterNames')
-                if 'albedo_color' in hn and hn.index('albedo_color') < len(pp['RealConstants']):
-                    v = pp['RealConstants'][hn.index('albedo_color')]['Values']
-                    pp['RealConstants'][hn.index('albedo_color')]['Values'] = [v[0], v[1], v[2], 0.0]
-                    note('DEBUG card hidden', ref[1])
+                for nm in ('albedo_color', 'self_illum_intensity'):
+                    if nm in hn and hn.index(nm) < len(pp['RealConstants']):
+                        pp['RealConstants'][hn.index(nm)]['Values'] = [0.0, 0.0, 0.0, 0.0]
+                note('DEBUG card hidden', ref[1])
             # booleans: a bit per name
             mb, hb = names(mtree, 'BooleanParameterNames'), names(htree, 'BooleanParameterNames')
             bits = 0

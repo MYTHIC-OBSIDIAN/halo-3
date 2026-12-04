@@ -652,6 +652,14 @@ class Converter:
         self.geometry(ref, t['Geometry'])
         return t
 
+    def mcc_skya(self, ref, t):
+        # DIAGNOSTIC ONLY (MCC_NO_PATCHY_FOG=1): every atmosphere setting without its patchy fog sheets
+        if os.environ.get('MCC_NO_PATCHY_FOG'):
+            for s in t.get('AtmosphereSettings', []):
+                s['Flags'] &= ~4
+            note('DEBUG patchy fog off', ref[1])
+        return t
+
     def mcc_decs(self, ref, t):
         self.drop_mcc_resources(ref, t)
         return t
