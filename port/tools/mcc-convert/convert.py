@@ -141,7 +141,6 @@ class Converter:
         scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
         self.scenario = scn
         self.sky_bitmaps = self.find_sky_bitmaps(scn)
-        self.sky_methods()     # before any conversion rewrites the trees it reads
         # per-bitmap caps above 512 that fit this map's memory budget (texbudget.py)
         caps = '/home/claude/mcc/texcaps/%s.json' % scn[1].split('\\')[-1]
         self.texture_caps = json.load(open(caps)) if os.path.exists(caps) else {}
@@ -653,22 +652,6 @@ class Converter:
         self.geometry(ref, t['Geometry'])
         return t
 
-    def sky_methods(self):
-        """the render methods of the scenario's sky objects' render models (MCC refs)"""
-        if getattr(self, '_sky_methods', None) is None:
-            out = set()
-            scn = self.mcc.read_tag(self.mcc.index[self.scenario])
-            for sk in scn.get('SkyReferences', []):
-                try:
-                    obj = self.mcc.read_tag(self.mcc.index[sk['SkyObject']])
-                    hlmt = self.mcc.read_tag(self.mcc.index[obj['Model']])
-                    mode = self.mcc.read_tag(self.mcc.index[hlmt['RenderModel']])
-                except (KeyError, TypeError):
-                    continue
-                out |= {tuple(m['RenderMethod']) for m in mode.get('Materials', []) if m.get('RenderMethod')}
-            self._sky_methods = out
-        return self._sky_methods
-
     def mcc_skya(self, ref, t):
         # DIAGNOSTIC ONLY (MCC_NO_PATCHY_FOG=1): every atmosphere setting without its patchy fog sheets
         if os.environ.get('MCC_NO_PATCHY_FOG'):
@@ -694,9 +677,9 @@ class Converter:
 
     def atmosphere_by_name(self, ref, t):
         """DIAGNOSTIC ONLY (MCC_ATMOSPHERE_BY_NAME=1): each BSP atmosphere palette entry takes the atmosphere setting of
-        its name, none (no distance fog in its clusters) when no setting has that name. Halo Online (ElDewrito) keeps the
-        stored indices, as Halo 3 does: by name Sky Bridge ('rain'/'indoor' name no setting) lost its fog and its city
-        floor glared, where ElDewrito's lies dark under the fog."""
+        its name, none (no distance fog in its clusters) when no setting has that name. The stored index is kept, as Halo
+        3 keeps it: by name Sky Bridge and Icebox ('rain'/'indoor', 'snow_heavy'/'snow_light' name no setting) lost
+        their fog and Sky Bridge's city floor glared."""
         scn = self.mcc.read_tag(self.mcc.index[self.scenario])
         sky = scn.get('SkyParameters')
         if not sky or sky not in self.mcc.index: return
@@ -836,18 +819,18 @@ class Converter:
         if not (flags & 1) or (flags & 4): return 4
         return self.WIDTHS[vt] if vt < len(self.WIDTHS) else 4
 
-    # objects MCC's scenario places that Halo Online's (ElDewrito's) own scenario for the map has no palette entry for
+    # objects MCC's scenario places that Halo Online's (ElDewrito's) own scenario for the map does not have
     NOT_IN_HALO_ONLINE = {
-        # the core's lightning arcs (a machine with bolt meshes, a light and a crackle loop): ElDewrito's Reactor has
-        # the machine tag but never places it, so no arcs jump from the broken pipes to the core's rim there
-        ('mach', 'objects\\levels\\multi\\s3d_reactor\\reactor_lightnings\\reactor_lightnings'),
+        # Reactor's electric arc from the broken pipes to the man cannon (effect scenery driving a light volume):
+        # ElDewrito's tags have neither this effect scenery nor its effect
+        ('efsc', 'levels\\multi\\s3d_reactor\\fx\\mancannon\\mancannon'),
     }
 
     def mcc_scnr(self, ref, t):
-        for pal in ('MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
+        for pal in ('EffectSceneryPalette', 'MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
             for e in t.get(pal, []):
                 if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
-                    note('palette entry left empty (Halo Online never places it)', e['Object'][1])
+                    note('palette entry left empty (not in Halo Online)', e['Object'][1])
                     e['Object'] = None
         fmap, fname, gmap = self.hs_tables()
         self.late = []
