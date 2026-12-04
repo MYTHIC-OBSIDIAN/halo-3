@@ -212,13 +212,20 @@ class ShaderMapper:
                 if 'use_soft_z' in mbn and (pp['BooleanConstants'] >> mbn.index('use_soft_z')) & 1:
                     hide = hide + [ref[1].rpartition('\\')[2]]
             # DIAGNOSTIC ONLY (MCC_DEBUG_TINT=name,name): a card's self-illumination pure red, its alpha left alone
-            tint = [x for x in os.environ.get('MCC_DEBUG_TINT', '').split(',') if x]
-            if tint and ref[1].rpartition('\\')[2] in tint:
+            # name:colour (red, green, blue, yellow, magenta, cyan; red when none)
+            COL = {'red': [1, 0, 0], 'green': [0, 1, 0], 'blue': [0, 0, 1], 'yellow': [1, 1, 0], 'magenta': [1, 0, 1],
+                   'cyan': [0, 1, 1]}
+            tint = dict((x.split(':') + ['red'])[:2] for x in os.environ.get('MCC_DEBUG_TINT', '').split(',') if x)
+            if ref[1].rpartition('\\')[2] in tint:
                 hn = names(htree, 'RealParameterNames')
                 nm = 'self_illum_color' if 'self_illum_color' in hn else 'albedo_color'
                 if nm in hn and hn.index(nm) < len(pp['RealConstants']):
-                    pp['RealConstants'][hn.index(nm)]['Values'] = [1.0, 0.0, 0.0, 1.0]
-                    note('DEBUG card tinted red', (ref[1], nm))
+                    v = pp['RealConstants'][hn.index(nm)]['Values']
+                    pp['RealConstants'][hn.index(nm)]['Values'] = [float(c) for c in COL[tint[ref[1].rpartition('\\')[2]]]] + [v[3]]
+                    if nm == 'self_illum_color' and 'self_illum_intensity' in hn:
+                        iv = pp['RealConstants'][hn.index('self_illum_intensity')]['Values']
+                        pp['RealConstants'][hn.index('self_illum_intensity')]['Values'] = [max(x, 4.0) for x in iv]
+                    note('DEBUG card tinted', (ref[1], nm, tint[ref[1].rpartition('\\')[2]]))
             # DIAGNOSTIC ONLY (MCC_DEBUG_NOENV=name,name): no environment-map reflection on these shaders
             noenv = [x for x in os.environ.get('MCC_DEBUG_NOENV', '').split(',') if x]
             if noenv and ref[1].rpartition('\\')[2] in noenv:
