@@ -929,6 +929,15 @@ class Converter:
                 if e.get('Object') and tuple(e['Object']) in self.NOT_IN_HALO_ONLINE:
                     note('palette entry left empty (not in Halo Online)', e['Object'][1])
                     e['Object'] = None
+        # DIAGNOSTIC ONLY (MCC_DEBUG_EFSC_FIRST=name): effect scenery of this palette entry placed (created) first
+        first = os.environ.get('MCC_DEBUG_EFSC_FIRST')
+        if first:
+            pal = t.get('EffectSceneryPalette', [])
+            is_first = lambda e: 0 <= e['PaletteIndex'] < len(pal) and pal[e['PaletteIndex']]['Object'] and \
+                pal[e['PaletteIndex']]['Object'][1].rpartition('\\')[2] == first
+            es = t.get('EffectScenery', [])
+            t['EffectScenery'] = [e for e in es if is_first(e)] + [e for e in es if not is_first(e)]
+            note('DEBUG effect scenery placed first', (first, sum(1 for e in es if is_first(e))))
         # DIAGNOSTIC ONLY (MCC_DEBUG_SWAP_EFSC=a:b,c:d): effect scenery a and b trade places (position and rotation), so
         # objects created in another order stand where the others stood
         for pair in [x for x in os.environ.get('MCC_DEBUG_SWAP_EFSC', '').split(',') if x]:

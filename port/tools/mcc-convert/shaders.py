@@ -33,10 +33,13 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
 # map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
 ENVIRONMENT_LOSS_COST = 3
-# dropping a multiplying shader's alpha test draws the cut-out parts as solid quads: Sky Bridge's container decals (alpha tested, double
-# multiply, which no 360 template has with an alpha test) showed black boxes round every letter. Kept, at the cost of
-# another blend mode (alpha blend)
-ALPHA_TEST_LOSS_COST = 15
+# shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal
+# (alpha tested, double multiply, which no 360 template has with an alpha test) drew black boxes round every letter;
+# it keeps its alpha test, drawn opaque, as ElDewrito shows it. (Sky Bridge's other decals of the same template stay
+# with the nearest.)
+SHADER_TEMPLATE_OVERRIDE = {
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_2_1_2_0_0_0_0',
+}
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
 # _up_vector_plus_heightmap -> diffuse_plus_specular, diffuse_plus_two_detail -> diffuse_only
@@ -120,8 +123,6 @@ class ShaderMapper:
                         want = (head[0], SHADER_BUMP_NEAREST[head[1]]) + tuple(head[2:])
                     d = sum(weights[i] for i in range(ncat) if c[i] != want[i]) + sum(1 for x in tail if x)
                     if base.endswith('shader_templates') and head[5] != 0 and c[5] == 0: d += ENVIRONMENT_LOSS_COST
-                    if base.endswith('shader_templates') and head[2] == 1 and c[2] == 0 and head[7] in (2, 4):
-                        d += ALPHA_TEST_LOSS_COST
                     if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
                 elif base.endswith('terrain_templates'):
                     near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))
@@ -216,6 +217,11 @@ class ShaderMapper:
                     self.conv.add(ref360, '360:' + self.conv.S.where[ref360])
                 t['BaseRenderMethod'] = ('rmdf', 'shaders\\shader')
                 note('halogram drawn with a 360 shader template', (ref[1], mt[1].rpartition('\\')[2], ht[1].rpartition('\\')[2]))
+            elif ref[1] in SHADER_TEMPLATE_OVERRIDE and ('rmt2', SHADER_TEMPLATE_OVERRIDE[ref[1]]) in self.conv.S.where:
+                ht = ('rmt2', SHADER_TEMPLATE_OVERRIDE[ref[1]])
+                if ht not in self.conv.origin:
+                    self.conv.add(ht, '360:' + self.conv.S.where[ht])
+                note('shader template chosen for this shader', (ref[1], ht[1].rpartition('\\')[2]))
             else:
                 ht = self.template_for(mt)
             if ht is None:
