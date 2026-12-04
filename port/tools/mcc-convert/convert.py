@@ -942,6 +942,26 @@ class Converter:
     # glow (asked for, 2026-12-04). Done with the 360's own override: OverrideNearFade, the override 0.
     EFFECT_NEAR_FADE_OFF = {('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'))}
 
+    # (map, effect, particle): how many times brighter its emitter's alpha. Diamondback's dripping pipe: MCC shows a
+    # bright spray of water at the top of the drip (water_spray, alpha at most 0.03 a particle, ldr_only); the 360 draws
+    # the same data as a faint glow (asked for, 2026-12-04: a visual match to MCC, not the data as it is)
+    EFFECT_PARTICLE_ALPHA_SCALE = {
+        ('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'),
+         ('prt3', 'levels\\solo\\010_jungle\\fx\\waterfall_stream\\particles\\water_spray')): 6.0}
+
+    @staticmethod
+    def scale_particle_alpha(em, k):
+        """an emitter's alpha property times k: the function's range (CPU) and the GPU copy of that function"""
+        prop = em['ParticleAlpha']; d = bytearray(prop['Function']['Data'])
+        lo, hi = struct.unpack_from('>ff', d, 4)
+        struct.pack_into('>ff', d, 4, min(1.0, lo * k), min(1.0, hi * k))
+        prop['Function']['Data'] = bytes(d)
+        n = 0
+        for f in em.get('RuntimeMGpu', {}).get('Functions', []):
+            if abs(f['RangeMin'] - lo) < 1e-6 and abs(f['RangeMax'] - hi) < 1e-6 and (lo or hi):
+                f['RangeMin'], f['RangeMax'] = min(1.0, lo * k), min(1.0, hi * k); n += 1
+        return lo, hi, n
+
     def mcc_effe(self, ref, t):
         for (mp, eref), (pref, twin) in self.EFFECT_PARTICLE_TWINS.items():
             if mp not in self.mcc_path or eref != ref: continue
@@ -953,6 +973,13 @@ class Converter:
                         q['Particle'] = twin
                         ev['ParticleSystems'].append(q)
                         note('particle system given a converted twin', (ref[1], twin[1]))
+        for (mp, eref, pref), k in self.EFFECT_PARTICLE_ALPHA_SCALE.items():
+            if mp not in self.mcc_path or eref != ref: continue
+            for ev in t.get('Events', []):
+                for ps in ev.get('ParticleSystems', []):
+                    if ps.get('Particle') is None or tuple(ps['Particle']) != pref: continue
+                    for em in ps['Emitters']:
+                        note('particle alpha scaled (to look as MCC draws it)', (ref[1], pref[1], k, self.scale_particle_alpha(em, k)))
         if any(mp in self.mcc_path and eref == ref for mp, eref in self.EFFECT_NEAR_FADE_OFF):
             for ev in t.get('Events', []):
                 for ps in ev.get('ParticleSystems', []):
