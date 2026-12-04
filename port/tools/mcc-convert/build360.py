@@ -56,6 +56,19 @@ def drop_top_levels(fmt, typ, w, h, depth, levels, primary, secondary, max_size)
     return w, h, depth, levels, primary, secondary
 
 
+def a16b16g16r16_to_a8r8g8b8(data):
+    """MCC A16B16G16R16 texels (bitmap format 28: R, G, B, A little-endian 16-bit) -> A8R8G8B8 (format 11: B, G, R, A
+    bytes), level for level. No retail map has format 28 and the port's Xenos 16_16_16_16 path lost its alpha: every
+    card textured with Sky Bridge's sly_clouds_r_01 (a soft round blob whose alpha fades the card to its edges: Sky
+    Bridge's fog sheet, Lockup's smoke sheets) drew as a flat slab with hard straight edges. 8 bits a channel keep the
+    blob."""
+    import numpy as np
+    if not data: return data
+    px = np.frombuffer(data[:len(data) // 8 * 8], '<u2').reshape(-1, 4).astype(np.uint32)
+    px8 = ((px * 255 + 32767) // 65535).astype(np.uint8)
+    return px8[:, [2, 1, 0, 3]].tobytes()
+
+
 def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZE):
     """MCC image + its resource -> (definition, fixups, root, primary bytes, secondary bytes); the image's size
     fields follow the levels kept"""
@@ -64,6 +77,9 @@ def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZ
     w, h = struct.unpack_from('<hh', mcc_definition, 0x28)
     depth, levels, typ, hires = struct.unpack_from('<BbBB', mcc_definition, 0x2c)
     primary, secondary = bytes(req[:psize]), bytes(opt[:ssize]) if ssize else b''
+    if img['Format'] == 28:
+        primary, secondary = a16b16g16r16_to_a8r8g8b8(primary), a16b16g16r16_to_a8r8g8b8(secondary)
+        img['Format'] = 11
     w0 = w
     w, h, depth, levels, primary, secondary = drop_top_levels(img['Format'], typ, w, h, depth, levels, primary,
                                                               secondary, max_size)

@@ -666,6 +666,22 @@ class Converter:
         if transform: tr = transform(tr)
         return tr
 
+    def atmosphere_by_name(self, ref, t):
+        """Each BSP atmosphere palette entry takes the atmosphere setting of its name, none (no distance fog in its
+        clusters) when no setting has that name, as Halo Online (ElDewrito) evidently matches them; Halo 3 trusts the
+        stored index. Sky Bridge's entries 'rain'/'indoor' name no setting (its are 'skybridge_outdoor' and
+        'skybridge_indoor'): by index its sky model's city floor, 1000-2700 units away, fogged to a flat plane with a
+        straight far edge, where ElDewrito shows the floor's lights; by name it matches ElDewrito. Icebox's
+        'snow_heavy'/'snow_light' name none either. MCC_ATMOSPHERE_BY_INDEX keeps the stored indices."""
+        scn = self.mcc.read_tag(self.mcc.index[self.scenario])
+        sky = scn.get('SkyParameters')
+        if not sky or sky not in self.mcc.index: return
+        names = [a['Name'] for a in self.mcc.read_tag(self.mcc.index[sky])['AtmosphereSettings']]
+        for e in t.get('AtmospherePalette', []):
+            old = e['AtmosphereSettingIndex']
+            e['AtmosphereSettingIndex'] = names.index(e['Name']) if e['Name'] in names else -1
+            note('atmosphere palette entry by name', (e['Name'], old, e['AtmosphereSettingIndex']))
+
     def mcc_sbsp(self, ref, t):
         # the collision: StructureBspTagResources (small collision BSPs only on the 360)
         def small(tr):
@@ -701,6 +717,8 @@ class Converter:
             if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
         t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
         self.glow.add_bsp(ref, t)
+        if not os.environ.get('MCC_ATMOSPHERE_BY_INDEX'):
+            self.atmosphere_by_name(ref, t)
         self.instance_cubemaps(ref, t)
         self.geometry(ref, t['DecoratorGeometry'])
         self.geometry(ref, t['Geometry'])
