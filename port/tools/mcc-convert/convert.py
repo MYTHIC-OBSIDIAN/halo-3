@@ -652,6 +652,22 @@ class Converter:
         self.geometry(ref, t['Geometry'])
         return t
 
+    def sky_methods(self):
+        """the render methods of the scenario's sky objects' render models (MCC refs)"""
+        if getattr(self, '_sky_methods', None) is None:
+            out = set()
+            scn = self.mcc.read_tag(self.mcc.index[self.scenario])
+            for sk in scn.get('SkyReferences', []):
+                try:
+                    obj = self.mcc.read_tag(self.mcc.index[sk['SkyObject']])
+                    hlmt = self.mcc.read_tag(self.mcc.index[obj['Model']])
+                    mode = self.mcc.read_tag(self.mcc.index[hlmt['RenderModel']])
+                except (KeyError, TypeError):
+                    continue
+                out |= {m['RenderMethod'] for m in mode.get('Materials', []) if m.get('RenderMethod')}
+            self._sky_methods = out
+        return self._sky_methods
+
     def mcc_skya(self, ref, t):
         # DIAGNOSTIC ONLY (MCC_NO_PATCHY_FOG=1): every atmosphere setting without its patchy fog sheets
         if os.environ.get('MCC_NO_PATCHY_FOG'):
@@ -676,12 +692,10 @@ class Converter:
         return tr
 
     def atmosphere_by_name(self, ref, t):
-        """Each BSP atmosphere palette entry takes the atmosphere setting of its name, none (no distance fog in its
-        clusters) when no setting has that name, as Halo Online (ElDewrito) evidently matches them; Halo 3 trusts the
-        stored index. Sky Bridge's entries 'rain'/'indoor' name no setting (its are 'skybridge_outdoor' and
-        'skybridge_indoor'): by index its sky model's city floor, 1000-2700 units away, fogged to a flat plane with a
-        straight far edge, where ElDewrito shows the floor's lights; by name it matches ElDewrito. Icebox's
-        'snow_heavy'/'snow_light' name none either. MCC_ATMOSPHERE_BY_INDEX keeps the stored indices."""
+        """DIAGNOSTIC ONLY (MCC_ATMOSPHERE_BY_NAME=1): each BSP atmosphere palette entry takes the atmosphere setting of
+        its name, none (no distance fog in its clusters) when no setting has that name. Halo Online (ElDewrito) keeps the
+        stored indices, as Halo 3 does: by name Sky Bridge ('rain'/'indoor' name no setting) lost its fog and its city
+        floor glared, where ElDewrito's lies dark under the fog."""
         scn = self.mcc.read_tag(self.mcc.index[self.scenario])
         sky = scn.get('SkyParameters')
         if not sky or sky not in self.mcc.index: return
@@ -726,7 +740,7 @@ class Converter:
             if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
         t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
         self.glow.add_bsp(ref, t)
-        if not os.environ.get('MCC_ATMOSPHERE_BY_INDEX'):
+        if os.environ.get('MCC_ATMOSPHERE_BY_NAME'):
             self.atmosphere_by_name(ref, t)
         self.instance_cubemaps(ref, t)
         self.geometry(ref, t['DecoratorGeometry'])

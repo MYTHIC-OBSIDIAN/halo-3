@@ -191,7 +191,7 @@ class ShaderMapper:
             self.chameleon_as_colour(ref, mt, ht, htree, pp, mcc_reals, note)
             self.albedo_colour_for_other_albedo(ref, mt, ht, htree, pp, note)
             self.distortion_only(ref, mt, ht, htree, pp, note)
-            self.soft_fade(ref, mt, ht, mtree, pp, mcc_reals, note)
+            self.soft_fade(ref, mt, ht, mtree, htree, pp, mcc_reals, note)
             # TEST (MCC_SELF_ILLUM_SCALE=k): Halo Online's camera fx scale self-illumination (SelfIllumScale, default
             # 0.3), a field Halo 3's camera fx lack: every converted shader's self_illum_intensity times k
             k = os.environ.get('MCC_SELF_ILLUM_SCALE')
@@ -348,7 +348,7 @@ class ShaderMapper:
     SOFT_Z_ALPHA = 1048577.0
     SOFT_Z_RGB = 2097153.0
 
-    def soft_fade(self, ref, mt, ht, mtree, pp, mcc_reals, note):
+    def soft_fade(self, ref, mt, ht, mtree, htree, pp, mcc_reals, note):
         """MCC's (Halo Online's) soft fade: with use_soft_z, a card fades out where the scene behind it comes within
         1 / soft_z_range world units (saturate((scene depth - card depth) * soft_z_range)), so a flat smoke or fog sheet
         shows no hard line where it crosses the terrain (Lockup's smoke and lava sheets, Sky Bridge's fog slab). No 360
@@ -362,6 +362,16 @@ class ShaderMapper:
         elif 'use_soft_z' in mcc_reals:
             on = float(mcc_reals['use_soft_z'][0]) != 0.0
         if not on or 'soft_z_range' not in mcc_reals:
+            return
+        if ref in self.conv.sky_methods():
+            # a soft-faded card of the sky model draws nothing in Halo Online (ElDewrito): Sky Bridge's cloud walls and
+            # fog bowl and Lockup's smoke sheets, faded by the scene depth behind them, never show there. Faded by the
+            # sky's own depth here they stacked into an opaque slab with straight rims across the horizon.
+            hn = [x['Name'] for x in htree['RealParameterNames']]
+            for nm in ('albedo_color', 'self_illum_intensity'):
+                if nm in hn and hn.index(nm) < len(pp['RealConstants']):
+                    pp['RealConstants'][hn.index(nm)]['Values'] = [0.0, 0.0, 0.0, 0.0]
+            note('soft-faded sky card drawn as nothing (as Halo Online)', ref[1])
             return
         rng = float(mcc_reals['soft_z_range'][0])
         if not rng > 0.0:
