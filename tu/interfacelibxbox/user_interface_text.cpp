@@ -68,6 +68,7 @@ enum { k_number_of_users = 4 };
 #include "../../port/sdk/input/port_input.h"
 #include "input/input_abstraction.h"
 #include "../../port/sdk/input/kbm_glyph.h"
+e_kbm_context input_abstraction_keyboard_play_context(unsigned *weapons, long *unit); // input_abstraction.cpp
 
 static inline bool user_interface_kbm_prompts_active(long user_index)
 {
@@ -112,6 +113,26 @@ static bool kbm_wcs_contains_ci(const wchar_t *haystack, const char *needle);
 // A button whose actions no binding presses where the player is now keeps the controller's glyph.
 static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
 {
+    if (g_kbm_glyphs_mode == 2) {
+        // a controls diagram: the keys of play where the player is (Forge's monitor, a vehicle, a film, ...), not the
+        // menu's that has the keyboard while it shows; a stick (its animated icon too) as its motion: WASD, Mouse
+        unsigned weapons;
+        long unit;
+        const e_kbm_context play = input_abstraction_keyboard_play_context(&weapons, &unit);
+        const bool left_stick = character == _ui_character_left_stick ||
+            (character >= _unicode_private_font_icon_animating_left_thumbstick0 &&
+             character <= _unicode_private_font_icon_animating_left_thumbstick2);
+        const bool right_stick = character == _ui_character_right_stick ||
+            (character >= _unicode_private_font_icon_animating_right_thumbstick0 &&
+             character <= _unicode_private_font_icon_animating_right_thumbstick2);
+        if (left_stick || right_stick) {
+            char label[64];
+            return format_kbm_literal(port_input_kbm_play_stick_label(play, weapons, right_stick, label, sizeof(label))
+                ? label : NULL, out, cap);
+        }
+        const unsigned play_control = port_kbm_glyph_control(character);
+        return play_control && format_kbm_literal(port_input_kbm_play_control_label(play, weapons, play_control), out, cap);
+    }
     unsigned control = port_kbm_glyph_control(character);
     if (control)
         return format_kbm_literal(port_input_kbm_control_label(control), out, cap);

@@ -1282,11 +1282,55 @@ PORT_MS_ABI const char *port_input_kbm_control_label(unsigned control)
     return code ? kbm_short_label(code) : 0;
 }
 
+// A control's key in `keys` (a code per control bit, as g_control_keys), its short label or NULL.
+static const char *control_label(const int *keys, unsigned control)
+{
+    if (!control || (control & (control - 1)) || control > k_kbm_right)
+        return 0;
+    int code = keys ? keys[__builtin_ctz(control)] : __atomic_load_n(&g_control_keys[__builtin_ctz(control)], __ATOMIC_RELAXED);
+    return code ? kbm_short_label(code) : 0;
+}
+
+static int stick_label(enum e_kbm_context role, const int *keys, int look, char *out, unsigned capacity);
+
 PORT_MS_ABI int port_input_kbm_stick_label(int look, char *out, unsigned capacity)
+{
+    return stick_label(port_input_keyboard_role(), 0, look, out, capacity);
+}
+
+// The keys of layout `context` (with player weapon context `weapon_context`) for each control bit, from the current
+// bindings: a controls diagram names those of play while a menu has the keyboard.
+static void context_control_keys(enum e_kbm_context context, unsigned weapon_context, int keys[22])
+{
+    static port_kbm_bindings bindings;
+    static port_kbm_mapping layout[PORT_KBM_CODE_COUNT];
+    __builtin_memcpy(&bindings, &g_bindings, sizeof(bindings));
+    port_kbm_build_layout(context, weapon_context, &bindings, layout);
+    for (unsigned bit = 0; bit < 22; ++bit)
+        keys[bit] = port_kbm_context_button_key(context, 1u << bit, &bindings, layout);
+}
+
+PORT_MS_ABI const char *port_input_kbm_play_control_label(enum e_kbm_context context, unsigned weapon_context,
+    unsigned control)
+{
+    int keys[22];
+    context_control_keys(context, weapon_context, keys);
+    return control_label(keys, control);
+}
+
+PORT_MS_ABI int port_input_kbm_play_stick_label(enum e_kbm_context context, unsigned weapon_context, int look,
+    char *out, unsigned capacity)
+{
+    int keys[22];
+    context_control_keys(context, weapon_context, keys);
+    return stick_label(context, keys, look, out, capacity);
+}
+
+static int stick_label(enum e_kbm_context role, const int *keys, int look, char *out, unsigned capacity)
 {
     static const unsigned movement[] = { k_kbm_forward, k_kbm_left, k_kbm_back, k_kbm_right };
     static const unsigned navigation[] = { PORT_XINPUT_DPAD_UP, PORT_XINPUT_DPAD_LEFT, PORT_XINPUT_DPAD_DOWN, PORT_XINPUT_DPAD_RIGHT };
-    int camera = port_kbm_has_camera(port_input_keyboard_role());
+    int camera = port_kbm_has_camera(role);
     const char *parts[4];
     unsigned count = look ? 1 : 4;
     unsigned length = 0;
@@ -1297,7 +1341,7 @@ PORT_MS_ABI int port_input_kbm_stick_label(int look, char *out, unsigned capacit
         if (look)
             parts[i] = camera ? "Mouse" : 0;
         else
-            parts[i] = port_input_kbm_control_label(camera ? movement[i] : navigation[i]);
+            parts[i] = control_label(keys, camera ? movement[i] : navigation[i]);
         if (!parts[i]) return 0;
         if (parts[i][1]) compact = 0;
         length += (unsigned)__builtin_strlen(parts[i]);

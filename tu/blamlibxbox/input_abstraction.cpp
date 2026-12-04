@@ -69,10 +69,23 @@ static e_kbm_context input_abstraction_keyboard_context(unsigned *weapons, long 
         return keyboard_scoreboard(screen) ? k_kbm_scoreboard : k_kbm_menu;
     if (window_manager_is_controller_input_suppressed(&g_window_manager, _controller0))
         return k_kbm_menu;
-
     long user = controller_get(_controller0)->user_index;
     if ((unsigned long)user >= 4 || !tls_director_globals())
         return k_kbm_menu;
+    return input_abstraction_keyboard_play_context(weapons, unit);
+}
+
+// Where controller 0's player is in play, whatever screen has its input: a controls diagram (a start menu game pane's,
+// Settings > Controls') names the keys of this context (user_interface_text.cpp). With no game under way, on foot.
+e_kbm_context input_abstraction_keyboard_play_context(unsigned *weapons, long *unit)
+{
+    *weapons = PORT_KBM_CONTEXT_FOOT;
+    *unit = NONE;
+    if (!game_in_progress() || game_is_ui_shell() || !tls_player_mapping_globals() || !tls_director_globals())
+        return k_kbm_gameplay;
+    long user = controller_get(_controller0)->user_index;
+    if ((unsigned long)user >= 4)
+        return k_kbm_gameplay;
     long director = tls_director_globals()->slots[user].director_type;
     if (director == _director_mode_saved_film)
         return k_kbm_theater;

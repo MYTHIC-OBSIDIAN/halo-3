@@ -20,6 +20,7 @@
 class c_gui_screen_widget;
 c_gui_screen_widget *input_abstraction_keyboard_screen(e_window_index *window);
 void input_abstraction_report_keyboard_context();
+e_kbm_context input_abstraction_keyboard_play_context(unsigned *weapons, long *unit);
 void input_abstraction_editor_mouse(long controller, float dt, float *yaw, float *pitch);
 unsigned player_control_keyboard_context(long unit_index);
 bool input_abstraction_apply_camera_mouse(long controller, real_euler_angles2d *angles, float scale);

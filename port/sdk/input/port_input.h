@@ -191,6 +191,12 @@ PORT_MS_ABI int port_input_kbm_action_label(int kbm_action, char *out, unsigned 
 PORT_MS_ABI enum e_kbm_context port_input_keyboard_role(void);
 // Stick motion uses the active camera or navigation layout. A thumb click is a button.
 PORT_MS_ABI int port_input_kbm_stick_label(int look, char *out, unsigned capacity);
+// ... as layout `context` (with the player's weapon / seat mask `weapon_context`) would have them, whatever has the
+// keyboard now: a controls diagram's keys, those of play (user_interface_text.cpp).
+PORT_MS_ABI const char *port_input_kbm_play_control_label(enum e_kbm_context context, unsigned weapon_context,
+    unsigned control);
+PORT_MS_ABI int port_input_kbm_play_stick_label(enum e_kbm_context context, unsigned weapon_context, int look,
+    char *out, unsigned capacity);
 PORT_MS_ABI const char *port_input_guide_button_label(enum e_kbm_context context, unsigned button);
 PORT_MS_ABI const char *port_input_kbm_control_label(unsigned control);
 // Forge simulation commands pressed since the last tick on the keyboard owner.
