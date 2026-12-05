@@ -471,6 +471,12 @@ class Layouts:
             s.errors.append('size %s: fields 0x%x, declared 0x%x' % (key, off, total))
         s.structs[key] = {'size': total if types else off, 'fields': fields, 'group': group, 'name': t.name,
                           'fields_size': off}
+        if key == 'TagTool.Cache.Resources.PredictionMoleculeKey':
+            # the cache files hold 12 bytes a key, the owner as a tag datum (the 360's
+            # tag_resource_cache_initialize_hash_table reads them 12 bytes apart), not TagTool's 24-byte reference
+            s.structs[key] = {'size': 12, 'fields': [('Owner', 0, 4, 'prim', 'uint'), ('FirstValue', 4, 4, 'prim', 'int'),
+                                                     ('SecondValue', 8, 4, 'prim', 'int')],
+                              'group': None, 'name': t.name, 'fields_size': 12}
         return key
 
     def groups(s):

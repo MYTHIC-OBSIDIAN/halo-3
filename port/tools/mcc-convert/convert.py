@@ -206,6 +206,7 @@ class Converter:
         for path, parent in getattr(self.rb, 'unavailable', []):
             note('resource in campaign.map (no copy of it; dropped)', parent)
         scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
+        self.prediction_tables(z)
         z['MapId'] = scnr['MapId']                 # the zone tag names its map (it came from the donor's)
         z['CampaignId'] = scnr.get('CampaignId', -1)
         for k, i in self.w.tag_index.items():
@@ -470,6 +471,86 @@ class Converter:
                         st.append(x)
             elif isinstance(v, list):
                 st.extend(v)
+
+    def prediction_tables(self, z):
+        """the zone's resource prediction tables, MCC's translated to this map: a key (a tag, and a region and
+        permutation or the like) names a molecule, the molecule its atoms and resources, an atom its resources. The game
+        looks a key up for what it is about to draw (a first-person weapon or arms model, an object, a BSP...) and
+        loads those resources ahead, the optional (full-resolution) texture levels among them; with no tables nothing
+        is predicted, and a texture only on a first-person model (the carbine's top glyphs) stays at its half-resolution
+        level for good. Tags by name (a key's owner a tag datum of this map), resources by their owner tag and their
+        order among its resources; a resource not in this map is dropped from its atom or molecule, a key whose tag is
+        not in it never matches (keys and molecules pair by index, so it stays)."""
+        mz = self.mcc.read_tag([i for i, g, n in self.mcc.tags() if g == 'zone'][0])
+        if not mz.get('PredictionMoleculeKeys'): return
+        by_owner = {}
+        for j, e in enumerate(self.rb.entries):
+            if self.rb.classes[j] is not None and e.get('ParentTag'):
+                by_owner.setdefault(tuple(e['ParentTag']), []).append(j)
+        res_map, seen = {}, {}
+        for i, e in enumerate(mz['TagResources']):
+            own = tuple(e['ParentTag']) if e.get('ParentTag') else None
+            if own is None: continue
+            k = seen.get(own, 0); seen[own] = k + 1
+            lst = by_owner.get(own)
+            if lst and k < len(lst): res_map[i] = lst[k]
+
+        # an MCC quantum's low 16 bits are its resource's index doubled (Diamondback's first-person carbine molecule
+        # resolves that way to the carbine's own bitmaps, its switch glyph among them); the high 16 are not its salt
+        def handle(q):
+            h = q['ResourceHandle'][0] if isinstance(q['ResourceHandle'], tuple) else q['ResourceHandle']
+            j = res_map.get((h & 0xffff) >> 1) if h != 0xffffffff else None   # MCC's hold the index doubled
+            return None if j is None else ((self.rb.entries[j]['Salt'] << 16) | j)
+
+        quanta = []
+
+        def take(first, count):
+            start = len(quanta)
+            for q in mz['PredictionQuanta'][first:first + count]:
+                h = handle(q)
+                if h is not None: quanta.append({'ResourceHandle': (h,)})
+            return start, len(quanta) - start
+
+        molecules = []
+        for m in mz['PredictionMolecules']:     # their own resources first: a molecule's first resource index is 16-bit
+            first, count = take(m['FirstQuantumIndex'], m['QuantumCount']) if m['QuantumCount'] else (-1, 0)
+            molecules.append(dict(m, FirstQuantumIndex=first if count else -1, QuantumCount=count))
+        atoms = []
+        for a in mz['PredictionAtoms']:
+            first, count = take(a['FirstQuantumIndex'], a['QuantumCount'])
+            atoms.append(dict(a, FirstQuantumIndex=first, QuantumCount=count))
+        keys, unmatched = [], 0
+        made_from = {src: out for out, src in self.alias.items()}
+        for k in mz['PredictionMoleculeKeys']:
+            d = k['Owner']
+            i = d & 0xffff
+            ref = None
+            if i < len(self.mcc.inst) and ((self.mcc.inst[i][1] << 16) | i) == d:
+                ref = (self.mcc.groups[self.mcc.inst[i][0]][0], self.mcc.name(i))
+            t = self.w.tag_index.get(made_from.get(ref, ref)) if ref is not None else None
+            if t is None: unmatched += 1
+            keys.append(dict(k, Owner=self.w.datum(t) if t is not None else 0xffffffff))
+        if os.environ.get('MCC_PRED_DIAG'):
+            why = collections.Counter()
+            for q in mz['PredictionQuanta']:
+                h = q['ResourceHandle'][0] if isinstance(q['ResourceHandle'], tuple) else q['ResourceHandle']
+                i = (h & 0xffff) >> 1
+                if i in res_map: why['kept'] += 1; continue
+                e = mz['TagResources'][i]; own = tuple(e['ParentTag']) if e.get('ParentTag') else None
+                lst = by_owner.get(own)
+                why[('no owner' if own is None else 'owner has none' if not lst else 'past owner count') + ' ' +
+                    str(own[0] if own else '')] += 1
+            for k, v in why.most_common(40): note('prediction diag', '%s %d' % (k, v))
+        z['PredictionQuanta'] = quanta
+        z['PredictionAtoms'] = atoms
+        z['PredictionMoleculeAtoms'] = copy.deepcopy(mz['PredictionMoleculeAtoms'])
+        z['PredictionMolecules'] = molecules
+        z['PredictionMoleculeKeys'] = keys
+        if max([m['FirstQuantumIndex'] for m in molecules] + [0]) > 0x7fff:
+            raise ValueError('prediction tables: a molecule\'s first resource past 16 bits')
+        note('prediction tables (MCC\'s, translated)', ('%d keys (%d tags not in this map), %d molecules, %d atoms, '
+             '%d of %d resource uses kept' % (len(keys), unmatched, len(molecules), len(atoms), len(quanta),
+                                              len(mz['PredictionQuanta']))))
 
     def drop_mcc_resources(self, ref, tree):
         st = [tree]
