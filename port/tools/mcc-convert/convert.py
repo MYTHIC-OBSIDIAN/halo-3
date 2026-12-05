@@ -1139,13 +1139,14 @@ class Converter:
     # (map, effect, particle): {emitter property: how many times its range}. Diamondback's dripping pipe: MCC shows a
     # bright white puff at the top of the drip (water_spray: alpha at most 0.03 a particle, its size times a scale of
     # 0.015 to 0.012, 0.12 world units at most); the 360 drew nothing that showed, through alpha x6, near fade off, the
-    # effect budgets, its event a 360 tick long and its flags kept (2026-12-04, 12-05). TEST (2026-12-05): alpha x20
-    # (0.6) and the scale x8 (about 1 world unit at the end of a particle's life), to see whether the system is made
-    # at all: a white puff shows if it is.
+    # effect budgets, its event a 360 tick long and its flags kept (2026-12-04, 12-05). Alpha x20 and scale x8 showed
+    # it is made (a column of white mist the whole height of the drip, 2026-12-05); MCC's is a small round puff at the
+    # top: the particles live 0.3 s, not 2 (falling about 0.75 world units, not the whole drip), and grow to about 0.6
+    # (scale x4), alpha x20.
     EFFECT_PARTICLE_PROPERTY_SCALE = {
         ('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'),
          ('prt3', 'levels\\solo\\010_jungle\\fx\\waterfall_stream\\particles\\water_spray')):
-            {'ParticleAlpha': (20.0, 1.0), 'ParticleScale': (8.0, None)}}
+            {'ParticleAlpha': (20.0, 1.0), 'ParticleScale': (4.0, None), 'ParticleLifespan': (0.15, None)}}
 
     @staticmethod
     def scale_particle_property(em, key, k, cap):
