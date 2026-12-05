@@ -174,6 +174,9 @@ class Converter:
         # per-bitmap caps above 512 that fit this map's memory budget (texbudget.py)
         caps = '/home/claude/mcc/texcaps/%s.json' % scn[1].split('\\')[-1]
         self.texture_caps = json.load(open(caps)) if os.path.exists(caps) else {}
+        self.fp_bitmaps = self.first_person_weapon_bitmaps()
+        self.rb.unsplit_owners = self.fp_bitmaps
+        note('first-person weapon textures loaded whole with the map', len(self.fp_bitmaps))
         self.add(scn, 'mcc')
         for g in ('zone', 'play'):
             k = [k for k in self.donor.index if k[0] == g][0]
@@ -328,6 +331,11 @@ class Converter:
             if tree is None: return None
             self.restore_stripped_resources(ref, path, tree)
             self.rb.remap_tree(self.source(path), tree)
+            if g == 'bitm':
+                for k, hwt in enumerate(tree.get('HardwareTextures', [])):
+                    if hwt['Gen3ResourceID'][0] in getattr(self.rb, 'unsplit', ()) and k < len(tree['Images']):
+                        tree['Images'][k]['XboxFlags'] &= ~32          # no high-res level apart
+                        tree['Images'][k]['HighResPixelsSize'] = 0
             if g == 'snd!' and path != self.donor_path:
                 self.sounds.merge(path, tree)
             if g == 'effg':
@@ -591,6 +599,31 @@ class Converter:
         flags = 4 if type_name == 'structure_bsp_tag_resources' else 2
         return self.rb.add_resource(parent, type_name, dd, fx, io, root, sec, cls, flags=flags, unknown1=unknown1)
 
+    def first_person_weapon_bitmaps(self):
+        """the bitmaps the first-person models of this map's weapons draw with (their shaders' own bitmaps). Asked for
+        (2026-12-05): on converted maps these are loaded whole with the map. The game loads a large texture's top level
+        (its optional level) only when it predicts the texture is needed and there is room; a converted map's own
+        textures and lightmaps leave so little room that a weapon picked up after the map had been played a while kept
+        its half-resolution level (the carbine's switch glyph broke into dashes), where retail maps have room to spare."""
+        def read(ref):
+            p = self.S.where.get(ref)
+            if p is not None:
+                c = self.S.cache(p)
+                return c.read_tag(c.index[ref]) if ref in c.index else None
+            return self.mcc.read_tag(self.mcc.index[ref]) if ref in self.mcc.index else None
+        out = set()
+        for ref in [k for k in self.mcc.index if k[0] == 'weap']:
+            w = read(ref) or {}
+            for fp in w.get('FirstPerson', []):
+                model = fp.get('FirstPersonModel')
+                m = read(tuple(model)) if model else None
+                for mat in (m or {}).get('Materials', []):
+                    rm = mat.get('RenderMethod')
+                    shader = read(tuple(rm)) if rm else None
+                    if shader:
+                        out |= {tuple(r) for r in ref_iter(shader) if r[0] == 'bitm'}
+        return out
+
     def mcc_bitm(self, ref, t):
         src = self.alias.get(ref, ref)          # a bump detail variant is made from its MCC bitmap
         scale = self.bump_detail_scale.get(ref)
@@ -636,7 +669,8 @@ class Converter:
                     segs = self.scaled_bump_detail(ref, img, mdd, segs, scale)
                 if ref in self.glow.masks:
                     segs = self.glow.mask_pixels(ref, img, mdd)
-                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap)
+                dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap,
+                                                                               allow_split=tuple(ref) not in self.fp_bitmaps)
             else:
                 note('bitmap without data (placeholder)', ref[1])
                 dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)

@@ -142,7 +142,7 @@ def scale_bc5_snorm(data, k):
 SPLIT_MINIMUM = 0x8000
 
 
-def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary):
+def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary, allow_split=True):
     """MCC texture data (primary: levels 1.. or all; secondary: level 0 or b'') -> (360 primary, 360 secondary,
     d3d_format, split) checked by the port's converter."""
     layers = 6 if typ == 2 else (depth if typ == 3 else 1)
@@ -176,6 +176,7 @@ def convert(img_fmt, curve, typ, w, h, depth, levels, primary, secondary):
     # the 360 keeps a large texture's level 0 apart (high-res, the resource's optional segment, streamed in when
     # needed) and its mips required; MCC splits fewer textures, which would make far too much data required
     split = mcc_split or (levels > 1 and lv[0][3] * layers >= SPLIT_MINIMUM and not lay.levels[0].packed)
+    split = split and allow_split       # not split: every level loaded with the map (a first-person weapon's)
     if split:
         base, mip = bytearray(lay.base_size), bytearray(lay.mip_size)
         mip_shift = 0
@@ -243,3 +244,43 @@ def check(desc, split, primary, secondary, src_levels, lv, levels, layers, bpb):
                     got += o[a:a + wb * bpb]
             if bytes(got) != bytes(want[:len(got)]):
                 raise ValueError('level %d layer %d differs after the port converts it back' % (l, layer))
+
+
+def _pc_pixels(desc, split, primary, secondary):
+    """a 360 texture's data as the port converts it on load (PC layout), for comparing two layouts of one texture"""
+    srcs = Sources()
+    pb = ctypes.create_string_buffer(primary, len(primary))
+    sb = ctypes.create_string_buffer(secondary, len(secondary)) if secondary else None
+    if not lib.halo3_bitmap_texture_sources(ctypes.byref(desc), 1 if split else 0, pb, len(primary),
+                                            sb, len(secondary), ctypes.byref(srcs)):
+        raise ValueError('sources')
+    info = PcInfo()
+    lib.xenos_texture_get_pc_info(ctypes.byref(desc), ctypes.byref(info))
+    out = ctypes.create_string_buffer(info.total_size)
+    if not lib.xenos_texture_convert(ctypes.byref(desc), srcs.base, srcs.base_size, srcs.mip, srcs.mip_size, out,
+                                     info.total_size, ctypes.byref(info)):
+        raise ValueError('convert')
+    return out.raw
+
+
+def join_split(d3d_format, typ, w, h, depth, levels, mips, base):
+    """a split 360 texture (base: level 0, the optional segment; mips: the rest, the required one) as one allocation,
+    laid out as an unsplit texture: the base at 0 and the mips at its contiguous mip offset. Checked: the port reads
+    the same pixels from both."""
+    desc = Desc(d3d_format, DIM[typ], w, h, depth, levels, 1 if levels > 1 else 0)
+    lay = Layout()
+    if not lib.xenos_texture_get_layout(ctypes.byref(desc), ctypes.byref(lay)):
+        raise ValueError('layout')
+    # the 360's maps store a level allocation only up to its last texel's block (the definition's sizes): the rest of
+    # the allocation, never read, is zero here
+    if len(base) > lay.base_size or len(mips) > lay.mip_size:
+        raise ValueError('split texture: %d/%d base, %d/%d mip bytes' % (len(base), lay.base_size, len(mips), lay.mip_size))
+    base = bytes(base) + bytes(lay.base_size - len(base))
+    mips = bytes(mips) + bytes(lay.mip_size - len(mips))
+    whole = bytearray(max(lay.base_size, lay.contiguous_mip_offset + lay.mip_size))
+    whole[:lay.base_size] = base[:lay.base_size]
+    whole[lay.contiguous_mip_offset:lay.contiguous_mip_offset + lay.mip_size] = mips[:lay.mip_size]
+    whole = bytes(whole)
+    if _pc_pixels(desc, False, whole, b'') != _pc_pixels(desc, True, bytes(mips[:lay.mip_size]), bytes(base[:lay.base_size])):
+        raise ValueError('joined texture reads differently')
+    return whole

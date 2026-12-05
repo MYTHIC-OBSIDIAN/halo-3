@@ -69,7 +69,7 @@ def a16b16g16r16_to_a8r8g8b8(data):
     return px8[:, [2, 1, 0, 3]].tobytes()
 
 
-def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZE):
+def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZE, allow_split=True):
     """MCC image + its resource -> (definition, fixups, root, primary bytes, secondary bytes); the image's size
     fields follow the levels kept"""
     psize = struct.unpack_from('<I', mcc_definition, 0)[0]
@@ -85,7 +85,8 @@ def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZ
                                                               secondary, max_size)
     if w != w0:
         img['Width'], img['Height'], img['MipmapCount'] = w, h, levels - 1
-    prim, sec, fmtv, split = texconv.convert(img['Format'], img['Curve'], typ, w, h, depth, levels, primary, secondary)
+    prim, sec, fmtv, split = texconv.convert(img['Format'], img['Curve'], typ, w, h, depth, levels, primary, secondary,
+                                             allow_split)
     layers = 6 if typ == 2 else (depth if typ == 3 else 1)
     img['PixelDataSize'] = 0
     img['HighResPixelsSize'] = texconv.dx11_levels(img['Format'], w, h, 1, 1, layers)[0][3] * layers if split else 0

@@ -4,7 +4,7 @@ its resource section from resources copied out of 360 maps and resources made by
 Every resource keeps the class it had in its source map's zone set manifest (required / optional / streamed) and is
 listed in the new map's global and zone-set manifests; the usage sizes are recomputed from the pages.
 """
-import copy, struct, sys
+import os, copy, struct, sys
 sys.path.insert(0, '/home/claude/mcc/conv')
 
 
@@ -295,6 +295,12 @@ class ResourceBuilder:
         if tname is not None and tname not in self.type_index:
             self.type_index[tname] = len(self.types)
             self.types.append(copy.deepcopy(src.zone['ResourceDefinitions'][e['ResourceTypeIndex']]))
+        if tname == 'bitmap_texture_interop_resource' and e.get('ParentTag') and \
+                tuple(e['ParentTag']) in getattr(self, 'unsplit_owners', ()):
+            d = self.copy_unsplit_texture(src, index, e)
+            if d is not None:
+                self.copied[key] = d
+                return d
         e['ResourceTypeIndex'] = self.type_index[tname] if tname is not None else -1
         o, n = e['DefinitionDataOffset'], e['DefinitionDataLength']
         new_off = len(self.defdata)
@@ -318,6 +324,56 @@ class ResourceBuilder:
             e['SegmentIndex'] = len(self.sections) - 1
         cls = 'required' if index in src.req else 'optional' if index in src.opt else 'streamed' if index in src.stream else None
         return self._add(e, cls, key)
+
+    def segment_bytes(self, src, page, offset, size):
+        """`size` bytes of a source map's segment, its page local or in a shared map"""
+        p = src.play['Pages'][page]
+        if p['SharedCacheIndex'] == -1:
+            return self.source_page(src, page)[offset:offset + size]
+        path = src.shared_paths[p['SharedCacheIndex']]
+        if not hasattr(self, 'shared_files'): self.shared_files = {}
+        if path not in self.shared_files:
+            import glob as _glob
+            name = path.split('\\')[-1]
+            found = [f for f in SHARED_COPIES.get(path, []) if os.path.exists(f)] + \
+                sorted(_glob.glob('/home/claude/h3maps/*/' + name))
+            self.shared_files[path] = SharedFileSource(found[0])
+        return self.shared_files[path].page(p)[offset:offset + size]
+
+    def copy_unsplit_texture(self, src, index, e):
+        """a 360 texture resource whose level 0 is kept apart (the optional segment, loaded only when the game predicts
+        it is needed and there is room) made into one required allocation, so every level is loaded with the map. None
+        when it is not split. For first-person weapons' textures on converted maps (unsplit_owners): a converted map
+        leaves so little room for the optional levels that the carbine's switch glyph, drawn from the top level only,
+        never got it once the map had been played for a while."""
+        import struct, texconv, build360
+        if e['SegmentIndex'] < 0: return None
+        s = src.play['Sections'][e['SegmentIndex']]
+        if s['OptionalPageIndex'] < 0 or s['RequiredPageIndex'] < 0: return None
+        o, n = e['DefinitionDataOffset'], e['DefinitionDataLength']
+        dd = bytes(src.zone['DefinitionData'][o:o + n])
+        if n != 64: return None
+        mip_size, base_size = struct.unpack_from('>I', dd, 0)[0], struct.unpack_from('>I', dd, 0x14)[0]
+        w, h, depth, levels, typ, split, fmtv = struct.unpack_from('>hhBbBBI', dd, 0x28)
+        if not split or typ not in (0, 2): return None
+        mips = self.segment_bytes(src, s['RequiredPageIndex'], s['RequiredSegmentOffset'], mip_size)
+        base = self.segment_bytes(src, s['OptionalPageIndex'], s['OptionalSegmentOffset'], base_size)
+        whole = texconv.join_split(fmtv, typ, w, h, depth, levels, mips, base)
+        dd2, fx, root = build360.bitmap_definition(w, h, depth, levels, typ, False, fmtv, len(whole), 0)
+        rp, ro = self.add_segment(whole)
+        sec = self.add_section(rp, ro)
+        cls = 'required' if index in src.req else 'optional' if index in src.opt else 'streamed' if index in src.stream else None
+        interop = [{'Address': (root,), 'ResourceStructureTypeIndex': self.interop_index('s_tag_d3d_texture')}]
+        new = {'ParentTag': e['ParentTag'], 'Salt': 0, 'ResourceTypeIndex': self.type_index['bitmap_texture_interop_resource'],
+               'Flags': 2, 'DefinitionDataOffset': len(self.defdata), 'DefinitionDataLength': len(dd2),
+               'SecondaryFixupInformationOffset': -1, 'Unknown1': 1, 'SegmentIndex': sec,
+               'DefinitionAddress': (root,), 'FixupLocations': fx, 'InteropLocations': interop}
+        self.defdata += dd2
+        while len(self.defdata) % 4: self.defdata.append(0)
+        if not hasattr(self, 'unsplit'): self.unsplit = set()
+        d = self._add(new, cls, None)
+        self.unsplit.add(d)
+        return d
 
     def add_resource(self, parent, type_name, definition, fixups, interops, definition_address, section, cls='required',
                      flags=2, unknown1=1):
