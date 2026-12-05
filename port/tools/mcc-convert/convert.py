@@ -636,9 +636,9 @@ class Converter:
 
     def double_multiply_pixels(self, ref, src, img, mdd):
         """(MCC definition, (primary, secondary)) of decal bitmap `ref`: MCC bitmap `src`'s top level as linear
-        A8R8G8B8, its colour where its alpha passes MCC's alpha test (0.5) and 0.5 elsewhere, which a double multiply
-        blend (2 x source x scene) leaves as the scene. Linear, so the 0.5 is exact (the decal's own colour taken from
-        its sRGB texels), and uncompressed (DXT's 5:6:5 ends cannot hold 0.5: the background would tint the crate).
+        A8R8G8B8, half its colour where its alpha passes MCC's alpha test (0.5) and 0.25 elsewhere, which a double
+        multiply blend leaves as the scene (see below). Linear, so the 0.25 is exact (the decal's own colour taken from
+        its sRGB texels), and uncompressed (DXT's 5:6:5 ends cannot hold it: the background would tint the crate).
         Levels from the top down, box filtered, every level primary, and the texture loaded whole with the map (not
         split): split, its top level was not loaded on Sky Bridge (little room for optional levels) and the decal drew
         as coarse light blocks where its letters are (2026-12-05)."""
@@ -648,7 +648,11 @@ class Converter:
         rgba = top[1].astype(np.float64)
         c = rgba[..., :3]
         lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-        out = np.where((rgba[..., 3:4] >= 0.5), lin, 0.5)
+        # the scene is kept gamma 2 encoded (the 360's hdr_gamma2: the shader writes sqrt of its colour), so the blend
+        # multiplies encoded values: scene' = sqrt(scene) * 2 * sqrt(texel). A texel of 0.25 leaves the scene as it is
+        # (0.5, the first try, drew every decal face 1.41 times brighter: light blocks over the crate, 2026-12-05), and
+        # MCC's scene * 2 * colour (linear) needs texel = colour / 2
+        out = np.where((rgba[..., 3:4] >= 0.5), lin / 2, 0.25)
         w, h = struct.unpack_from('<hh', mdd, 0x28)
         levels = struct.unpack_from('<b', mdd, 0x2d)[0]
         def half(a):
@@ -665,7 +669,7 @@ class Converter:
         struct.pack_into('<I', d, 0, len(data))
         struct.pack_into('<I', d, 0x14, 0)
         struct.pack_into('<B', d, 0x2f, 0)
-        note('double multiply decal baked (alpha test, linear 0.5 outside it)', (ref[1], round(float((rgba[..., 3] >= 0.5).mean()), 3)))
+        note('double multiply decal baked (alpha test, 0.25 outside it)', (ref[1], round(float((rgba[..., 3] >= 0.5).mean()), 3)))
         return bytes(d), (bytes(data), b'')
 
     def mcc_bitm(self, ref, t):
@@ -1151,6 +1155,18 @@ class Converter:
         return lo, hi, n
 
     def mcc_effe(self, ref, t):
+        # MCC's effects run on its 60 Hz tick: an event that lasts one tick is 1/60 s. The 360 ticks at 30 Hz (its own
+        # effects' shortest events are 1/30 s), so a 1/60 s event ended before the effect's first update and a
+        # particle system whose emission follows its system's age (Diamondback's dripping pipe spray, the bright
+        # glow at the top of the drip) never emitted, while the drops, emitting by game time, did. Such events last
+        # one 360 tick (TagTool doubles MCC event durations for the same reason).
+        short = 0
+        for ev in t.get('Events', []):
+            for key in ('DurationBounds', 'DelayBounds'):
+                b = ev.get(key)
+                if b and any(0 < x < 1 / 30 - 1e-6 for x in b):
+                    ev[key] = [1 / 30 if 0 < x < 1 / 30 - 1e-6 else x for x in b]; short += 1
+        if short: note('effect events under one 360 tick lengthened to 1/30 s', (ref[1], short))
         for (mp, eref), (pref, twin) in self.EFFECT_PARTICLE_TWINS.items():
             if mp not in self.mcc_path or eref != ref: continue
             self.alias[twin] = pref

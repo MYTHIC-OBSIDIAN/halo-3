@@ -39,7 +39,7 @@ ENVIRONMENT_LOSS_COST = 3
 # show the container under them twice the decal's colour: a lighter tint of the red or blue. Drawn with the 360's
 # double multiply template (_0_0_0_0_2_1_5_4_0_0, which reads only the albedo and self-illumination maps there too),
 # its self-illumination off, from a copy of the decal bitmap with the alpha test baked in: outside the letters the
-# texel is 0.5, linear (DOUBLE_MULTIPLY_DECALS in convert.py), which double multiply leaves the container as it is.
+# texel is 0.25, linear (DOUBLE_MULTIPLY_DECALS in convert.py), which double multiply on the gamma 2 scene leaves as it is.
 # (Without it the nearest double multiply template drew black boxes round every letter: the texels there are black;
 # alpha tested and lit the letters came out near black, self-illuminated white; 2026-12-04.)
 SHADER_TEMPLATE_OVERRIDE = {
