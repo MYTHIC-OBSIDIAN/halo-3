@@ -56,6 +56,9 @@ struct s_hd_assets {
     char map_name[32];
     long tag_count;
     short *slots;                  // by absolute tag index: the pack entry, or -1
+    char *names;                   // the map's tag name buffer, and each tag's offset in it (for the streaming log)
+    unsigned long names_size;
+    unsigned long *name_offsets;
     long frame;
     bool enabled;
 };
@@ -152,7 +155,11 @@ short entry_named(const char *name)
 void read_map_names(const s_cache_file_header *header)
 {
     free(g_hd.slots);
+    free(g_hd.names);
+    free(g_hd.name_offsets);
     g_hd.slots = 0;
+    g_hd.names = 0;
+    g_hd.name_offsets = 0;
     g_hd.tag_count = 0;
     g_hd.map_header = header;
     g_hd.map_checksum = header->checksum;
@@ -201,13 +208,20 @@ void read_map_names(const s_cache_file_header *header)
     if (indices && names && slots && port_host_read_at(file, indices_offset, indices, count * 4) == 0 &&
         port_host_read_at(file, buffer_offset, names, buffer_size) == 0) {
         names[buffer_size] = 0;
+        unsigned long *offsets = (unsigned long *)indices; // in place: host order
         for (unsigned long i = 0; i < count; i++) {
             const unsigned long o = load_be32(indices + i * 4);
             slots[i] = o < buffer_size ? entry_named(names + o) : -1;
+            offsets[i] = o < buffer_size ? o : buffer_size;
         }
         g_hd.slots = slots;
+        g_hd.names = names;
+        g_hd.names_size = buffer_size;
+        g_hd.name_offsets = offsets;
         g_hd.tag_count = (long)count;
         slots = 0;
+        names = 0;
+        indices = 0;
     }
     free(indices);
     free(names);
@@ -269,4 +283,88 @@ extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_in
     }
     unlock();
     return result;
+}
+
+// ---- streaming log (temporary diagnostics: the carbine's first-person glyphs drawn from their half-resolution level)
+// halo3.log lines, prefixed [streaming]: each bitmap first bound without its full-resolution (optional) level, and when
+// that level arrives; the first-person prediction's weapon models and whether the resource lookup knows them.
+
+#include <stdio.h>
+#include "../../sdk/d3d/d3d_port_texture.h"
+
+namespace {
+unsigned char *g_stream_state;     // by absolute tag index: 0 unseen, 1 bound without level 0, 2 bound with it
+long g_stream_count;
+const void *g_stream_header;
+long g_stream_lines;
+unsigned long g_stream_start;
+
+void ensure_names(const s_cache_file_header *header)
+{
+    if (g_hd.map_header != header || g_hd.map_checksum != header->checksum ||
+        strncmp(g_hd.map_name, header->name, sizeof(g_hd.map_name) - 1) != 0)
+        read_map_names(header);
+}
+
+const char *tag_name(long tag_index)
+{
+    const long absolute = tag_index & 0xffff;
+    if (tag_index == -1 || !g_hd.names || absolute >= g_hd.tag_count) return "?";
+    return g_hd.names + g_hd.name_offsets[absolute];
+}
+
+double seconds()
+{
+    return (GetTickCount() - g_stream_start) / 1000.0;
+}
+} // namespace
+
+extern "C" void port_streaming_log_bitmap(long tag_index, const void *texture, const s_cache_file_header *header)
+{
+    if (!texture || !header || tag_index == -1 || g_stream_lines > 3000) return;
+    s_port_d3d_texture_source source;
+    if (!port_d3d_texture_get_source(texture, &source) || source.desc.levels < 2) return;
+    const unsigned char state = source.base ? 2 : source.mip ? 1 : 0;
+    if (!state) return;
+    lock();
+    if (g_stream_header != header) {
+        g_stream_header = header;
+        free(g_stream_state);
+        g_stream_state = (unsigned char *)calloc(0x10000, 1);
+        if (!g_stream_start) g_stream_start = GetTickCount();
+        fprintf(stderr, "[streaming] %.1fs map %s\n", seconds(), header->name);
+    }
+    const long absolute = tag_index & 0xffff;
+    if (g_stream_state && g_stream_state[absolute] != state) {
+        const unsigned char was = g_stream_state[absolute];
+        g_stream_state[absolute] = state;
+        if (state == 1 || was == 1) {
+            ensure_names(header);
+            fprintf(stderr, "[streaming] %.1fs %s %s (%ux%u, %u levels)\n", seconds(),
+                    state == 1 ? "half-res" : "full-res now", tag_name(tag_index), source.desc.width,
+                    source.desc.height, source.desc.levels);
+            fflush(stderr);
+            g_stream_lines++;
+        }
+    }
+    unlock();
+}
+
+extern "C" void port_streaming_log_first_person(long model_tag, long handle, int has_handle, int weapon_slot)
+{
+    static long last_tag[2] = { -2, -2 }, last_handle[2], last_has[2];
+    if (weapon_slot < 0 || weapon_slot > 1 || g_stream_lines > 3000) return;
+    if (last_tag[weapon_slot] == model_tag && last_handle[weapon_slot] == handle && last_has[weapon_slot] == has_handle)
+        return;
+    last_tag[weapon_slot] = model_tag; last_handle[weapon_slot] = handle; last_has[weapon_slot] = has_handle;
+    lock();
+    const s_cache_file_header *header = (const s_cache_file_header *)g_stream_header;
+    if (header && model_tag != -1) ensure_names(header);
+    fprintf(stderr, "[streaming] %.1fs first-person prediction, weapon %d: model %s (%08lx) lookup slot %08lx, %s\n",
+            seconds(), weapon_slot, model_tag == -1 ? "none" : tag_name(model_tag), (unsigned long)model_tag,
+            (unsigned long)handle, handle == -1 ? "not in the prediction table" : has_handle ? "already active (skipped)" :
+            "predicted");
+    fflush(stderr);
+    g_stream_lines++;
+    unlock();
 }

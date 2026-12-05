@@ -1219,6 +1219,9 @@ __forceinline unsigned long main_render_pvs_iterator_bsp_mask(const c_pvs_cluste
     return mask;
 }
 }
+#ifdef HALO3_64BIT
+extern "C" void port_streaming_log_first_person(long, long, int, int); // temporary (port/probe/extra/hd_assets.cpp)
+#endif
 // @address 0x13fb68 ?demand_callback@c_main_render_demand_callback@@UAAXJPAVc_tag_resource_demand_collector@@@Z
 void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_resource_demand_collector *collector)
 {
@@ -1255,8 +1258,16 @@ void c_main_render_demand_callback::demand_callback(long demand_type, c_tag_reso
                     if (unit_index != -1 && tls_director_globals()->slots[user_index].perspective == 0) {
                         s_main_render_first_person_render_info render_info;
                         main_render_first_person_get_render_info(user_index, &render_info);
-                        for (long weapon_index = 0; weapon_index < 2; weapon_index++)
+                        for (long weapon_index = 0; weapon_index < 2; weapon_index++) {
+#ifdef HALO3_64BIT
+                            { // temporary: the streaming log (port/probe/extra/hd_assets.cpp)
+                                const long model = render_info.weapon_models[weapon_index];
+                                const long slot = model != -1 ? predictor.begin(model, 0, 0) : -1;
+                                port_streaming_log_first_person(model, slot, slot != -1 && predictor.has_handle(slot), weapon_index);
+                            }
+#endif
                             main_render_predict_geometry_resources(&predictor, render_info.weapon_models[weapon_index]);
+                        }
                         main_render_predict_model_element(&predictor, m_first_person_hands_tag, render_info.hands_model);
                         c_simple_tag_resource_predictor object_predictor(m_print_messages, demand_type, collector);
                         for (object_datum *object = object_get(unit_index);
