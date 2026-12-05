@@ -327,21 +327,27 @@ extern "C" void port_streaming_log_bitmap(long tag_index, const void *texture, c
     const unsigned char state = source.base ? 2 : source.mip ? 1 : 0;
     if (!state) return;
     lock();
-    if (g_stream_header != header) {
+    static long s_checksum;
+    if (g_stream_header != header || s_checksum != header->checksum) {
         g_stream_header = header;
+        s_checksum = header->checksum;
         free(g_stream_state);
         g_stream_state = (unsigned char *)calloc(0x10000, 1);
         if (!g_stream_start) g_stream_start = GetTickCount();
-        fprintf(stderr, "[streaming] %.1fs map %s\n", seconds(), header->name);
+        fprintf(stderr, "[streaming] %.1fs map %s (%s)\n", seconds(), header->name, header->source_path);
     }
     const long absolute = tag_index & 0xffff;
     if (g_stream_state && g_stream_state[absolute] != state) {
         const unsigned char was = g_stream_state[absolute];
         g_stream_state[absolute] = state;
-        if (state == 1 || was == 1) {
-            ensure_names(header);
+        ensure_names(header);
+        const char *name = tag_name(tag_index);
+        // weapons, vehicles and the first-person arms only: the rest is noise for this question
+        const bool wanted = strncmp(name, "objects\\weapons\\", 16) == 0 || strncmp(name, "objects\\vehicles\\", 17) == 0 ||
+                            strstr(name, "\\fp\\") != 0;
+        if (wanted && (state == 1 || was == 1)) {
             fprintf(stderr, "[streaming] %.1fs %s %s (%ux%u, %u levels)\n", seconds(),
-                    state == 1 ? "half-res" : "full-res now", tag_name(tag_index), source.desc.width,
+                    state == 1 ? "half-res" : "full-res now", name, source.desc.width,
                     source.desc.height, source.desc.levels);
             fflush(stderr);
             g_stream_lines++;
