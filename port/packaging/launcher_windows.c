@@ -1840,7 +1840,7 @@ static RECT nav_row_rect(int row) {
     case NAV_SOCIAL: top = 266; bottom = 296; break;
     case NAV_CUSTOM: top = 302; bottom = 332; break;
     case NAV_MENU: top = 338; bottom = 368; break;
-    case NAV_SKIP: top = 374; bottom = 404; right = cx + s_px(150); break;
+    case NAV_SKIP: top = 374; bottom = 404; right = cx + s_px(180); break;
     }
     RECT r = { cx - s_px(10), card + s_px(top) + dy, right, card + s_px(bottom) + dy };
     return r;
@@ -2620,7 +2620,7 @@ static void paint_window(HWND hwnd) {
         RECT clbl = { cbx + cbsz + s_px(8), cby - s_px(2), cw, cby + cbsz + s_px(2) };
         SetTextColor(hdc, (g_ui.chk_hover || g_nav == NAV_SKIP) ? COL_G_WHITE : COL_G_ICE);
         SelectObject(hdc, g_ui.font_body);
-        DrawTextW(hdc, L"Skip launcher", -1, &clbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"Skip account menu", -1, &clbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         gamerpic_paint(hdc);
     }
@@ -2656,7 +2656,7 @@ static void paint_window(HWND hwnd) {
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(466) + profile_dy(), s_px(198), s_px(494) + profile_dy() };
+    RECT r = { s_px(48), s_px(466) + profile_dy(), s_px(228), s_px(494) + profile_dy() };
     return r;
 }
 
