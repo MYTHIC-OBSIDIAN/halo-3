@@ -9,8 +9,9 @@
 // applies on the next frame.
 //
 // A map's tags are named in its cache file (the tag name table the game itself never loads): the names are read from
-// d:\maps\<map>.map when a map is first asked about, and each bitmap tag the pack has a texture for noted by its
-// index. A texture is read from the pack the first time a map asks for it and kept (in memory below 4 GB, which the
+// the file the map was loaded from (d:\maps\<map>.map, or a content package's) when a map is first asked about, and
+// each bitmap tag the pack has a texture for noted by its index. A texture is read from the pack the first time a map
+// asks for it and kept (in memory below 4 GB, which the
 // renderer addresses texture data in) for the rest of the run; the largest are 5.6 MB, the pack 300 MB in all.
 
 #include <xtl.h>
@@ -158,16 +159,27 @@ void read_map_names(const s_cache_file_header *header)
     memcpy(g_hd.map_name, header->name, sizeof(g_hd.map_name));
     g_hd.map_name[sizeof(g_hd.map_name) - 1] = 0;
 
-    char xbox_path[64 + sizeof(g_hd.map_name)];
-    strcpy(xbox_path, "d:\\maps\\");
-    strcat(xbox_path, g_hd.map_name);
-    strcat(xbox_path, ".map");
-    char path[PORT_STORAGE_PATH];
-    unsigned long error = 0;
-    if (!g_hd.map_name[0] || !port_storage_path(xbox_path, PORT_STORAGE_READ, path, &error)) return;
+    // the file the game loaded it from (the header's source path: d:\maps\<map>.map, or a downloadable content
+    // package's, as the converted maps are), else d:\maps\<map>.map
+    char xbox_path[256];
     void *file = 0;
     unsigned long long size = 0;
-    if (port_host_open_read(path, &file, &size) != 0) return;
+    bool opened = false;
+    for (int attempt = 0; attempt < 2 && !opened; attempt++) {
+        if (attempt == 0) {
+            if (!header->source_path[0] || memchr(header->source_path, 0, sizeof(header->source_path)) == 0) continue;
+            strcpy(xbox_path, header->source_path);
+        } else {
+            if (!g_hd.map_name[0]) continue;
+            strcpy(xbox_path, "d:\\maps\\");
+            strcat(xbox_path, g_hd.map_name);
+            strcat(xbox_path, ".map");
+        }
+        char path[PORT_STORAGE_PATH];
+        unsigned long error = 0;
+        opened = port_storage_path(xbox_path, PORT_STORAGE_READ, path, &error) && port_host_open_read(path, &file, &size) == 0;
+    }
+    if (!opened) return;
     unsigned char head[0x480];
     if (size < sizeof(head) || port_host_read_at(file, 0, head, sizeof(head)) != 0 || memcmp(head, "head", 4) != 0) {
         port_host_close(file, 0);

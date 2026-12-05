@@ -114,7 +114,11 @@ def levels_of(im, normal):
     src = im.convert('RGB' if normal else 'RGBA')
     for l in range(n):
         lw, lh = max(1, w >> l), max(1, h >> l)
-        lv = src.resize((lw, lh), Image.BOX) if l else src
+        # RGB and alpha apart: Pillow resizes RGBA premultiplied, and a colour map's alpha is a mask (specular, ...), not
+        # coverage, so the colour under a low alpha came out as noise (bright specks on the mips)
+        lv = (Image.merge('RGBA', (*src.convert('RGB').resize((lw, lh), Image.BOX).split(),
+                                   src.getchannel('A').resize((lw, lh), Image.BOX)))
+              if l and not normal else src.resize((lw, lh), Image.BOX) if l else src)
         if lw < 4 or lh < 4:
             lv = lv.resize((max(4, lw), max(4, lh)), Image.NEAREST)
         data = dds_payload(lv, 'BC5' if normal else 'DXT5')
