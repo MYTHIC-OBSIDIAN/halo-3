@@ -639,7 +639,9 @@ class Converter:
         A8R8G8B8, its colour where its alpha passes MCC's alpha test (0.5) and 0.5 elsewhere, which a double multiply
         blend (2 x source x scene) leaves as the scene. Linear, so the 0.5 is exact (the decal's own colour taken from
         its sRGB texels), and uncompressed (DXT's 5:6:5 ends cannot hold 0.5: the background would tint the crate).
-        Levels from the top down, box filtered, every level primary."""
+        Levels from the top down, box filtered, every level primary, and the texture loaded whole with the map (not
+        split): split, its top level was not loaded on Sky Bridge (little room for optional levels) and the decal drew
+        as coarse light blocks where its letters are (2026-12-05)."""
         top = self.glow._top(src)
         if top is None:
             raise ValueError('double multiply decal %s: no pixels for %s' % (ref[1], src[1]))
@@ -714,7 +716,8 @@ class Converter:
                 if ref[1] in self.DOUBLE_MULTIPLY_DECALS:
                     mdd, segs = self.double_multiply_pixels(ref, src, img, mdd)
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap,
-                                                                               allow_split=tuple(ref) not in self.fp_bitmaps)
+                                                                               allow_split=tuple(ref) not in self.fp_bitmaps
+                                                                               and ref[1] not in self.DOUBLE_MULTIPLY_DECALS)
             else:
                 note('bitmap without data (placeholder)', ref[1])
                 dd, fx, root, prim, sec, split = build360.placeholder_bitmap(img)
@@ -1087,6 +1090,10 @@ class Converter:
         self.geometry(ref, t['Geometry'])
         return t
 
+    # {map: stops more on its graded camera fx}: Reactor, asked for a little brighter again (2026-12-05) after the
+    # grading's +0.54 stops outdoors
+    EXPOSURE_EXTRA = {'s3d_reactor': 0.25}
+
     def mcc_cfxs(self, ref, t):
         """camera fx: Halo Online's colour grading (MCC draws it; the 360's camera fx have none) brightness as
         exposure. Reactor's outdoor camera fx grade brightness +0.225 (contrast 0.78), which the 360 dropped, so the
@@ -1096,7 +1103,7 @@ class Converter:
         for bc in t.get('ColorGrading', {}).get('BrightnessContrast', []):
             b = bc.get('Brightness', 0.0)
             if not (bc.get('Flags', 0) & 1) or abs(b) < 1e-6 or 0.5 + b <= 0: continue
-            stops = math.log2((0.5 + b) / 0.5)
+            stops = math.log2((0.5 + b) / 0.5) + next((v for m, v in self.EXPOSURE_EXTRA.items() if m in self.mcc_path), 0.0)
             e = t['Exposure']
             e['AutoBrightness'] += stops
             e['ExposureRange'] = [x + stops for x in e['ExposureRange']]

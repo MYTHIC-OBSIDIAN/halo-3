@@ -3,7 +3,7 @@
   "scenario": "s3d_turf",
   "name": "Icebox",
   "map_id": 31,
-  "description": "Downtown Tyumen’s frigid and cloistered Precinct 13 offers and ideal context for urban combat training. 4-10 players",
+  "description": "Downtown Tyumen\u2019s frigid and cloistered Precinct 13 offers and ideal context for urban combat training. 4-10 players",
   "picture": "/mnt/user-data/uploads/66072c9c-image.webp",
   "min_players": 4,
   "max_players": 10
@@ -13,7 +13,7 @@
   "name": "Diamondback",
   "map_id": 705,
   "description": "Hot winds blow over what should be a dead moon. A reminder of the power the Forerunners once wielded. 6-16 players",
-  "picture": "/mnt/user-data/uploads/46b2ac82-image.png",
+  "picture": "/home/claude/mcc/maps/pictures/s3d_avalanche.jpg",
   "min_players": 6,
   "max_players": 16
  },
@@ -48,7 +48,7 @@
   "scenario": "s3d_sky_bridgenew",
   "name": "Sky Bridge",
   "map_id": 709,
-  "description": "Seongnam’s state-of-the-art clinics and labs contain knowledge worth dying for. 8-16 players",
+  "description": "Seongnam\u2019s state-of-the-art clinics and labs contain knowledge worth dying for. 8-16 players",
   "picture": "/mnt/user-data/uploads/fe7f1971-image.png",
   "min_players": 8,
   "max_players": 16
