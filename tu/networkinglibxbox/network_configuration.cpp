@@ -737,7 +737,14 @@ extern "C" bool network_configuration_parse_lobby_coop_max_players(void *, wchar
 int network_configuration_get_player_class(s_player_profile_summary *profile)
 {
     int result = 0;
-    if (profile->highest_skill != -1 && !g_network_configuration_state.download_failed && g_network_configuration_state.downloaded_data_valid) {
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the title server's configuration is out of reach (its download fails), so its built-in defaults are the
+    // configuration the classes are measured by: the launcher's EXP and Highest Skill give the Spartan and Officer pins
+    const bool configuration_valid = true;
+#else
+    const bool configuration_valid = !g_network_configuration_state.download_failed && g_network_configuration_state.downloaded_data_valid;
+#endif
+    if (profile->highest_skill != -1 && configuration_valid) {
         if (profile->global_rank >= 7 && profile->highest_skill >= g_network_configuration.rank_experience_thresholds[7])
             result = 4;
         else if (profile->global_rank >= 5)

@@ -1158,23 +1158,128 @@ static BOOL profile_line_values(const char *file, DWORD user_index, long *values
     return FALSE;
 }
 
-// Not an XDK call: the rank (0..13) and grade (0..3) chosen for user `dwUserIndex`'s profile in the launcher, which its
-// service record shows (port/probe/tu/interfacelibxbox/gui_start_menu_hq_service_record.cpp): Xbox Live's ranks are out
-// of reach. profiles/ranks.txt in the data directory, a line per profile: "<rank> <grade> <gamertag>".
-BOOL port_profile_rank(DWORD dwUserIndex, long *rank, long *grade)
+// Replaces user `user_index`'s line of a launcher profile file (profiles/exp.txt, profiles/games.txt: a line per profile
+// "<value> .. <gamertag>") with `count` (1..4) values, as the launcher writes them (port/packaging/launcher_windows.c:
+// save_profile_values); the other profiles' lines are kept. FALSE for no profile (none signed in, a guest) or no save.
+static BOOL profile_line_store(const char *file, DWORD user_index, const long *values, int count)
 {
-    long values[2];
-    if (rank == 0 || grade == 0 || !profile_line_values("profiles/ranks.txt", dwUserIndex, values, 2) ||
-        values[0] > 13 || values[1] > 3)
+    port_profile_user_info info;
+    if (user_index >= XUSER_MAX_COUNT || count < 1 || count > 4 || !port_profile_user(user_index, &info) ||
+        port_profile_user_is_guest(user_index) || info.name[0] == 0)
         return FALSE;
-    *rank = values[0];
-    *grade = values[1];
+    static char text[16384], out[16384 + 96];
+    unsigned int size = 0, length = 0;
+    if (port_storage_data_read(file, text, sizeof(text) - 1, &size) != ERROR_SUCCESS)
+        size = 0;
+    text[size] = 0;
+    for (char *line = text; *line != 0;) {
+        char *end = line;
+        while (*end != 0 && *end != '\n')
+            end++;
+        const char next = *end;
+        *end = 0;
+        if (end > line && end[-1] == '\r')
+            end[-1] = 0;
+        // the profile's own line: `count` numbers, then its gamertag (any case)
+        const char *p = line;
+        int k = 0;
+        for (; k < count; k++) {
+            while (*p == ' ')
+                p++;
+            if (*p < '0' || *p > '9')
+                break;
+            while (*p >= '0' && *p <= '9')
+                p++;
+        }
+        while (*p == ' ')
+            p++;
+        int same = k == count && *p != 0;
+        for (int i = 0; same && (p[i] != 0 || info.name[i] != 0); i++) {
+            char x = p[i], y = info.name[i];
+            if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+            if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+            same = x == y;
+        }
+        const unsigned int line_length = (unsigned int)strlen(line);
+        if (!same && line_length != 0) {
+            if (length + line_length + 2 > sizeof(out))
+                return FALSE;
+            memcpy(out + length, line, line_length);
+            length += line_length;
+            out[length++] = '\r';
+            out[length++] = '\n';
+        }
+        if (next == 0)
+            break;
+        line = end + 1;
+    }
+    for (int k = 0; k < count; k++) {
+        char digits[12];
+        unsigned int n = 0;
+        for (unsigned long value = values[k] < 0 ? 0ul : (unsigned long)values[k]; value != 0 || n == 0; value /= 10)
+            digits[n++] = (char)('0' + value % 10);
+        if (length + n + 1 > sizeof(out))
+            return FALSE;
+        while (n != 0)
+            out[length++] = digits[--n];
+        out[length++] = ' ';
+    }
+    const unsigned int name_length = (unsigned int)strlen(info.name);
+    if (length + name_length + 2 > sizeof(out))
+        return FALSE;
+    memcpy(out + length, info.name, name_length);
+    length += name_length;
+    out[length++] = '\r';
+    out[length++] = '\n';
+    const DWORD result = port_storage_data_write(file, out, length);
+    if (result != ERROR_SUCCESS) {
+        store_warning("cannot save", file, result);
+        return FALSE;
+    }
     return TRUE;
 }
 
-// Not an XDK call: the Playlist Rank chosen for user `dwUserIndex`'s profile in the launcher, the 1-50 skill its lobbies
-// and service record show beside its rank (profiles/skills.txt, a line per profile: "<skill> <gamertag>"). 0 for none
-// (the rank's least skill is shown then).
+// Not an XDK call: a multiplayer game completed by user `dwUserIndex`'s profile, kept as the launcher shows it: one
+// more Custom game (profiles/games.txt, its Ranked and Social games kept) and, for a win, one more EXP (profiles/exp.txt),
+// each at most 100000 (port/probe/tu/blamlibxbox/game_results.cpp). The game reads them again for the player's
+// configuration (its player details, service record and rank).
+void port_profile_record_custom_game(DWORD dwUserIndex, BOOL won)
+{
+    long games[3] = { 0, 0, 0 };
+    if (!profile_line_values("profiles/games.txt", dwUserIndex, games, 3))
+        games[0] = games[1] = games[2] = 0;
+    for (int k = 0; k < 3; k++)
+        games[k] = games[k] < 0 ? 0 : games[k] > 100000 ? 100000 : games[k];
+    if (games[2] < 100000)
+        games[2]++;
+    profile_line_store("profiles/games.txt", dwUserIndex, games, 3);
+    if (won) {
+        long experience = 0;
+        if (!profile_line_values("profiles/exp.txt", dwUserIndex, &experience, 1) || experience < 0)
+            experience = 0;
+        if (experience < 100000)
+            experience++;
+        profile_line_store("profiles/exp.txt", dwUserIndex, &experience, 1);
+    }
+}
+
+// Not an XDK call: the EXP entered for user `dwUserIndex`'s profile in the launcher (profiles/exp.txt in the data
+// directory, a line per profile: "<exp> <gamertag>", 0..100000), Xbox LIVE's statistics being out of reach: the game works
+// out the profile's rank and grade from it and the Highest Skill as Xbox LIVE's did
+// (port/probe/tu/interfacelibxbox/user_interface_controller.cpp: port_profile_experience_rank). FALSE for none.
+BOOL port_profile_experience(DWORD dwUserIndex, DWORD *experience)
+{
+    long value;
+    *experience = 0;
+    if (!profile_line_values("profiles/exp.txt", dwUserIndex, &value, 1))
+        return FALSE;
+    *experience = (DWORD)(value < 0 ? 0 : value > 100000 ? 100000 : value);
+    return TRUE;
+}
+
+// Not an XDK call: the Highest Skill chosen for user `dwUserIndex`'s profile in the launcher, the 1-50 skill its lobbies
+// and service record show beside its rank, and which with its EXP gives the rank (profiles/skills.txt, a line per
+// profile: "<skill> <gamertag>"). 0 for none.
 DWORD port_profile_skill(DWORD dwUserIndex)
 {
     long value;
@@ -1215,17 +1320,14 @@ static DWORD profile_custom_wins(DWORD dwUserIndex)
     return wins;
 }
 
-// Not an XDK call: the launcher's rank for user `dwUserIndex`'s profile packed for the player's configuration
-// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade; bits 16..21: the Playlist Rank, 0 for none; bit
-// 22: five multiplayer wins counted, which complete basic training as ten games played do), so every lobby shows them
-// (port/probe/tu/interfacelibxbox/gui_roster_data.cpp) and the service record's Training pin follows them
-// (port/probe/tu/networkinglibxbox/online_guide_xenon.cpp). 0 for none.
+// Not an XDK call: the launcher's Highest Skill for user `dwUserIndex`'s profile packed for the player's configuration
+// (bungienet_user bits 16..21: the Highest Skill, 0 for none; bit 22: five multiplayer wins counted, which complete basic
+// training as ten games played do), so every lobby shows it (port/probe/tu/interfacelibxbox/gui_roster_data.cpp) and the
+// service record's Training pin follows them (port/probe/tu/networkinglibxbox/online_guide_xenon.cpp); the rank and
+// grade (bits 8..14) the game packs, worked out from the EXP (user_interface_controller.cpp). 0 for none.
 DWORD port_profile_rank_flags(DWORD dwUserIndex)
 {
-    long rank = 0, grade = 0;
     DWORD flags = port_profile_skill(dwUserIndex) << 16;
-    if (port_profile_rank(dwUserIndex, &rank, &grade))
-        flags |= (DWORD)((rank + 1) << 8 | grade << 13);
     if (profile_custom_wins(dwUserIndex) >= 5)
         flags |= 1u << 22;
     return flags;

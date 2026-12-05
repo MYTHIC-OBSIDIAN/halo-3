@@ -1352,9 +1352,11 @@ static bool game_results_player_holds_hidden_skull(const player_datum *player)
     return false;
 }
 
-extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // xlive_offline.cpp
+extern "C" int port_profile_experience_rank(unsigned long user_index, long *experience, long *skill, long *rank,
+                                            long *grade); // user_interface_controller.cpp
 extern "C" unsigned long port_profile_count_seventh_win(unsigned long user_index);
 extern "C" unsigned long port_profile_count_custom_win(unsigned long user_index);
+extern "C" void port_profile_record_custom_game(unsigned long user_index, int won); // port/sdk/online/xlive_offline.cpp
 
 static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
 {
@@ -1362,8 +1364,8 @@ static void game_results_award_dlc(unsigned long user, unsigned long id, bool ea
         port_achievement_award(user, id);
 }
 
-// PC: the achievements of rank, from the rank chosen for each local profile in the launcher (Xbox LIVE's ranks being
-// out of reach), once a game: Graduate at Apprentice (basic training done), UNSC Spartan at Sergeant and Spartan
+// PC: the achievements of rank, from the rank each local profile's EXP and Highest Skill (entered in the launcher, Xbox
+// LIVE's statistics being out of reach) give, once a game: Graduate at Apprentice (basic training done), UNSC Spartan at Sergeant and Spartan
 // Officer at Lieutenant (the disc's player classes, network_configuration_get_player_class: Sergeant is rank 5,
 // Lieutenant 7), and Vidmaster Challenge: Lightswitch (SPA 91) at Lieutenant or above.
 static void game_results_update_rank_achievements(void)
@@ -1376,8 +1378,8 @@ static void game_results_update_rank_achievements(void)
     checked_any = true;
     checked_game = results->unique_id;
     for (unsigned long user = 0; user < 4; user++) {
-        long rank = 0, grade = 0;
-        if (!port_profile_rank(user, &rank, &grade))
+        long experience = 0, skill = 0, rank = 0, grade = 0;
+        if (!port_profile_experience_rank(user, &experience, &skill, &rank, &grade) || experience <= 0)
             continue;
         if (rank >= 2)
             game_grant_achievement_to_local_player((e_controller_index)user, _achievement_graduate, true);
@@ -1492,8 +1494,6 @@ static void game_results_count_custom_wins(void)
         const bool won = results->teams_enabled
             ? (team >= 0 && team < 16 && results->teams.team[team].standing == 0)
             : player->standing == 0;
-        if (!won)
-            continue;
         long index = game_options_find_player(player->identifier, game_results_player_machine_key(player));
         if (index < 0 || (unsigned long)index >= 16)
             continue;
@@ -1501,6 +1501,11 @@ static void game_results_count_custom_wins(void)
         if (!options_player->valid || options_player->controller_index < 0 || options_player->controller_index >= 4 ||
             memcmp(options_player->machine_identifier.data, &g_transport_security_globals.local_machine_identifier,
                 sizeof(options_player->machine_identifier.data)) != 0)
+            continue;
+        // the profile's Custom games, one more for each game completed, and its EXP, one more for each win (the
+        // launcher's numbers, which the player details, the service record and the rank follow)
+        port_profile_record_custom_game((unsigned long)options_player->controller_index, won ? 1 : 0);
+        if (!won)
             continue;
         // the profile's multiplayer wins: five complete basic training (the service record's Training pin)
         port_profile_count_custom_win((unsigned long)options_player->controller_index);

@@ -45,12 +45,11 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_BTN_ODST      1007
 #define IDC_EDIT_PROFILE  1008
 #define IDC_BTN_PROF_MENU 1009
-#define IDC_COMBO_RANK    1010
 #define IDC_COMBO_MENU    1011
 #define IDC_COMBO_PLATE   1012
 #define IDC_COMBO_SKILL   1014
 #define IDC_BTN_IMPORT    1013
-#define IDC_EDIT_RANKED   1015 // the Ranked, Social and Custom games (IDC_EDIT_RANKED + 0..2)
+#define IDC_EDIT_NUM      1015 // the number fields: EXP, then the Ranked, Social and Custom games (IDC_EDIT_NUM + 0..3)
 #define IDM_PROF_BASE     2000
 
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -135,12 +134,11 @@ typedef struct {
     HWND     btn_cancel;
     HWND     edit_profile;
     HWND     btn_prof_menu;
-    HWND     combo_rank;
     HWND     combo_menu;
     HWND     combo_plate;
     HWND     combo_skill;
-    HWND     edit_games[3]; // Ranked, Social and Custom games
-    int      games_loading; // the fields being filled from the profile (not an edit to save)
+    HWND     edit_num[4];   // the number fields: EXP, Ranked, Social and Custom games
+    int      num_loading;   // the fields being filled from the profile (not an edit to save)
     HWND     btn_import;
     HWND     hover_btn;
 
@@ -167,14 +165,16 @@ static LauncherConfig g_cfg;
 static UiState        g_ui;
 
 // ---- the Guide's look and a controller's navigation (the in-game Guide's, port/probe/extra/guide_ingame_ui.cpp) ----
-// The selection is a row of the profile card (the gamertag, the four values, the three game counts, Skip launcher) or a
-// button of the bottom
+// The selection is a row of the profile card (the gamertag, EXP, the three values, the three game counts, Skip launcher)
+// or a button of the bottom
 // row; the D-pad, the left stick and the arrow keys move it, A / Enter / Space choose, B / Escape close, left / right
 // step a value (the gamertag row: the profiles), LB / RB the gamerpic, Start plays. Hovering selects, as the Guide's.
-enum { NAV_GAMERTAG, NAV_RANK, NAV_SKILL, NAV_PLATE, NAV_RANKED, NAV_SOCIAL, NAV_CUSTOM, NAV_MENU, NAV_SKIP, NAV_BUTTONS,
+enum { NAV_GAMERTAG, NAV_EXP, NAV_SKILL, NAV_PLATE, NAV_RANKED, NAV_SOCIAL, NAV_CUSTOM, NAV_MENU, NAV_SKIP, NAV_BUTTONS,
        NAV_ROWS };
-#define NAV_IS_GAMES(row) ((row) >= NAV_RANKED && (row) <= NAV_CUSTOM) // a number typed in: Ranked, Social, Custom games
-#define GAMES_MAX 100000
+// a number typed in (EXP, the Ranked, Social and Custom games): its field's index in edit_num, else -1
+#define NAV_NUM(row) ((row) == NAV_EXP ? 0 : (row) >= NAV_RANKED && (row) <= NAV_CUSTOM ? (row) - NAV_RANKED + 1 : -1)
+#define NAV_NUM_ROW(i) ((i) == 0 ? NAV_EXP : NAV_RANKED + (i) - 1)
+#define NUM_MAX 100000 // each number's cap
 static int   g_nav = NAV_BUTTONS;  // the selected row
 static HWND  g_nav_button;         // ... and button, NAV_BUTTONS
 static DWORD g_nav_since;          // when it took the selection (the pulse starts at its peak)
@@ -1447,15 +1447,14 @@ static void layout_profile_controls(void) {
     const int dy = profile_dy(), cx = s_px(28) + s_px(20);
     if (g_ui.edit_profile) MoveWindow(g_ui.edit_profile, cx + s_px(112), s_px(180) + dy, s_px(228), s_px(22), TRUE);
     if (g_ui.btn_prof_menu) MoveWindow(g_ui.btn_prof_menu, cx + s_px(352), s_px(172) + dy, s_px(34), s_px(34), TRUE);
-    if (g_ui.combo_rank) MoveWindow(g_ui.combo_rank, cx + s_px(104), s_px(216) + dy, s_px(244), s_px(320), TRUE);
     if (g_ui.combo_skill) MoveWindow(g_ui.combo_skill, cx + s_px(104), s_px(252) + dy, s_px(244), s_px(320), TRUE);
     if (g_ui.combo_plate) MoveWindow(g_ui.combo_plate, cx + s_px(104), s_px(288) + dy, s_px(244), s_px(160), TRUE);
     if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(104), s_px(432) + dy, s_px(244), s_px(120), TRUE);
-    for (int i = 0; i < 3; ++i) // the game counts' fields, inside their rows' boxes between the marks
-        if (g_ui.edit_games[i]) {
-            const RECT v = nav_value_rect(NAV_RANKED + i);
-            MoveWindow(g_ui.edit_games[i], v.left + s_px(20), v.top + s_px(3), v.right - v.left - s_px(40),
-                       v.bottom - v.top - s_px(6), TRUE);
+    for (int i = 0; i < 4; ++i) // the number fields, inside their rows' boxes between the marks
+        if (g_ui.edit_num[i]) {
+            const RECT v = nav_value_rect(NAV_NUM_ROW(i));
+            MoveWindow(g_ui.edit_num[i], v.left + s_px(20), v.top + s_px(2), v.right - v.left - s_px(40),
+                       v.bottom - v.top - s_px(4), TRUE);
         }
 }
 
@@ -1506,9 +1505,8 @@ static void update_button_states(void) {
     }
     if (g_ui.btn_cancel) MoveWindow(g_ui.btn_cancel, c3, y1, bw, bh, TRUE);
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
-    for (int i = 0; i < 3; ++i)
-        if (g_ui.edit_games[i]) ShowWindow(g_ui.edit_games[i], idle ? SW_SHOW : SW_HIDE);
-    if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, SW_HIDE); // its row draws it (paint_value_row)
+    for (int i = 0; i < 4; ++i)
+        if (g_ui.edit_num[i]) ShowWindow(g_ui.edit_num[i], idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, SW_HIDE); // its row draws it (paint_value_row)
     if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, SW_HIDE); // its row draws it (paint_value_row)
     layout_profile_controls();
@@ -1834,7 +1832,7 @@ static RECT nav_row_rect(int row) {
     int top = 0, bottom = 0, right = cx + s_px(358);
     switch (row) {
     case NAV_GAMERTAG: top = 78; bottom = 120; right = cx + s_px(392); break;
-    case NAV_RANK: top = 122; bottom = 152; break;
+    case NAV_EXP: top = 122; bottom = 152; break;
     case NAV_SKILL: top = 158; bottom = 188; break;
     case NAV_PLATE: top = 194; bottom = 224; break;
     case NAV_RANKED: top = 230; bottom = 260; break;
@@ -1857,7 +1855,6 @@ static RECT nav_value_rect(int row) {
 
 static HWND nav_combo(int row) {
     switch (row) {
-    case NAV_RANK: return g_ui.combo_rank;
     case NAV_SKILL: return g_ui.combo_skill;
     case NAV_PLATE: return g_ui.combo_plate;
     case NAV_MENU: return g_ui.combo_menu;
@@ -1867,7 +1864,6 @@ static HWND nav_combo(int row) {
 
 static int nav_combo_id(int row) {
     switch (row) {
-    case NAV_RANK: return IDC_COMBO_RANK;
     case NAV_SKILL: return IDC_COMBO_SKILL;
     case NAV_PLATE: return IDC_COMBO_PLATE;
     case NAV_MENU: return IDC_COMBO_MENU;
@@ -1951,26 +1947,27 @@ static void nav_validate(void) {
 static void gamerpic_cycle(int step);
 static void refresh_rank_combo(void);
 
-// A game count's field: its number (empty 0), and set to `value` (0..GAMES_MAX), which saves it (EN_CHANGE)
-static int games_field_value(int i) {
+// A number field: its number (empty 0, at most NUM_MAX), and set to `value` (0..NUM_MAX), which saves it (EN_CHANGE)
+static int num_field_value(int i) {
     wchar_t text[16] = {0};
-    if (!g_ui.edit_games[i]) return 0;
-    GetWindowTextW(g_ui.edit_games[i], text, 15);
+    if (i < 0 || i > 3 || !g_ui.edit_num[i]) return 0;
+    GetWindowTextW(g_ui.edit_num[i], text, 15);
     long value = 0;
-    for (const wchar_t *p = text; *p >= L'0' && *p <= L'9' && value <= GAMES_MAX; ++p) value = value * 10 + (*p - L'0');
-    return value > GAMES_MAX ? GAMES_MAX : (int)value;
+    for (const wchar_t *p = text; *p >= L'0' && *p <= L'9' && value <= NUM_MAX; ++p) value = value * 10 + (*p - L'0');
+    return value > NUM_MAX ? NUM_MAX : (int)value;
 }
 
-static void games_field_set(int i, int value) {
+static void num_field_set(int i, int value) {
     wchar_t text[16];
-    if (!g_ui.edit_games[i]) return;
-    format_wide(text, 16, L"%d", value < 0 ? 0 : value > GAMES_MAX ? GAMES_MAX : value);
-    SetWindowTextW(g_ui.edit_games[i], text);
-    SendMessageW(g_ui.edit_games[i], EM_SETSEL, (WPARAM)lstrlenW(text), (LPARAM)lstrlenW(text));
+    if (i < 0 || i > 3 || !g_ui.edit_num[i]) return;
+    format_wide(text, 16, L"%d", value < 0 ? 0 : value > NUM_MAX ? NUM_MAX : value);
+    SetWindowTextW(g_ui.edit_num[i], text);
+    if (GetFocus() == g_ui.edit_num[i]) // typing on after it
+        SendMessageW(g_ui.edit_num[i], EM_SETSEL, (WPARAM)lstrlenW(text), (LPARAM)lstrlenW(text));
 }
 
-// Left / right on a game count: one more or fewer, by 10 and then 100 while held
-static void games_step(int row, int step) {
+// Left / right on a number: one more or fewer, by 10 and then 100 while held
+static void num_step(int row, int step) {
     static DWORD last;
     static int last_step, run;
     const DWORD now = GetTickCount();
@@ -1978,7 +1975,7 @@ static void games_step(int row, int step) {
     last = now;
     last_step = step;
     const int amount = run >= 40 ? 100 : run >= 15 ? 10 : 1;
-    games_field_set(row - NAV_RANKED, games_field_value(row - NAV_RANKED) + step * amount);
+    num_field_set(NAV_NUM(row), num_field_value(NAV_NUM(row)) + step * amount);
 }
 
 // Left / right on a row: a value's step, the gamertag row's profile, the bottom row's button
@@ -2007,8 +2004,8 @@ static void nav_step(int step) {
         SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(IDM_PROF_BASE + at, 0), 0);
         return;
     }
-    if (NAV_IS_GAMES(g_nav)) {
-        games_step(g_nav, step);
+    if (NAV_NUM(g_nav) >= 0) {
+        num_step(g_nav, step);
         return;
     }
     HWND combo = nav_combo(g_nav);
@@ -2038,7 +2035,7 @@ static void nav_move(int step) {
     } else {
         HWND focus = GetFocus();
         if (focus == g_ui.edit_profile || (focus && GetParent(focus) == g_ui.hwnd &&
-                                           GetDlgCtrlID(focus) >= IDC_EDIT_RANKED && GetDlgCtrlID(focus) < IDC_EDIT_RANKED + 3))
+                                           GetDlgCtrlID(focus) >= IDC_EDIT_NUM && GetDlgCtrlID(focus) < IDC_EDIT_NUM + 4))
             SetFocus(g_ui.hwnd); // the arrows leave the text field
         nav_select(row, NULL);
     }
@@ -2054,8 +2051,8 @@ static void nav_choose(void) {
         nav_step(1);
     } else if (g_nav == NAV_GAMERTAG) {
         if (g_ui.edit_profile) { SetFocus(g_ui.edit_profile); SendMessageW(g_ui.edit_profile, EM_SETSEL, 0, -1); }
-    } else if (NAV_IS_GAMES(g_nav)) { // the count's field, to type a number
-        HWND edit = g_ui.edit_games[g_nav - NAV_RANKED];
+    } else if (NAV_NUM(g_nav) >= 0) { // the number's field, to type in
+        HWND edit = g_ui.edit_num[NAV_NUM(g_nav)];
         if (edit) { SetFocus(edit); SendMessageW(edit, EM_SETSEL, 0, -1); }
     } else {
         nav_step(1);
@@ -2457,8 +2454,8 @@ static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
     DeleteObject(br); DeleteObject(pen);
 }
 
-// A game count's row: its label, and its field (the edit control, drawn by itself) between a left and a right mark
-static void paint_games_row(HDC hdc, int row, const wchar_t *label) {
+// A number's row (EXP, a game count): its label, and its field (the edit control, drawn by itself) between a left and a right mark
+static void paint_num_row(HDC hdc, int row, const wchar_t *label) {
     const RECT r = nav_row_rect(row);
     const int selected = g_nav == row, cx = s_px(48);
     RECT lbl = { cx, r.top, cx + s_px(104), r.bottom };
@@ -2593,12 +2590,12 @@ static void paint_window(HWND hwnd) {
             DrawTextW(hdc, g_ui.profile_err, -1, &perr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         }
 
-        paint_value_row(hdc, NAV_RANK, L"Rank");
-        paint_value_row(hdc, NAV_SKILL, L"Playlist Rank");
+        paint_num_row(hdc, NAV_EXP, L"EXP");
+        paint_value_row(hdc, NAV_SKILL, L"Highest Skill");
         paint_value_row(hdc, NAV_PLATE, L"Nameplate");
-        paint_games_row(hdc, NAV_RANKED, L"RANKED");
-        paint_games_row(hdc, NAV_SOCIAL, L"SOCIAL");
-        paint_games_row(hdc, NAV_CUSTOM, L"CUSTOM");
+        paint_num_row(hdc, NAV_RANKED, L"RANKED");
+        paint_num_row(hdc, NAV_SOCIAL, L"SOCIAL");
+        paint_num_row(hdc, NAV_CUSTOM, L"CUSTOM");
         paint_value_row(hdc, NAV_MENU, L"Main Menu");
 
         // Skip launcher checkbox
@@ -2631,9 +2628,9 @@ static void paint_window(HWND hwnd) {
     {
         const int fy = (s_px(557) + cr.bottom) / 2;
         int fx = pad;
-        const int value_row = g_nav >= NAV_RANK && g_nav <= NAV_MENU;
+        const int value_row = g_nav >= NAV_EXP && g_nav <= NAV_MENU;
         fx += draw_prompt(hdc, fx, fy, GLYPH_A, -1, L"A", RGB(84, 160, 56), L"ENTER",
-                          g_nav == NAV_SKIP ? L"Toggle" : NAV_IS_GAMES(g_nav) ? L"Type" : value_row ? L"Next" : L"Select") +
+                          g_nav == NAV_SKIP ? L"Toggle" : NAV_NUM(g_nav) >= 0 ? L"Type" : value_row ? L"Next" : L"Select") +
               s_px(22);
         fx += draw_prompt(hdc, fx, fy, GLYPH_B, -1, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") +
               s_px(22);
@@ -2658,32 +2655,14 @@ static RECT skip_checkbox_rect(void) {
     return r;
 }
 
-// The rank each profile's service record shows (Xbox LIVE's ranks being out of reach): data\profiles\ranks.txt, a line
-// per profile "<rank> <grade> <gamertag>", read by the game (port/sdk/online/xlive_offline.cpp: port_profile_rank).
-static const struct { unsigned char rank, grade; const wchar_t *name; } k_ranks[] = {
-    { 0, 0, L"None" }, { 1, 0, L"Recruit" },
-    { 2, 0, L"Apprentice" }, { 2, 1, L"Apprentice Grade 2" },
-    { 3, 0, L"Private" }, { 3, 1, L"Private Grade 2" },
-    { 4, 0, L"Corporal" }, { 4, 1, L"Corporal Grade 2" },
-    { 5, 0, L"Sergeant" }, { 5, 1, L"Sergeant Grade 2" }, { 5, 2, L"Sergeant Grade 3" },
-    { 6, 0, L"Gunnery Sergeant" }, { 6, 1, L"Gunnery Sergeant Grade 2" }, { 6, 2, L"Gunnery Sergeant Grade 3" },
-    { 6, 3, L"Master Sergeant" },
-    { 7, 0, L"Lieutenant" }, { 7, 1, L"Lieutenant Grade 2" }, { 7, 2, L"Lieutenant Grade 3" }, { 7, 3, L"First Lieutenant" },
-    { 8, 0, L"Captain" }, { 8, 1, L"Captain Grade 2" }, { 8, 2, L"Captain Grade 3" }, { 8, 3, L"Staff Captain" },
-    { 9, 0, L"Major" }, { 9, 1, L"Major Grade 2" }, { 9, 2, L"Major Grade 3" }, { 9, 3, L"Field Major" },
-    { 10, 0, L"Commander" }, { 10, 1, L"Commander Grade 2" }, { 10, 2, L"Commander Grade 3" }, { 10, 3, L"Strike Commander" },
-    { 11, 0, L"Colonel" }, { 11, 1, L"Colonel Grade 2" }, { 11, 2, L"Colonel Grade 3" }, { 11, 3, L"Force Colonel" },
-    { 12, 0, L"Brigadier" }, { 12, 1, L"Brigadier Grade 2" }, { 12, 2, L"Brigadier Grade 3" }, { 12, 3, L"Brigadier General" },
-    { 13, 0, L"General" }, { 13, 1, L"General Grade 2" }, { 13, 2, L"General Grade 3" }, { 13, 3, L"5 Star General" },
-};
-#define RANK_COUNT ((int)(sizeof(k_ranks) / sizeof(k_ranks[0])))
 #define RANKS_CAP 16384
 
 static const wchar_t *const k_plates[] = { L"None", L"Bungie.net", L"Bungie Pro", L"Bungie Staff" };
 #define PLATE_COUNT ((int)(sizeof(k_plates) / sizeof(k_plates[0])))
 
-// data\profiles\<file>: a line per profile "<value> [<value>] <gamertag>" (ranks.txt: rank and grade; nameplates.txt:
-// the k_plates index), read by the game (port/sdk/online/xlive_offline.cpp)
+// data\profiles\<file>: a line per profile "<value> .. <gamertag>" (exp.txt: the EXP; skills.txt: the Highest Skill;
+// nameplates.txt: the k_plates index; games.txt: the Ranked, Social and Custom games), read by the game
+// (port/sdk/online/xlive_offline.cpp)
 static int profile_file_path(const wchar_t *file, wchar_t *path) {
     wchar_t dir[PATH_CAP];
     if (!join_path(dir, PATH_CAP, g_cfg.data_dir, L"profiles")) return 0;
@@ -2770,33 +2749,31 @@ static void save_profile_line(const wchar_t *file, const char *gamertag, int v0,
 // total, port/sdk/online/xlive_offline.cpp: port_profile_games), else 0
 static void games_for_profile(const char *gamertag, int values[3]) {
     if (!profile_line_lookup(L"games.txt", gamertag, 3, values)) values[0] = values[1] = values[2] = 0;
-    for (int k = 0; k < 3; ++k) values[k] = values[k] < 0 ? 0 : values[k] > GAMES_MAX ? GAMES_MAX : values[k];
+    for (int k = 0; k < 3; ++k) values[k] = values[k] < 0 ? 0 : values[k] > NUM_MAX ? NUM_MAX : values[k];
 }
 
 static void current_gamertag(char *out, int cap);
 
-// The game counts' fields saved for the profile in the box
-static void save_games_for_profile(void) {
+// A number field saved for the profile in the box: EXP (0), else the game counts
+static void save_num_for_profile(int i) {
     char tag[GAMERTAG_MAX * 4 + 4];
     int values[3];
     current_gamertag(tag, (int)sizeof(tag));
-    for (int k = 0; k < 3; ++k) values[k] = games_field_value(k);
+    if (i == 0) {
+        save_profile_line(L"exp.txt", tag, num_field_value(0), -1);
+        return;
+    }
+    for (int k = 0; k < 3; ++k) values[k] = num_field_value(k + 1);
     save_profile_values(L"games.txt", tag, values, 3);
 }
 
-// The k_ranks index for gamertag, or 0 (None)
-static int rank_for_profile(const char *gamertag) {
-    int values[2];
-    if (profile_line_lookup(L"ranks.txt", gamertag, 2, values))
-        for (int i = 0; i < RANK_COUNT; ++i)
-            if (k_ranks[i].rank == values[0] && k_ranks[i].grade == values[1]) return i;
-    return 0;
-}
-
-static void save_rank_for_profile(const char *gamertag, int index) {
-    if (index >= 0 && index < RANK_COUNT)
-        save_profile_line(L"ranks.txt", gamertag, k_ranks[index].rank, k_ranks[index].grade);
-}
+// The network configuration's defaults (tu/networkinglibxbox/network_configuration.cpp): the least EXP each rank and
+// grade takes (rank * 4 + grade, 0 for none), and the least skill each rank takes
+static const short k_rank_grade_exp[56] = {
+    0, 0, 0, 0,   1, 0, 0, 0,   2, 3, 0, 0,   5, 7, 0, 0,   10, 15, 0, 0,   20, 30, 40, 0,   50, 60, 150, 300,
+    70, 85, 200, 400,   100, 150, 300, 600,   200, 300, 600, 1200,   300, 450, 900, 1800,   400, 600, 1200, 2400,
+    500, 1000, 2000, 4000,   600, 1200, 2500, 5000 };
+static const unsigned char k_rank_skill[14] = { 1, 1, 1, 1, 1, 1, 1, 10, 20, 30, 35, 40, 45, 50 };
 
 // The k_plates index for gamertag, or 0 (None)
 static int plate_for_profile(const char *gamertag) {
@@ -2804,16 +2781,26 @@ static int plate_for_profile(const char *gamertag) {
     return profile_line_lookup(L"nameplates.txt", gamertag, 1, &value) && value < PLATE_COUNT ? value : 0;
 }
 
-// The profile's Playlist Rank (data\\profiles\\skills.txt, "<skill> <gamertag>": the 1-50 skill the game shows beside
-// its rank, port/sdk/online/xlive_offline.cpp: port_profile_skill), else the least its rank takes (the network
-// configuration's defaults: Captain 10 .. General 50, 1 below Captain)
+// The profile's Highest Skill (data\profiles\skills.txt, "<skill> <gamertag>": the 1-50 skill the game shows beside its
+// rank, and which with its EXP gives the rank, port/sdk/online/xlive_offline.cpp: port_profile_skill), else 1
 static int skill_for_profile(const char *gamertag) {
     int value;
-    if (profile_line_lookup(L"skills.txt", gamertag, 1, &value) && value >= 1 && value <= 50) return value;
-    static const int k_rank_skill[14] = { 1, 1, 1, 1, 1, 1, 1, 10, 20, 30, 35, 40, 45, 50 };
-    const int index = rank_for_profile(gamertag);
-    const int rank = index > 0 && index < RANK_COUNT ? k_ranks[index].rank : 0;
-    return rank < 14 ? k_rank_skill[rank] : 1;
+    return profile_line_lookup(L"skills.txt", gamertag, 1, &value) && value >= 1 && value <= 50 ? value : 1;
+}
+
+// The profile's EXP (data\profiles\exp.txt, "<exp> <gamertag>", 0..100000, port/sdk/online/xlive_offline.cpp:
+// port_profile_experience); a profile with a rank an earlier launcher chose and no EXP yet is given the least EXP and
+// skill that rank takes, saved. Else 0.
+static int exp_for_profile(const char *gamertag) {
+    int value, old[2];
+    if (profile_line_lookup(L"exp.txt", gamertag, 1, &value)) return value < 0 ? 0 : value > NUM_MAX ? NUM_MAX : value;
+    if (!profile_line_lookup(L"ranks.txt", gamertag, 2, old) || old[0] < 1 || old[0] > 13 || old[1] < 0 || old[1] > 3)
+        return 0;
+    int exp = k_rank_grade_exp[old[0] * 4 + old[1]];
+    for (int g = old[1]; exp == 0 && g >= 0; --g) exp = k_rank_grade_exp[old[0] * 4 + g];
+    save_profile_line(L"exp.txt", gamertag, exp, -1);
+    if (!profile_line_lookup(L"skills.txt", gamertag, 1, &value)) save_profile_line(L"skills.txt", gamertag, k_rank_skill[old[0]], -1);
+    return exp;
 }
 
 // The gamertag in the box, UTF-8
@@ -2849,18 +2836,19 @@ static void current_gamertag(char *out, int cap) {
     WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL);
 }
 
+// The profile fields filled from the profile in the box
 static void refresh_rank_combo(void) {
     char tag[GAMERTAG_MAX * 4 + 4];
-    if (!g_ui.combo_rank) return;
     current_gamertag(tag, (int)sizeof(tag));
-    SendMessageW(g_ui.combo_rank, CB_SETCURSEL, (WPARAM)rank_for_profile(tag), 0);
+    const int exp = exp_for_profile(tag); // (before the skill: a rank an earlier launcher chose gives both)
     if (g_ui.combo_plate) SendMessageW(g_ui.combo_plate, CB_SETCURSEL, (WPARAM)plate_for_profile(tag), 0);
     if (g_ui.combo_skill) SendMessageW(g_ui.combo_skill, CB_SETCURSEL, (WPARAM)(skill_for_profile(tag) - 1), 0);
     int games[3];
     games_for_profile(tag, games);
-    g_ui.games_loading = 1; // shown, not saved again (nor for each gamertag typed)
-    for (int k = 0; k < 3; ++k) games_field_set(k, games[k]);
-    g_ui.games_loading = 0;
+    g_ui.num_loading = 1; // shown, not saved again (nor for each gamertag typed)
+    num_field_set(0, exp);
+    for (int k = 0; k < 3; ++k) num_field_set(k + 1, games[k]);
+    g_ui.num_loading = 0;
     gamerpic_load_for_profile(tag);
 }
 
@@ -3015,17 +3003,17 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 return 0;
             }
             const int row = nav_row_at(pt);
-            if (NAV_IS_GAMES(row)) { // a game count: its marks step it, else its field takes the typing
+            if (NAV_NUM(row) >= 0) { // a number: its marks step it, else its field takes the typing
                 nav_select(row, NULL);
                 RECT v = nav_value_rect(row);
                 if (PtInRect(&v, pt) && (pt.x < v.left + s_px(20) || pt.x >= v.right - s_px(20))) {
-                    games_step(row, pt.x < v.left + s_px(20) ? -1 : 1);
+                    num_step(row, pt.x < v.left + s_px(20) ? -1 : 1);
                 } else {
                     nav_choose();
                 }
                 return 0;
             }
-            if (row >= NAV_RANK && row <= NAV_MENU) { // a value: its left half steps back, its right half on
+            if (row >= NAV_EXP && row <= NAV_MENU) { // a value: its left half steps back, its right half on
                 nav_select(row, NULL);
                 RECT v = nav_value_rect(row);
                 if (PtInRect(&v, pt)) nav_step(pt.x < (v.left + v.right) / 2 ? -1 : 1);
@@ -3049,7 +3037,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         }
         const int row = nav_row_at(pt);
-        if (row >= NAV_RANK && row <= NAV_MENU) { // the wheel over a value steps it
+        if (row >= NAV_EXP && row <= NAV_MENU) { // the wheel over a value steps it
             nav_select(row, NULL);
             nav_step(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
             return 0;
@@ -3123,19 +3111,20 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         }
-        if (id >= IDC_EDIT_RANKED && id < IDC_EDIT_RANKED + 3) { // a game count's field
-            const int i = id - IDC_EDIT_RANKED;
+        if (id >= IDC_EDIT_NUM && id < IDC_EDIT_NUM + 4) { // a number's field
+            const int i = id - IDC_EDIT_NUM;
             if (HIWORD(wp) == EN_SETFOCUS) {
-                nav_select(NAV_RANKED + i, NULL);
-            } else if (HIWORD(wp) == EN_CHANGE && !g_ui.games_loading) {
+                nav_select(NAV_NUM_ROW(i), NULL);
+            } else if (HIWORD(wp) == EN_CHANGE && !g_ui.num_loading) {
                 wchar_t text[16] = {0};
-                GetWindowTextW(g_ui.edit_games[i], text, 15);
-                if (games_field_value(i) == GAMES_MAX && lstrcmpW(text, L"100000") != 0)
-                    games_field_set(i, GAMES_MAX); // capped (saved by its own change)
+                GetWindowTextW(g_ui.edit_num[i], text, 15);
+                if (num_field_value(i) == NUM_MAX && lstrcmpW(text, L"100000") != 0)
+                    num_field_set(i, NUM_MAX); // capped (saved by its own change)
                 else
-                    save_games_for_profile();
-            } else if (HIWORD(wp) == EN_KILLFOCUS && GetWindowTextLengthW(g_ui.edit_games[i]) == 0) {
-                games_field_set(i, 0);
+                    save_num_for_profile(i);
+            } else if (HIWORD(wp) == EN_KILLFOCUS) {
+                if (GetWindowTextLengthW(g_ui.edit_num[i]) == 0) num_field_set(i, 0);
+                else save_num_for_profile(i);
             }
             return 0;
         }
@@ -3161,14 +3150,6 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             char tag[GAMERTAG_MAX * 4 + 4];
             current_gamertag(tag, (int)sizeof(tag));
             save_profile_line(L"nameplates.txt", tag, (int)SendMessageW(g_ui.combo_plate, CB_GETCURSEL, 0, 0), -1);
-            return 0;
-        }
-        if (id == IDC_COMBO_RANK && HIWORD(wp) == CBN_SELCHANGE) {
-            char tag[GAMERTAG_MAX * 4 + 4];
-            current_gamertag(tag, (int)sizeof(tag));
-            save_rank_for_profile(tag, (int)SendMessageW(g_ui.combo_rank, CB_GETCURSEL, 0, 0));
-            if (g_ui.combo_skill) // a profile without a Playlist Rank of its own shows the new rank's
-                SendMessageW(g_ui.combo_skill, CB_SETCURSEL, (WPARAM)(skill_for_profile(tag) - 1), 0);
             return 0;
         }
         if (id == IDC_COMBO_SKILL && HIWORD(wp) == CBN_SELCHANGE) {
@@ -3390,17 +3371,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     if (g_ui.btn_prof_menu) {
         EnableWindow(g_ui.btn_prof_menu, g_cfg.profile_count > 1);
     }
-    // Rank: the profile's service record rank
-    g_ui.combo_rank = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-                                      cx + s_px(104), s_px(216), s_px(244), s_px(320),
-                                      hwnd, (HMENU)IDC_COMBO_RANK, hInst, NULL);
-    if (g_ui.combo_rank) {
-        SendMessageW(g_ui.combo_rank, WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
-        for (int i = 0; i < RANK_COUNT; ++i)
-            SendMessageW(g_ui.combo_rank, CB_ADDSTRING, 0, (LPARAM)k_ranks[i].name);
-        refresh_rank_combo();
-    }
-    // Playlist Rank: the profile's 1-50 skill, beside its rank in lobbies and on its service record
+    // Highest Skill: the profile's 1-50 skill, beside its rank in lobbies and on its service record, and which with its
+    // EXP gives the rank
     g_ui.combo_skill = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                        cx + s_px(104), s_px(252), s_px(244), s_px(320),
                                        hwnd, (HMENU)IDC_COMBO_SKILL, hInst, NULL);
@@ -3423,17 +3395,19 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             SendMessageW(g_ui.combo_plate, CB_ADDSTRING, 0, (LPARAM)k_plates[i]);
         refresh_rank_combo();
     }
-    // Ranked, Social and Custom games: numbers typed in (0..100000), which the player details screen shows and whose
-    // total the service record's Training pin counts (layout_profile_controls places them in their rows)
-    for (int i = 0; i < 3; ++i) {
-        g_ui.edit_games[i] = CreateWindowExW(0, L"EDIT", L"0", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL,
-                                             cx + s_px(124), s_px(324) + s_px(36) * i, s_px(204), s_px(20),
-                                             hwnd, (HMENU)(INT_PTR)(IDC_EDIT_RANKED + i), hInst, NULL);
-        if (g_ui.edit_games[i]) {
-            SendMessageW(g_ui.edit_games[i], WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
-            SendMessageW(g_ui.edit_games[i], EM_SETLIMITTEXT, 6, 0);
+    // EXP, and the Ranked, Social and Custom games: numbers typed in (0..100000). The game works out the rank from the
+    // EXP and Highest Skill; the player details screen shows the games, and the service record's Training pin counts their
+    // total. Placed in their rows before they are filled (layout_profile_controls).
+    for (int i = 0; i < 4; ++i) {
+        g_ui.edit_num[i] = CreateWindowExW(0, L"EDIT", L"0", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
+                                           cx + s_px(124), s_px(216), s_px(204), s_px(20),
+                                           hwnd, (HMENU)(INT_PTR)(IDC_EDIT_NUM + i), hInst, NULL);
+        if (g_ui.edit_num[i]) {
+            SendMessageW(g_ui.edit_num[i], WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
+            SendMessageW(g_ui.edit_num[i], EM_SETLIMITTEXT, 6, 0);
         }
     }
+    layout_profile_controls();
     refresh_rank_combo();
     // Main Menu: which mainmenu.map the game loads
     g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
@@ -3490,8 +3464,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             // Enter and Space choose, Escape closes (or leaves the field)
             HWND focus = GetFocus();
             const int in_name = focus == g_ui.edit_profile;
-            const int in_edit = in_name || (focus && (focus == g_ui.edit_games[0] || focus == g_ui.edit_games[1] ||
-                                                      focus == g_ui.edit_games[2]));
+            const int in_edit = in_name || (focus && (focus == g_ui.edit_num[0] || focus == g_ui.edit_num[1] ||
+                                                      focus == g_ui.edit_num[2] || focus == g_ui.edit_num[3]));
             int used = 1;
             if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(hwnd, NULL, FALSE); }
             switch (m.wParam) {

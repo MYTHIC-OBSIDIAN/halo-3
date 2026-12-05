@@ -729,10 +729,33 @@ extern "C" unsigned long port_profile_nameplate_flags(unsigned long user_index);
 extern "C" unsigned long port_profile_rank_flags(unsigned long user_index);       // port/sdk/online/xlive_offline.cpp
 extern "C" int port_profile_games(unsigned long user_index, unsigned long *ranked, unsigned long *social,
                                   unsigned long *custom);                         // port/sdk/online/xlive_offline.cpp
-extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // port/sdk/online/xlive_offline.cpp
+extern "C" int port_profile_experience(unsigned long user_index, unsigned long *experience); // port/sdk/online/xlive_offline.cpp
 extern "C" unsigned long port_profile_skill(unsigned long user_index);           // port/sdk/online/xlive_offline.cpp
 #include "networking/network_configuration_types.h"
 #include "networking/network_configuration.h"
+#include "game/multiplayer_game_hopper.h"
+
+// PC: the EXP and Highest Skill entered for the profile at `user_index` in the launcher (Xbox LIVE's statistics being out
+// of reach), and the rank and grade they give, worked out as Xbox LIVE's statistics were
+// (multiplayer_game_hopper_compute_experience_rank: the highest rank whose skill the Highest Skill reaches, and its
+// highest grade the EXP reaches; no rank for 0 EXP). The Highest Skill is 1 when none is chosen. 0 for neither entered.
+extern "C" int port_profile_experience_rank(unsigned long user_index, long *experience, long *skill, long *rank, long *grade)
+{
+  unsigned long entered = 0;
+  const int have_experience = port_profile_experience(user_index, &entered);
+  long chosen = (long)port_profile_skill(user_index);
+  if (!have_experience && (chosen < 1 || chosen > 50))
+    return 0;
+  *skill = chosen < 1 || chosen > 50 ? 1 : chosen;
+  *experience = (long)entered;
+  long difference = 0;
+  *rank = 0;
+  *grade = 0;
+  multiplayer_game_hopper_compute_experience_rank(*experience, 0, *skill, &difference, rank, grade);
+  if (*rank < 0 || *rank > 13 || *grade < 0 || *grade > 3)
+    *rank = *grade = 0;
+  return 1;
+}
 
 // @address 0x46f9b8 ?user_interface_controller_get_player_configuration@@YAXW4e_controller_index@@PAUs_player_identifier@@PAUs_player_configuration@@@Z
 void user_interface_controller_get_player_configuration(
@@ -763,20 +786,19 @@ void user_interface_controller_get_player_configuration(
     result->client.bungienet_user = ui_controller->flags | port_profile_nameplate_flags((unsigned long)controller_index) |
         port_profile_rank_flags((unsigned long)controller_index); // PC: the launcher's nameplate and rank
     {
-      // PC: the global statistics Xbox LIVE kept for the profile, from the launcher's rank, grade and Playlist Rank: the
-      // least EXP the rank and grade take, and the Playlist Rank as the highest skill (else the least skill the rank
-      // takes, at least 1); the host makes its EXP, rank and grade of them (network_session_membership.cpp)
-      long rank = 0, grade = 0;
-      if (port_profile_rank((unsigned long)controller_index, &rank, &grade) && rank >= 0 && rank < 14 && grade >= 0 && grade < 4)
+      // PC: the global statistics Xbox LIVE kept for the profile: the EXP and Highest Skill entered in the launcher; the
+      // host works out the rank and grade from them as Xbox LIVE's were (multiplayer_game_hopper_build_calculated_stats),
+      // and every lobby has them as the player's configuration's bungienet_user bits 8..12 (rank + 1, none for 0 EXP)
+      // and 13..14 (grade) too (gui_roster_data.cpp)
+      long experience = 0, skill = 1, rank = 0, grade = 0;
+      if (port_profile_experience_rank((unsigned long)controller_index, &experience, &skill, &rank, &grade))
       {
-        const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
-        long skill = (long)port_profile_skill((unsigned long)controller_index);
-        if (skill < 1 || skill > 50)
-          skill = g_network_configuration.rank_experience_thresholds[rank];
         result->client.global_statistics.valid = true;
-        result->client.global_statistics.experience_base = experience > 0 ? experience : 0;
+        result->client.global_statistics.experience_base = experience;
         result->client.global_statistics.experience_penalty = 0;
-        result->client.global_statistics.highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+        result->client.global_statistics.highest_skill = skill;
+        if (experience > 0)
+          result->client.bungienet_user |= (long)(((unsigned long)(rank + 1) << 8) | ((unsigned long)grade << 13));
       }
       // PC: the Ranked, Social and Custom games entered for the profile in the launcher, as Xbox LIVE's displayed
       // statistics were: the player details screen shows them, and their total is the games the service record's

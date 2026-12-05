@@ -689,24 +689,6 @@ void c_network_session_membership::update_player_configuration_from_host(long pl
     memset(&calculated_statistics, 0, sizeof(calculated_statistics));
     multiplayer_game_hopper_build_calculated_stats(&player->configuration.client.global_statistics,
         &player->configuration.client.hopper_statistics, &calculated_statistics);
-#if !defined(_XBOX) || defined(__clang__)
-    // PC: the launcher's rank and grade, which the player's configuration carries (bungienet_user bits 8..12 rank + 1,
-    // 13..14 grade: port/sdk/online/xlive_offline.cpp port_profile_rank_flags), with the least EXP they take, as the
-    // stats Xbox LIVE kept would give them; the rank the stats compute is not kept, as a Playlist Rank chosen with it
-    // need not be one the stats reach it with
-    {
-        const unsigned long flags = (unsigned long)player->configuration.client.bungienet_user;
-        const long rank = (long)((flags >> 8) & 0x1f) - 1, grade = (long)((flags >> 13) & 3);
-        if (rank >= 0 && rank < 14)
-        {
-            const long experience = g_network_configuration.rank_grade_thresholds[rank * 4 + grade];
-            calculated_statistics.global_valid = true;
-            calculated_statistics.experience = experience > 0 ? experience : 0;
-            calculated_statistics.experience_rank = rank;
-            calculated_statistics.experience_grade = grade;
-        }
-    }
-#endif
     if (memcmp(&calculated_statistics, &player->configuration.host.calculated_statistics, sizeof(s_calculated_player_statistics)) != 0) {
         memcpy(&player->configuration.host.calculated_statistics, &calculated_statistics, sizeof(s_calculated_player_statistics));
         increment_update();
