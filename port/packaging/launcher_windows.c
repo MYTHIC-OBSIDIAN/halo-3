@@ -139,6 +139,7 @@ typedef struct {
     HWND     combo_skill;
     HWND     edit_num[4];   // the number fields: EXP, Ranked, Social and Custom games
     int      num_loading;   // the fields being filled from the profile (not an edit to save)
+    int      closing;       // the window going: its fields' last notifications are not edits to save
     HWND     btn_import;
     HWND     hover_btn;
 
@@ -2886,6 +2887,15 @@ static void show_profile_menu(HWND hwnd) {
 // The launcher's pointer (halo3.rc's halo3.cur, as the game's), set by setup_window's class registration.
 static HCURSOR g_launcher_cursor;
 
+// Closes the launcher's window: the field being typed in is saved first (its focus taken while every field is whole),
+// and the fields' notifications while they are destroyed are ignored (g_ui.closing)
+static void close_launcher_window(HWND hwnd) {
+    HWND focus = GetFocus();
+    if (focus && focus != hwnd && IsChild(hwnd, focus)) SetFocus(hwnd);
+    g_ui.closing = 1;
+    DestroyWindow(hwnd);
+}
+
 static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_SETCURSOR: {
@@ -3115,6 +3125,8 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             const int i = id - IDC_EDIT_NUM;
             if (HIWORD(wp) == EN_SETFOCUS) {
                 nav_select(NAV_NUM_ROW(i), NULL);
+            } else if (g_ui.closing) {
+                // (destroyed, a field's text and its neighbours' are gone: saved as 0 they wiped the profile's numbers)
             } else if (HIWORD(wp) == EN_CHANGE && !g_ui.num_loading) {
                 wchar_t text[16] = {0};
                 GetWindowTextW(g_ui.edit_num[i], text, 15);
@@ -3177,7 +3189,7 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (!commit_selected_profile(g_ui.profile_err, 128)) { InvalidateRect(hwnd, NULL, FALSE); return 0; }
             g_ui.profile_err[0] = 0;
             g_ui.launch_after_ui = 1;
-            DestroyWindow(hwnd);
+            close_launcher_window(hwnd);
             return 0;
         case IDC_BTN_REBUILD:
             g_cfg.rebuild_shaders = 1;
@@ -3227,10 +3239,11 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             LeaveCriticalSection(&g_ui.lock);
             return 0;
         }
-        DestroyWindow(hwnd);
+        close_launcher_window(hwnd);
         return 0;
 
     case WM_DESTROY:
+        g_ui.closing = 1;
         PostQuitMessage(0);
         return 0;
     }
