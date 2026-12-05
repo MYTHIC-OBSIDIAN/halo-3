@@ -5,7 +5,8 @@ usage: convert.py <mcc map> <out map> [donor 360 map name, default sidewinder]
 Tags the 360 maps have are taken from them (with their dependencies and resources); the rest is converted from the
 MCC map. See NOTES.md.
 """
-import collections, copy, json, os, struct, sys, time
+import collections, copy, json, math, os, struct, sys, time
+import numpy as np
 sys.path.insert(0, '/home/claude/mcc/conv')
 from caches import Cache
 from mccres import MccResources, SharedVersionMismatch
@@ -73,6 +74,8 @@ class Converter:
         self.shaders = shaders.ShaderMapper(self)
         self.alias = {}            # converted ref -> the MCC tag it is made from (halograms drawn as shaders)
         self.bump_detail_scale = {}  # bump detail bitmap variant -> the MCC shader's bump_detail_coefficient
+        for d, src in self.DOUBLE_MULTIPLY_DECALS.items():      # decal bitmaps with their alpha test baked in
+            if ('bitm', src) in self.mcc.index: self.alias[('bitm', d)] = ('bitm', src)
         self.sounds = sounds.SoundMerger(self)
         self.glow = terrainglow.TerrainGlow(self, note, map_refs)  # Halo Online's self-illuminated terrain
         self.ho = self.ho_scenario = None
@@ -624,6 +627,45 @@ class Converter:
                         out |= {tuple(r) for r in ref_iter(shader) if r[0] == 'bitm'}
         return out
 
+    # {decal bitmap made here: the MCC bitmap it is made from}: a double multiply shader's decal with its alpha test
+    # baked in (shaders.SHADER_TEXTURE_BITMAP draws Sky Bridge's container decal with it)
+    DOUBLE_MULTIPLY_DECALS = {
+        'levels\\multi\\s3d_sky_bridgenew\\bitmaps\\sbr_container_01_decal_double_multiply':
+            'levels\\multi\\s3d_sky_bridgenew\\bitmaps\\sbr_container_01_decal',
+    }
+
+    def double_multiply_pixels(self, ref, src, img, mdd):
+        """(MCC definition, (primary, secondary)) of decal bitmap `ref`: MCC bitmap `src`'s top level as linear
+        A8R8G8B8, its colour where its alpha passes MCC's alpha test (0.5) and 0.5 elsewhere, which a double multiply
+        blend (2 x source x scene) leaves as the scene. Linear, so the 0.5 is exact (the decal's own colour taken from
+        its sRGB texels), and uncompressed (DXT's 5:6:5 ends cannot hold 0.5: the background would tint the crate).
+        Levels from the top down, box filtered, every level primary."""
+        top = self.glow._top(src)
+        if top is None:
+            raise ValueError('double multiply decal %s: no pixels for %s' % (ref[1], src[1]))
+        rgba = top[1].astype(np.float64)
+        c = rgba[..., :3]
+        lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        out = np.where((rgba[..., 3:4] >= 0.5), lin, 0.5)
+        w, h = struct.unpack_from('<hh', mdd, 0x28)
+        levels = struct.unpack_from('<b', mdd, 0x2d)[0]
+        def half(a):
+            h0, w0 = a.shape[:2]
+            fy, fx = (2 if h0 > 1 else 1), (2 if w0 > 1 else 1)
+            return a[:h0 // fy * fy, :w0 // fx * fx].reshape(h0 // fy, fy, w0 // fx, fx, 3).mean((1, 3))
+        data, cur = bytearray(), out
+        for level in range(max(1, levels)):
+            if level: cur = half(cur)
+            bgra = np.concatenate([cur[..., ::-1], np.ones(cur.shape[:2] + (1,))], -1)
+            data += (np.clip(bgra, 0, 1) * 255 + 0.5).astype(np.uint8).tobytes()
+        img['Format'], img['Curve'] = 11, 3
+        d = bytearray(mdd)
+        struct.pack_into('<I', d, 0, len(data))
+        struct.pack_into('<I', d, 0x14, 0)
+        struct.pack_into('<B', d, 0x2f, 0)
+        note('double multiply decal baked (alpha test, linear 0.5 outside it)', (ref[1], round(float((rgba[..., 3] >= 0.5).mean()), 3)))
+        return bytes(d), (bytes(data), b'')
+
     def mcc_bitm(self, ref, t):
         src = self.alias.get(ref, ref)          # a bump detail variant is made from its MCC bitmap
         scale = self.bump_detail_scale.get(ref)
@@ -669,6 +711,8 @@ class Converter:
                     segs = self.scaled_bump_detail(ref, img, mdd, segs, scale)
                 if ref in self.glow.masks:
                     segs = self.glow.mask_pixels(ref, img, mdd)
+                if ref[1] in self.DOUBLE_MULTIPLY_DECALS:
+                    mdd, segs = self.double_multiply_pixels(ref, src, img, mdd)
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap,
                                                                                allow_split=tuple(ref) not in self.fp_bitmaps)
             else:
@@ -1041,6 +1085,23 @@ class Converter:
 
     def mcc_mode(self, ref, t):
         self.geometry(ref, t['Geometry'])
+        return t
+
+    def mcc_cfxs(self, ref, t):
+        """camera fx: Halo Online's colour grading (MCC draws it; the 360's camera fx have none) brightness as
+        exposure. Reactor's outdoor camera fx grade brightness +0.225 (contrast 0.78), which the 360 dropped, so the
+        map drew darker than MCC (asked for, 2026-12-05: slightly too dim). A brightness b lifts a mid grey (0.5) to
+        0.5 + b: the auto exposure's target brightness and range are raised by log2((0.5 + b) / 0.5) stops (0.54 for
+        Reactor outdoors, 0.06 indoors). Its contrast and the other grading are not drawn."""
+        for bc in t.get('ColorGrading', {}).get('BrightnessContrast', []):
+            b = bc.get('Brightness', 0.0)
+            if not (bc.get('Flags', 0) & 1) or abs(b) < 1e-6 or 0.5 + b <= 0: continue
+            stops = math.log2((0.5 + b) / 0.5)
+            e = t['Exposure']
+            e['AutoBrightness'] += stops
+            e['ExposureRange'] = [x + stops for x in e['ExposureRange']]
+            note('camera fx: colour grading brightness as exposure', (ref[1], round(b, 3), round(stops, 3)))
+        self.drop_mcc_resources(ref, t)
         return t
 
     def mcc_skya(self, ref, t):
@@ -1476,7 +1537,31 @@ class Converter:
                     e['Name'] = max(names, key=names.get)
                     note('Forge palette name from retail', (name, e['Name']))
                 seen.add(r); kept.append(e)
-            t[key] = kept
+            t[key] = self.forge_order(key, kept)
+
+    def forge_order(self, key, entries):
+        """a Forge palette in the stock maps' order, Sandbox's (asked for, 2026-12-05): entries Sandbox's palette has
+        (by Forge name) in its order; the others, the map's own pieces, first in Scenery (as Sandbox lists its own
+        sand_ pieces before the common ones) and last in the other palettes, in the order they came"""
+        if not hasattr(self, '_sandbox_forge'):
+            self._sandbox_forge = {}
+            path = next((p for p in self.S.order if os.path.basename(p) == 'sandbox.map'), None)
+            if path is not None:
+                c = self.S.cache(path)
+                st = c.read_tag(c.index[[k for k in c.index if k[0] == 'scnr'][0]])
+                for k in [k for k in st if k.startswith('Sandbox') and isinstance(st[k], list)]:
+                    names = [e['Name'] if isinstance(e['Name'], str) else c.sid_str(e['Name']) for e in st[k]]
+                    self._sandbox_forge[k] = {n: i for i, n in reversed(list(enumerate(names)))}
+            else:
+                note('Forge palette order: no sandbox.map among the 360 maps')
+        order = self._sandbox_forge.get(key, {})
+        name = lambda e: e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
+        known = sorted((e for e in entries if name(e) in order), key=lambda e: order[name(e)])
+        own = [e for e in entries if name(e) not in order]
+        out = own + known if key == 'SandboxScenery' else known + own
+        if [name(e) for e in out] != [name(e) for e in entries]:
+            note('Forge palette ordered as Sandbox', (key, [name(e) for e in out]))
+        return out
 
     def retail_forge_names(self):
         """the names retail Forge palettes give their objects (every 360 multiplayer scenario's sandbox blocks)"""

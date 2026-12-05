@@ -33,20 +33,28 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
 # map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
 ENVIRONMENT_LOSS_COST = 3
-# shaders drawn with a template of their own choosing, not the nearest by options: Sky Bridge's container decal (alpha
-# tested, double multiply, which no 360 template has with an alpha test: the nearest drew black boxes round every
-# letter, diffuse only drew the letters black) keeps its alpha test with its own material (the background cut away),
-# its reflection and specular off (SHADER_REAL_OVERRIDE). (Self-illuminated letters were tried on 2026-12-04 and
-# reverted.)
+# shaders drawn with a template of their own choosing, not the nearest by options. Sky Bridge's container decal: MCC's
+# is alpha tested and double multiply (cook_torrance), a blend no 360 template has with an alpha test. MCC's double
+# multiply entry points (static_per_pixel, static_sh, ...) read only the albedo maps, no lighting, so the letters
+# show the container under them twice the decal's colour: a lighter tint of the red or blue. Drawn with the 360's
+# double multiply template (_0_0_0_0_2_1_5_4_0_0, which reads only the albedo and self-illumination maps there too),
+# its self-illumination off, from a copy of the decal bitmap with the alpha test baked in: outside the letters the
+# texel is 0.5, linear (DOUBLE_MULTIPLY_DECALS in convert.py), which double multiply leaves the container as it is.
+# (Without it the nearest double multiply template drew black boxes round every letter: the texels there are black;
+# alpha tested and lit the letters came out near black, self-illuminated white; 2026-12-04.)
 SHADER_TEMPLATE_OVERRIDE = {
-    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_1_2_1_2_0_0_0_0',
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': 'shaders\\shader_templates\\_0_0_0_0_2_1_5_4_0_0',
 }
 # {shader: {texture parameter: the parameter whose texture it takes}} (none at present)
 SHADER_TEXTURE_FROM = {}
+# {shader: {texture parameter: the bitmap it takes}}
+SHADER_TEXTURE_BITMAP = {
+    'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': {
+        'base_map': 'levels\\multi\\s3d_sky_bridgenew\\bitmaps\\sbr_container_01_decal_double_multiply'},
+}
 SHADER_REAL_OVERRIDE = {
     'levels\\multi\\s3d_sky_bridgenew\\shaders\\sbr_container_01_decal': {
-        'albedo_color': [1.0, 1.0, 1.0, 1.0], 'specular_coefficient': [0.0] * 4, 'area_specular_contribution': [0.0] * 4,
-        'analytical_specular_contribution': [0.0] * 4, 'environment_map_specular_contribution': [0.0] * 4},
+        'albedo_color': [1.0, 1.0, 1.0, 1.0], 'self_illum_color': [0.0, 0.0, 0.0, 1.0], 'self_illum_intensity': [0.0] * 4},
 }
 # MCC-only terrain material options and the 360 option each comes nearest (self-illumination and height maps
 # dropped): diffuse_only_plus_self_illum -> diffuse_only, diffuse_plus_specular_plus_self_illum / _heightmap /
@@ -281,6 +289,11 @@ class ShaderMapper:
                         'TextureTransformConstantIndex', e.get('TextureTransformConstantIndex'))
                     pp['TextureConstants'][tn.index(nm)] = e
                     note('shader texture taken from another of its parameters', (ref[1], nm, src))
+            for nm, bitmap in SHADER_TEXTURE_BITMAP.get(ref[1], {}).items():
+                tn = names(htree, 'TextureParameterNames')
+                if nm in tn and tn.index(nm) < len(pp['TextureConstants']):
+                    pp['TextureConstants'][tn.index(nm)]['Bitmap'] = ('bitm', bitmap)
+                    note('shader texture chosen for this shader', (ref[1], nm, bitmap))
             for nm, values in SHADER_REAL_OVERRIDE.get(ref[1], {}).items():
                 hn = names(htree, 'RealParameterNames')
                 if nm in hn and hn.index(nm) < len(pp['RealConstants']):

@@ -8,7 +8,7 @@ maps = json.load(open(os.path.join(ROOT, 'maps', 'maps.json')))
 for m in maps:
     if sys.argv[1:] and m['scenario'] not in sys.argv[1:]: continue
     zpath = os.path.join(ROOT, 'out', '%s-Halo-Online-Maps.zip' % m['name'])
-    replace = {'dlc/Halo Online Maps/%s%s' % (m['scenario'], suffix): package.image_blf(jpeg)
+    replace = {'dlc/online_anvil/%s%s' % (m['scenario'], suffix): package.image_blf(jpeg)
                for suffix, jpeg in package.map_images(m['picture']).items()}
     assert all(len(b) < package.IMAGE_FILE_LIMIT for b in replace.values())
     tmp = zpath + '.tmp'

@@ -84,7 +84,7 @@
 - Signed content: converted maps carry "MCC->360 CONVERTED MAP (UNSIGNED)" in the signature; port overrides
   (cache_files.cpp, autosave_queue.cpp, network_storage_cache.cpp) accept such maps and unsigned add-on
   .mapinfo / image files (downloadable content only).
-- `conv/package.py`: the DLC drop-in folder (<data>/dlc/Halo Online Maps/): <map>.map, .mapinfo (levl v3), images.
+- `conv/package.py`: the DLC drop-in folder (<data>/dlc/online_anvil/): <map>.map, .mapinfo (levl v3), images.
   Map id = the MCC scenario's MapId (Icebox 31; retail ids 30, 300-400, DLC 410-740).
 - Still dropped in Icebox: MCC-only animation graphs (turf_train, turf_hornet: 10 refs), MCC ambient sounds
   (18 refs), 5 decal bitmaps with no data (placeholders).

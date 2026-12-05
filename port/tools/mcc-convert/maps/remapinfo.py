@@ -12,10 +12,10 @@ for m in maps:
         # the zip of the same scenario under another name
         for z in glob.glob(os.path.join(ROOT, 'out', '*-Halo-Online-Maps.zip')):
             with zipfile.ZipFile(z) as zf:
-                if 'dlc/Halo Online Maps/%s.mapinfo' % m['scenario'] in zf.namelist():
+                if 'dlc/online_anvil/%s.mapinfo' % m['scenario'] in zf.namelist():
                     src = z
                     break
-    info_name = 'dlc/Halo Online Maps/%s.mapinfo' % m['scenario']
+    info_name = 'dlc/online_anvil/%s.mapinfo' % m['scenario']
     data = package.mapinfo(m['map_id'], m['name'], m['description'], m['scenario'], m['scenario'], 0,
                            m['min_players'], m['max_players'])
     tmp = zpath + '.tmp'

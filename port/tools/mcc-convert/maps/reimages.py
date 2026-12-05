@@ -7,7 +7,7 @@ ROOT = '/home/claude/mcc'
 maps = json.load(open(os.path.join(ROOT, 'maps', 'maps.json')))
 for m in maps:
     zpath = os.path.join(ROOT, 'out', '%s-Halo-Online-Maps.zip' % m['name'])
-    folder = 'dlc/Halo Online Maps/'
+    folder = 'dlc/online_anvil/'
     images = {folder + m['scenario'] + suffix: package.image_blf(data)
               for suffix, data in package.map_images(m['picture']).items()}
     for name, blf in images.items():
