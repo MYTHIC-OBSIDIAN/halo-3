@@ -651,8 +651,10 @@ class Converter:
         # the scene is kept gamma 2 encoded (the 360's hdr_gamma2: the shader writes sqrt of its colour), so the blend
         # multiplies encoded values: scene' = sqrt(scene) * 2 * sqrt(texel). A texel of 0.25 leaves the scene as it is
         # (0.5, the first try, drew every decal face 1.41 times brighter: light blocks over the crate, 2026-12-05), and
-        # MCC's scene * 2 * colour (linear) needs texel = colour / 2
-        out = np.where((rgba[..., 3:4] >= 0.5), lin / 2, 0.25)
+        # MCC's scene * 2 * colour (linear) needs texel = colour / 2. That was too faint to read (2026-12-05: asked
+        # for much lighter letters, the background still unseen): the letters' texels are their colour * 1.6, at most
+        # 1 (the decal's light grey, 0.6 linear, at 0.96: the scene twice as bright, encoded, under the letters)
+        out = np.where((rgba[..., 3:4] >= 0.5), np.minimum(lin * 1.6, 1.0), 0.25)
         w, h = struct.unpack_from('<hh', mdd, 0x28)
         levels = struct.unpack_from('<b', mdd, 0x2d)[0]
         def half(a):
@@ -1154,7 +1156,18 @@ class Converter:
                 f['RangeMin'], f['RangeMax'] = min(1.0, lo * k), min(1.0, hi * k); n += 1
         return lo, hi, n
 
+    # MCC's effect flags (FlagsMCC) -> the 360's (Flags): bits 0-7 the same; MCC's 8 and 9 (heavy performance, half
+    # resolution) have no 360 bit; its runtime flags from 10 up are the 360's from 8 up (TagTool's EffectFlags and
+    # EffectFlagsMCC). The 360 layout has no FlagsMCC, so every converted effect had lost them: Diamondback's bright
+    # dripping pipe lost force looping (set when an effect's events have no delay and no duration) and played its one
+    # tick once, so its spray never showed.
+    @staticmethod
+    def effect_flags_360(m):
+        return (m & 0xff) | ((m >> 10) << 8)
+
     def mcc_effe(self, ref, t):
+        if 'FlagsMCC' in t:
+            t['Flags'] = self.effect_flags_360(t.pop('FlagsMCC'))
         # MCC's effects run on its 60 Hz tick: an event that lasts one tick is 1/60 s. The 360 ticks at 30 Hz (its own
         # effects' shortest events are 1/30 s), so a 1/60 s event ended before the effect's first update and a
         # particle system whose emission follows its system's age (Diamondback's dripping pipe spray, the bright
