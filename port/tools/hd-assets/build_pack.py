@@ -8,7 +8,8 @@ The texture pack folder holds the pack's source images under .../data/gg18/<tag 
 Halo 3 bitmap each one replaces; a Halo 3 name differs from the pack's (the pack follows the Halo 3 Editing Kit's
 names: assault_rifle_diffuse for assault_rifle, assault_rifle_zbump for assault_rifle_bump, ...). Colour maps become
 DXT5 with the retail bitmap's colour curve; normal maps biased DXN (as the retail bump maps). Every level of a full mip
-chain is kept; level 0 apart from the mips, as the 360 keeps a large texture's.
+chain is kept; level 0 apart from the mips, as the 360 keeps a large texture's. Where the pack's normal map leaves out
+fine detail the retail one has (the Banshee canopy's honeycomb), retail_detail.py adds it back from the retail map.
 
 Needs the mcc-convert tools (texconv: the port's Xenos layout code, built as a library) and the retail maps
 (h3maps/) to read each replaced bitmap's format. The pack holds the texture pack's art: keep it out of the
@@ -23,6 +24,8 @@ sys.path.insert(0, '/home/claude/mcc/conv'); sys.path.insert(0, '/home/claude/mc
 import numpy as np
 from PIL import Image
 import texconv
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import retail_detail
 
 W = 'objects\\weapons\\'
 V = 'objects\\vehicles\\'
@@ -140,6 +143,10 @@ def build(root, out_path):
         im = Image.open(f)
         im.load()
         normal = name.endswith('_bump')
+        if normal and name in retail_detail.LATTICES:
+            n = np.asarray(im.convert('RGB')).astype(np.float64) / 255 * 2 - 1
+            n = retail_detail.detail(name, n / np.linalg.norm(n, axis=-1, keepdims=True))
+            im = Image.fromarray(np.clip(np.round((n * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8), 'RGB')
         w, h = im.size
         lv = levels_of(im, normal)
         primary = b''.join(lv)
