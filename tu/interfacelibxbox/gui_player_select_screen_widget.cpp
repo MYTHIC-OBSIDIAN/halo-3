@@ -1415,8 +1415,15 @@ extern "C" void player_select_actions_datasource_rebuild(c_player_select_actions
             online_user_is_friend(datasource->m_controller_index, target_xuid);
         bool squad_leader = !user_interface_interactive_session_is_group() && ::network_life_cycle_squad_local_peer_is_leader();
         bool squad_player_valid = squad_index != -1 && user_interface_session_is_player_valid(squad_index);
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: every lobby offers the player's service record (built from their player configuration, as
+        // online_guide_update_get_service_record builds it, no Xbox LIVE download), not only one on LIVE (asked for,
+        // 2026-12-05)
+        datasource->add_action(_player_select_string_service_record, in_ui_shell && !target_guest);
+#else
         datasource->add_action(_player_select_string_service_record,
             in_ui_shell && online && silver_or_gold_live && target_silver_or_gold_live && !target_guest);
+#endif
         datasource->add_action(_player_select_string_shared_files,
             in_ui_shell && online && silver_or_gold_live && target_silver_or_gold_live && !target_guest);
         datasource->add_action(_player_select_string_gamercard, online && silver_or_gold_live && target_silver_or_gold_live && !target_guest);
