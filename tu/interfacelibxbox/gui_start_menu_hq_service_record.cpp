@@ -535,13 +535,8 @@ void c_gui_start_menu_hq_service_record_pane::update(unsigned long current_milli
         profile.games_completed = dynamic_identity->games_played;
         profile.experience_base = dynamic_identity->hopper_weight;
         long player_class = network_configuration_get_player_class(&profile);
-#if !defined(_XBOX) || defined(__clang__)
-        // PC: the Training pin for ten games played (the Ranked, Social and Custom games entered in the launcher; five
-        // multiplayer wins count as ten: online_guide_xenon.cpp), not the rank or EXP the launcher's rank gives
-        bool has_rank = dynamic_identity->games_played >= g_network_configuration.basic_training_completion_minimum_games_completed;
-#else
+        // (PC: ten games played, the launcher's Ranked, Social and Custom games, or 5 EXP: online_guide_xenon.cpp)
         bool has_rank = player_class >= 2;
-#endif
         bool has_grade = player_class >= 3;
         const long &has_skill = static_cast<unsigned char>(player_class >= 4);
         long color_index = dynamic_identity->color_index;

@@ -1242,8 +1242,8 @@ static BOOL profile_line_store(const char *file, DWORD user_index, const long *v
 // Not an XDK call: a multiplayer game completed by user `dwUserIndex`'s profile, kept as the launcher shows it: one
 // more Custom game (profiles/games.txt, its Ranked and Social games kept) and, for a win, one more EXP (profiles/exp.txt),
 // each at most 100000 (port/probe/tu/blamlibxbox/game_results.cpp). The game reads them again for the player's
-// configuration (its player details, service record and rank).
-void port_profile_record_custom_game(DWORD dwUserIndex, BOOL won)
+// configuration (its player details, service record and rank). Returns the EXP earned (1, else 0).
+DWORD port_profile_record_custom_game(DWORD dwUserIndex, BOOL won)
 {
     long games[3] = { 0, 0, 0 };
     if (!profile_line_values("profiles/games.txt", dwUserIndex, games, 3))
@@ -1257,10 +1257,13 @@ void port_profile_record_custom_game(DWORD dwUserIndex, BOOL won)
         long experience = 0;
         if (!profile_line_values("profiles/exp.txt", dwUserIndex, &experience, 1) || experience < 0)
             experience = 0;
-        if (experience < 100000)
+        if (experience < 100000) {
             experience++;
-        profile_line_store("profiles/exp.txt", dwUserIndex, &experience, 1);
+            if (profile_line_store("profiles/exp.txt", dwUserIndex, &experience, 1))
+                return 1;
+        }
     }
+    return 0;
 }
 
 // Not an XDK call: the EXP entered for user `dwUserIndex`'s profile in the launcher (profiles/exp.txt in the data
@@ -1303,34 +1306,13 @@ BOOL port_profile_games(DWORD dwUserIndex, DWORD *ranked, DWORD *social, DWORD *
     return TRUE;
 }
 
-// The multiplayer wins counted for user `dwUserIndex`'s profile (profiles/<XUID>/custom_wins.txt, port_profile_count_
-// custom_win), 0 for none.
-static DWORD profile_custom_wins(DWORD dwUserIndex)
-{
-    if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
-        return 0;
-    char name[64];
-    store_file_name(dwUserIndex, "custom_wins.txt", name);
-    char text[16];
-    unsigned int size = 0;
-    DWORD wins = 0;
-    if (port_storage_data_read(name, text, sizeof(text), &size) == ERROR_SUCCESS)
-        for (unsigned int i = 0; i < size && text[i] >= '0' && text[i] <= '9' && wins < 100000000; i++)
-            wins = wins * 10 + (DWORD)(text[i] - '0');
-    return wins;
-}
-
 // Not an XDK call: the launcher's Highest Skill for user `dwUserIndex`'s profile packed for the player's configuration
-// (bungienet_user bits 16..21: the Highest Skill, 0 for none; bit 22: five multiplayer wins counted, which complete basic
-// training as ten games played do), so every lobby shows it (port/probe/tu/interfacelibxbox/gui_roster_data.cpp) and the
-// service record's Training pin follows them (port/probe/tu/networkinglibxbox/online_guide_xenon.cpp); the rank and
-// grade (bits 8..14) the game packs, worked out from the EXP (user_interface_controller.cpp). 0 for none.
+// (bungienet_user bits 16..21: the Highest Skill, 0 for none), so every lobby shows it
+// (port/probe/tu/interfacelibxbox/gui_roster_data.cpp); the rank and grade (bits 8..14) the game packs, worked out from
+// the EXP (user_interface_controller.cpp). 0 for none.
 DWORD port_profile_rank_flags(DWORD dwUserIndex)
 {
-    DWORD flags = port_profile_skill(dwUserIndex) << 16;
-    if (profile_custom_wins(dwUserIndex) >= 5)
-        flags |= 1u << 22;
-    return flags;
+    return port_profile_skill(dwUserIndex) << 16;
 }
 
 // Not an XDK call: the Bungie.net flags of the nameplate chosen for user `dwUserIndex`'s profile in the launcher
@@ -1347,36 +1329,10 @@ DWORD port_profile_nameplate_flags(DWORD dwUserIndex)
     return k_flags[value];
 }
 
-// Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile, counted in its folder of the data
-// directory (profiles/<XUID>/custom_wins.txt, a decimal number): five complete basic training (the service record's
-// Training pin, port_profile_rank_flags), as ten games played do. Counted for each local winner of a multiplayer game
-// of two or more players (port/probe/tu/blamlibxbox/game_results.cpp). Returns the wins counted, 0 for no profile (none
-// signed in, a guest).
-DWORD port_profile_count_custom_win(DWORD dwUserIndex)
-{
-    if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
-        return 0;
-    char name[64];
-    store_file_name(dwUserIndex, "custom_wins.txt", name);
-    char text[16];
-    DWORD wins = profile_custom_wins(dwUserIndex);
-    wins++;
-    char digits[12];
-    unsigned int n = 0, length = 0;
-    for (DWORD value = wins; value != 0 || n == 0; value /= 10)
-        digits[n++] = (char)('0' + value % 10);
-    while (n != 0)
-        text[length++] = digits[--n];
-    text[length++] = '\n';
-    const DWORD result = port_storage_data_write(name, text, length);
-    if (result != ERROR_SUCCESS)
-        store_warning("cannot save", name, result);
-    return wins;
-}
-
-// Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile when today (local time) is the 7th of a
-// month; returns that day's wins (0 on any other day). profiles/<XUID>/seventh_wins.txt: "<yyyymmdd> <wins>". For
-// Vidmaster Challenge: 7 on 7 (port/probe/tu/blamlibxbox/game_results.cpp).
+// Not an XDK call: one more EXP earned by user `dwUserIndex`'s profile (a multiplayer win,
+// port_profile_record_custom_game) when today (local time) is the 7th of a month; returns that day's EXP earned (0 on any
+// other day). profiles/<XUID>/seventh_wins.txt: "<yyyymmdd> <exp>". For Vidmaster Challenge: 7 on 7, 7 EXP on the 7th
+// (port/probe/tu/blamlibxbox/game_results.cpp).
 DWORD port_profile_count_seventh_win(DWORD dwUserIndex)
 {
     if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))

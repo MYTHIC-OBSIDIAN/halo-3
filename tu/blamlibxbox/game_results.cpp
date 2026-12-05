@@ -1355,8 +1355,7 @@ static bool game_results_player_holds_hidden_skull(const player_datum *player)
 extern "C" int port_profile_experience_rank(unsigned long user_index, long *experience, long *skill, long *rank,
                                             long *grade); // user_interface_controller.cpp
 extern "C" unsigned long port_profile_count_seventh_win(unsigned long user_index);
-extern "C" unsigned long port_profile_count_custom_win(unsigned long user_index);
-extern "C" void port_profile_record_custom_game(unsigned long user_index, int won); // port/sdk/online/xlive_offline.cpp
+extern "C" unsigned long port_profile_record_custom_game(unsigned long user_index, int won); // port/sdk/online/xlive_offline.cpp
 
 static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
 {
@@ -1503,13 +1502,10 @@ static void game_results_count_custom_wins(void)
                 sizeof(options_player->machine_identifier.data)) != 0)
             continue;
         // the profile's Custom games, one more for each game completed, and its EXP, one more for each win (the
-        // launcher's numbers, which the player details, the service record and the rank follow)
-        port_profile_record_custom_game((unsigned long)options_player->controller_index, won ? 1 : 0);
-        if (!won)
+        // launcher's numbers, which the player details, the service record, its pins and the rank follow)
+        if (!port_profile_record_custom_game((unsigned long)options_player->controller_index, won ? 1 : 0))
             continue;
-        // the profile's multiplayer wins: five complete basic training (the service record's Training pin)
-        port_profile_count_custom_win((unsigned long)options_player->controller_index);
-        // Vidmaster Challenge: 7 on 7 (92): 7 wins on the 7th of a month
+        // Vidmaster Challenge: 7 on 7 (92): 7 EXP earned on the 7th of a month
         if (port_profile_count_seventh_win((unsigned long)options_player->controller_index) >= 7)
             game_results_award_dlc((unsigned long)options_player->controller_index, 92, true);
     }
