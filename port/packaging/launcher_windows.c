@@ -1948,7 +1948,8 @@ static void nav_validate(void) {
 static void gamerpic_cycle(int step);
 static void refresh_rank_combo(void);
 
-// A number field: its number (empty 0, at most NUM_MAX), and set to `value` (0..NUM_MAX), which saves it (EN_CHANGE)
+// A number field: its number (empty 0, at most NUM_MAX), and set to `value` (0..NUM_MAX), shown (saved only when typed in,
+// EN_CHANGE, or stepped, num_step)
 static int num_field_value(int i) {
     wchar_t text[16] = {0};
     if (i < 0 || i > 3 || !g_ui.edit_num[i]) return 0;
@@ -1967,7 +1968,9 @@ static void num_field_set(int i, int value) {
         SendMessageW(g_ui.edit_num[i], EM_SETSEL, (WPARAM)lstrlenW(text), (LPARAM)lstrlenW(text));
 }
 
-// Left / right on a number: one more or fewer, by 10 and then 100 while held
+static void save_num_for_profile(int i);
+
+// Left / right on a number: one more or fewer, by 10 and then 100 while held (saved)
 static void num_step(int row, int step) {
     static DWORD last;
     static int last_step, run;
@@ -1977,6 +1980,7 @@ static void num_step(int row, int step) {
     last_step = step;
     const int amount = run >= 40 ? 100 : run >= 15 ? 10 : 1;
     num_field_set(NAV_NUM(row), num_field_value(NAV_NUM(row)) + step * amount);
+    save_num_for_profile(NAV_NUM(row));
 }
 
 // Left / right on a row: a value's step, the gamertag row's profile, the bottom row's button
@@ -3123,20 +3127,23 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         }
         if (id >= IDC_EDIT_NUM && id < IDC_EDIT_NUM + 4) { // a number's field
             const int i = id - IDC_EDIT_NUM;
-            if (HIWORD(wp) == EN_SETFOCUS) {
+            HWND edit = g_ui.edit_num[i];
+            if (g_ui.closing || !edit || !IsWindowVisible(hwnd)) {
+                // (the window going: its fields' text is gone, not an edit to save)
+            } else if (HIWORD(wp) == EN_SETFOCUS) {
                 nav_select(NAV_NUM_ROW(i), NULL);
-            } else if (g_ui.closing) {
-                // (destroyed, a field's text and its neighbours' are gone: saved as 0 they wiped the profile's numbers)
-            } else if (HIWORD(wp) == EN_CHANGE && !g_ui.num_loading) {
+            } else if (HIWORD(wp) == EN_CHANGE && !g_ui.num_loading && GetFocus() == edit) {
+                // typed in: saved (only then, and by num_step: no other change of the fields saves them)
                 wchar_t text[16] = {0};
-                GetWindowTextW(g_ui.edit_num[i], text, 15);
+                GetWindowTextW(edit, text, 15);
                 if (num_field_value(i) == NUM_MAX && lstrcmpW(text, L"100000") != 0)
                     num_field_set(i, NUM_MAX); // capped (saved by its own change)
                 else
                     save_num_for_profile(i);
-            } else if (HIWORD(wp) == EN_KILLFOCUS) {
-                if (GetWindowTextLengthW(g_ui.edit_num[i]) == 0) num_field_set(i, 0);
-                else save_num_for_profile(i);
+            } else if (HIWORD(wp) == EN_KILLFOCUS && GetWindowTextLengthW(edit) == 0) {
+                g_ui.num_loading = 1; // emptied: shown as the 0 it was saved as
+                num_field_set(i, 0);
+                g_ui.num_loading = 0;
             }
             return 0;
         }
@@ -3411,6 +3418,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     // EXP, and the Ranked, Social and Custom games: numbers typed in (0..100000). The game works out the rank from the
     // EXP and Highest Skill; the player details screen shows the games, and the service record's Training pin counts their
     // total. Placed in their rows before they are filled (layout_profile_controls).
+    // (created as loading: Windows reports a field's first text as a change, which saved 0 over the profile's numbers)
+    g_ui.num_loading = 1;
     for (int i = 0; i < 4; ++i) {
         g_ui.edit_num[i] = CreateWindowExW(0, L"EDIT", L"0", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
                                            cx + s_px(124), s_px(216), s_px(204), s_px(20),
@@ -3420,6 +3429,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             SendMessageW(g_ui.edit_num[i], EM_SETLIMITTEXT, 6, 0);
         }
     }
+    g_ui.num_loading = 0;
     layout_profile_controls();
     refresh_rank_combo();
     // Main Menu: which mainmenu.map the game loads
