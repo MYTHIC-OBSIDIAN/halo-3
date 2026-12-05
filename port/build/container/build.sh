@@ -654,6 +654,11 @@ EOF
           find /src/build-pc/media/gamerpics -maxdepth 1 -name "[0-9][0-9][0-9].png" -exec install -m 0644 {} "$WIN_STAGE/bin/media/gamerpics/" \;
         fi
       fi
+      # Optional local HD Assets pack (not in the repository: the art of a texture pack, made by port/tools/hd-assets/build_pack.py):
+      # build-pc/hd/hd_assets.pack, staged as bin/hd/hd_assets.pack for the HD Assets setting
+      if [ -f /src/build-pc/hd/hd_assets.pack ]; then
+        install -D -m 0644 /src/build-pc/hd/hd_assets.pack "$WIN_STAGE/bin/hd/hd_assets.pack"
+      fi
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"

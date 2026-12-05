@@ -65,6 +65,19 @@ __declspec(thread) s_bitmap_format_cache g_bitmap_format_cache;
 }
 #endif
 
+#ifdef HALO3_64BIT
+// PC: HD Assets (port/probe/extra/hd_assets.cpp): the high-resolution texture for this bitmap when the setting is on
+// and the pack has one, else the game's own
+extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_index, const s_cache_file_header *header,
+                                                  long frame);
+static __forceinline void bitmap_group_hd_assets(long tag_index, long index, c_rasterizer_texture_ref *out_element)
+{
+    if (D3DBaseTexture *hd = port_hd_assets_texture(tag_index, index, cache_files_get_header(),
+                                                    c_render_globals::get_frame_index()))
+        *out_element = c_rasterizer_texture_ref(hd);
+}
+#endif
+
 // @address 0x1677a0 ?bitmap_group_get_xenon_hardware_format@@YAEJJPAVc_rasterizer_texture_ref@@PAPBUbitmap_data@@PA_J@Z
 inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long index, class c_rasterizer_texture_ref *out_element,
     // match: 0x1677a0: pointer __restrict qualifier prevents alias reload
@@ -118,6 +131,7 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
             }
             *out_entry = cached.bitmap;
             *out_element = c_rasterizer_texture_ref(cached.texture_datum);
+            bitmap_group_hd_assets(tag_index, index, out_element);
             return cached.hardware_format;
         }
         cached.hardware_format = false;
@@ -157,6 +171,7 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
             render_cache->m_resource_pages[absolute_index], handle, out_element->get_datum_ref(), true,
             interleaved, entry->interleaved_resource_index, entry->interleaved_texture_index };
     }
+    bitmap_group_hd_assets(tag_index, index, out_element);
 #else
     *(char **)out_element = elements;
 #endif

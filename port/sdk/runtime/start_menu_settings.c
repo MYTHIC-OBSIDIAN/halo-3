@@ -27,6 +27,8 @@ static const port_setting_descriptor k_graphics_rows[] = {
       { "1", "2", "3" }, { "1x (Native)", "2x (1440p)", "3x (4K)" } },
     { PORT_SETTING_HD_TEXT, "HD Text", "Use high-resolution fonts in menus and the Guide when available.",
       { "0", "1" }, { "Off", "On" } },
+    { PORT_SETTING_HD_ASSETS, "HD Assets", "Use high-resolution assets for weapons and vehicles when available. Applies now.",
+      { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
       { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },
     { PORT_SETTING_ANISOTROPY, "Anisotropic Filtering", "Sharpens textures viewed at oblique angles.",

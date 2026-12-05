@@ -44,6 +44,7 @@ enum port_setting {
     PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          auto | 1 | 0                     (live)
     PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
     PORT_SETTING_HD_TEXT,       // [display] hd_text        HALO3_HD_TEXT        0 | 1                            (live)
+    PORT_SETTING_HD_ASSETS,     // [display] hd_assets      HALO3_HD_ASSETS      0 | 1                            (live)
     PORT_SETTING_DRAW_DISTANCE, // [display] draw_distance  HALO3_DRAW_DISTANCE  1 | 2 | 4                        (live)
     PORT_SETTING_ANISOTROPY,    // [display] anisotropy     HALO3_ANISOTROPY     0 | 4 | 8 | 16                   (live)
     PORT_SETTING_SHADOW_RES,    // [display] shadow_resolution HALO3_SHADOW_RES  512 | 1024 | 2048
@@ -129,6 +130,7 @@ int port_config_window_mode(void);  // port_window_mode
 unsigned long port_config_fps_cap(void); // 0 uncapped, 30..1000
 int port_config_vsync(void);        // -1 auto (on at 30 FPS, off above), 0 off, 1 on
 PORT_MS_ABI int port_config_hd_text(void);     // 0 original fonts, 1 HD fonts
+PORT_MS_ABI int port_config_hd_assets(void);   // 0 original weapon and vehicle textures, 1 the HD pack's
 PORT_MS_ABI float port_config_draw_distance(void); // 1 original, 2 high, 4 ultra
 PORT_MS_ABI unsigned int port_config_anisotropy(void); // 0 original, 4, 8, 16
 PORT_MS_ABI unsigned int port_config_shadow_resolution(void); // 512 original, 1024 high, 2048 ultra (restart)

@@ -89,6 +89,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "the graphics API: auto (Vulkan), vulkan, or d3d12 (Direct3D 12, Windows; Vulkan when it cannot start)" },
     { k_section_display, "hd_text", "HALO3_HD_TEXT", k_kind_flag, 1, 0, 0, 0, "1",
       "1: use high-resolution menu and Guide fonts where available; 0: use the original fonts" },
+    { k_section_display, "hd_assets", "HALO3_HD_ASSETS", k_kind_flag, 1, 0, 0, 0, "1",
+      "1: use the high-resolution weapon and vehicle textures (bin/hd/hd_assets.pack) where available; 0: the originals" },
     { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
       "object and decorator draw distance: 1 (original), 2 (high), or 4 (ultra)" },
     { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "16",
@@ -155,6 +157,7 @@ static int binding_setting(int setting)
 static int exported(int setting)
 {
     return k_settings[setting].section < k_section_input && setting != PORT_SETTING_HD_TEXT &&
+           setting != PORT_SETTING_HD_ASSETS &&
            setting != PORT_SETTING_DRAW_DISTANCE && setting != PORT_SETTING_ANISOTROPY &&
            setting != PORT_SETTING_SHADOW_RES && setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
            setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
@@ -1412,6 +1415,7 @@ static int flag_now(int setting, int fallback)
 }
 
 PORT_MS_ABI int port_config_hd_text(void) { return flag_now(PORT_SETTING_HD_TEXT, 1); }
+PORT_MS_ABI int port_config_hd_assets(void) { return flag_now(PORT_SETTING_HD_ASSETS, 1); }
 
 PORT_MS_ABI float port_config_draw_distance(void)
 {
