@@ -748,9 +748,18 @@ extern "C" void service_record_identity_initialize_from_player(s_service_record_
         identity->grade = (e_experience_grade)grade;
         identity->experience = experience > 0 ? experience : 0;
         identity->highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
-        if (identity->games_played < 1000)
-            identity->games_played = 1000;
     }
+    // the games played: the Ranked, Social and Custom games entered for the profile in the launcher (the displayed
+    // statistics, user_interface_controller.cpp), which the Training pin counts (ten complete basic training); five
+    // multiplayer wins (bungienet_user bit 22: xlive_offline.cpp port_profile_rank_flags) complete it too, so they count
+    // as ten games here
+    identity->games_played = configuration->client.displayed_statistics.valid
+        ? configuration->client.displayed_statistics.ranked_completed +
+              configuration->client.displayed_statistics.unranked_completed +
+              configuration->client.displayed_statistics.custom_completed
+        : 0;
+    if (((flags >> 22) & 1) && identity->games_played < g_network_configuration.basic_training_completion_minimum_games_completed)
+        identity->games_played = g_network_configuration.basic_training_completion_minimum_games_completed;
 #endif
 }
 

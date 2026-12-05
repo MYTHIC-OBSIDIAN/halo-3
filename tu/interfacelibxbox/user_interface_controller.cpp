@@ -727,6 +727,8 @@ static __forceinline void user_interface_controller_name_copy(wchar_t *destinati
 
 extern "C" unsigned long port_profile_nameplate_flags(unsigned long user_index); // port/sdk/online/xlive_offline.cpp
 extern "C" unsigned long port_profile_rank_flags(unsigned long user_index);       // port/sdk/online/xlive_offline.cpp
+extern "C" int port_profile_games(unsigned long user_index, unsigned long *ranked, unsigned long *social,
+                                  unsigned long *custom);                         // port/sdk/online/xlive_offline.cpp
 extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // port/sdk/online/xlive_offline.cpp
 extern "C" unsigned long port_profile_skill(unsigned long user_index);           // port/sdk/online/xlive_offline.cpp
 #include "networking/network_configuration_types.h"
@@ -775,6 +777,19 @@ void user_interface_controller_get_player_configuration(
         result->client.global_statistics.experience_base = experience > 0 ? experience : 0;
         result->client.global_statistics.experience_penalty = 0;
         result->client.global_statistics.highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
+      }
+      // PC: the Ranked, Social and Custom games entered for the profile in the launcher, as Xbox LIVE's displayed
+      // statistics were: the player details screen shows them, and their total is the games the service record's
+      // Training pin counts (online_guide_xenon.cpp)
+      unsigned long ranked = 0, social = 0, custom = 0;
+      if (port_profile_games((unsigned long)controller_index, &ranked, &social, &custom))
+      {
+        result->client.displayed_statistics.valid = true;
+        result->client.displayed_statistics.ranked_played = (long)ranked;
+        result->client.displayed_statistics.ranked_completed = (long)ranked;
+        result->client.displayed_statistics.unranked_played = (long)social;
+        result->client.displayed_statistics.unranked_completed = (long)social;
+        result->client.displayed_statistics.custom_completed = (long)custom;
       }
     }
     result->client.is_content_creator = ((c_controller_interface *)controller)->flags & 1;

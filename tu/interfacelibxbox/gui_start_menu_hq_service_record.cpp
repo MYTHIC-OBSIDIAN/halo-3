@@ -392,11 +392,14 @@ void c_gui_start_menu_hq_service_record_pane::initialize()
     add_game_tag_parser(new (0, 0, _ui_allocation_marker_dummy) c_magic_string_game_tag_parser(
         k_next_rank_skill_tag, this, (bool (*)(void *, wchar_t *, long))service_record_get_next_rank_skill));
 
-    if (get_owner_xuid() == get_target_xuid() && m_service_record_identity.name[0] == 0)
+    // PC: the owner's own record is made again from the profile each time it opens (its rank, Playlist Rank, games and
+    // wins as they are now), also when it was opened with the record a lobby has of it (the same name)
+    s_player_configuration player_configuration;
+    user_interface_controller_get_player_configuration(get_any_responding_controller(), 0, &player_configuration);
+    if (get_owner_xuid() == get_target_xuid() && (m_service_record_identity.name[0] == 0 ||
+        wcsncmp(m_service_record_identity.name, player_configuration.client.name, 15) == 0))
     {
-        s_player_configuration player_configuration;
         s_service_record_identity identity;
-        user_interface_controller_get_player_configuration(get_any_responding_controller(), 0, &player_configuration);
         service_record_identity_initialize_from_player(&identity, &player_configuration);
         // PC: the launcher's rank for this profile, with the EXP and skill it takes (the network configuration's)
         long rank = 0, grade = 0;
@@ -415,8 +418,6 @@ void c_gui_start_menu_hq_service_record_pane::initialize()
                 skill = (long)chosen;
             identity.experience = experience > 0 ? experience : 0;
             identity.highest_skill = skill < 1 ? 1 : (skill > 50 ? 50 : skill);
-            if (identity.games_played < 1000)
-                identity.games_played = 1000;
         }
         set_service_record_identity(&identity);
     }
@@ -553,7 +554,13 @@ void c_gui_start_menu_hq_service_record_pane::update(unsigned long current_milli
         profile.games_completed = dynamic_identity->games_played;
         profile.experience_base = dynamic_identity->hopper_weight;
         long player_class = network_configuration_get_player_class(&profile);
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: the Training pin for ten games played (the Ranked, Social and Custom games entered in the launcher; five
+        // multiplayer wins count as ten: online_guide_xenon.cpp), not the rank or EXP the launcher's rank gives
+        bool has_rank = dynamic_identity->games_played >= g_network_configuration.basic_training_completion_minimum_games_completed;
+#else
         bool has_rank = player_class >= 2;
+#endif
         bool has_grade = player_class >= 3;
         const long &has_skill = static_cast<unsigned char>(player_class >= 4);
         long color_index = dynamic_identity->color_index;

@@ -1354,6 +1354,7 @@ static bool game_results_player_holds_hidden_skull(const player_datum *player)
 
 extern "C" int port_profile_rank(unsigned long user_index, long *rank, long *grade); // xlive_offline.cpp
 extern "C" unsigned long port_profile_count_seventh_win(unsigned long user_index);
+extern "C" unsigned long port_profile_count_custom_win(unsigned long user_index);
 
 static void game_results_award_dlc(unsigned long user, unsigned long id, bool earned)
 {
@@ -1501,6 +1502,8 @@ static void game_results_count_custom_wins(void)
             memcmp(options_player->machine_identifier.data, &g_transport_security_globals.local_machine_identifier,
                 sizeof(options_player->machine_identifier.data)) != 0)
             continue;
+        // the profile's multiplayer wins: five complete basic training (the service record's Training pin)
+        port_profile_count_custom_win((unsigned long)options_player->controller_index);
         // Vidmaster Challenge: 7 on 7 (92): 7 wins on the 7th of a month
         if (port_profile_count_seventh_win((unsigned long)options_player->controller_index) >= 7)
             game_results_award_dlc((unsigned long)options_player->controller_index, 92, true);

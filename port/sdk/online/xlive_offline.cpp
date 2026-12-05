@@ -1183,15 +1183,51 @@ DWORD port_profile_skill(DWORD dwUserIndex)
     return (DWORD)value;
 }
 
+// Not an XDK call: the Ranked, Social and Custom games entered for user `dwUserIndex`'s profile in the launcher, which
+// its player details and service record show (Xbox Live's statistics being out of reach): profiles/games.txt, a line per
+// profile "<ranked> <social> <custom> <gamertag>", each 0..100000. FALSE (all 0) for none.
+BOOL port_profile_games(DWORD dwUserIndex, DWORD *ranked, DWORD *social, DWORD *custom)
+{
+    long values[3];
+    *ranked = *social = *custom = 0;
+    if (!profile_line_values("profiles/games.txt", dwUserIndex, values, 3))
+        return FALSE;
+    *ranked = (DWORD)(values[0] < 0 ? 0 : values[0] > 100000 ? 100000 : values[0]);
+    *social = (DWORD)(values[1] < 0 ? 0 : values[1] > 100000 ? 100000 : values[1]);
+    *custom = (DWORD)(values[2] < 0 ? 0 : values[2] > 100000 ? 100000 : values[2]);
+    return TRUE;
+}
+
+// The multiplayer wins counted for user `dwUserIndex`'s profile (profiles/<XUID>/custom_wins.txt, port_profile_count_
+// custom_win), 0 for none.
+static DWORD profile_custom_wins(DWORD dwUserIndex)
+{
+    if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
+        return 0;
+    char name[64];
+    store_file_name(dwUserIndex, "custom_wins.txt", name);
+    char text[16];
+    unsigned int size = 0;
+    DWORD wins = 0;
+    if (port_storage_data_read(name, text, sizeof(text), &size) == ERROR_SUCCESS)
+        for (unsigned int i = 0; i < size && text[i] >= '0' && text[i] <= '9' && wins < 100000000; i++)
+            wins = wins * 10 + (DWORD)(text[i] - '0');
+    return wins;
+}
+
 // Not an XDK call: the launcher's rank for user `dwUserIndex`'s profile packed for the player's configuration
-// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade; bits 16..21: the Playlist Rank, 0 for none),
-// so every lobby shows them (port/probe/tu/interfacelibxbox/gui_roster_data.cpp). 0 for none.
+// (bungienet_user bits 8..12: rank + 1, 0 for none; bits 13..14: grade; bits 16..21: the Playlist Rank, 0 for none; bit
+// 22: five multiplayer wins counted, which complete basic training as ten games played do), so every lobby shows them
+// (port/probe/tu/interfacelibxbox/gui_roster_data.cpp) and the service record's Training pin follows them
+// (port/probe/tu/networkinglibxbox/online_guide_xenon.cpp). 0 for none.
 DWORD port_profile_rank_flags(DWORD dwUserIndex)
 {
     long rank = 0, grade = 0;
     DWORD flags = port_profile_skill(dwUserIndex) << 16;
     if (port_profile_rank(dwUserIndex, &rank, &grade))
         flags |= (DWORD)((rank + 1) << 8 | grade << 13);
+    if (profile_custom_wins(dwUserIndex) >= 5)
+        flags |= 1u << 22;
     return flags;
 }
 
@@ -1210,9 +1246,10 @@ DWORD port_profile_nameplate_flags(DWORD dwUserIndex)
 }
 
 // Not an XDK call: one more multiplayer win for user `dwUserIndex`'s profile, counted in its folder of the data
-// directory (profiles/<XUID>/custom_wins.txt, a decimal number), which the rank achievements (Graduate, UNSC Spartan,
-// Spartan Officer) follow in this build, Xbox Live's ranks being out of reach
-// (port/probe/tu/blamlibxbox/game_results.cpp). Returns the wins counted, 0 for no profile (none signed in, a guest).
+// directory (profiles/<XUID>/custom_wins.txt, a decimal number): five complete basic training (the service record's
+// Training pin, port_profile_rank_flags), as ten games played do. Counted for each local winner of a multiplayer game
+// of two or more players (port/probe/tu/blamlibxbox/game_results.cpp). Returns the wins counted, 0 for no profile (none
+// signed in, a guest).
 DWORD port_profile_count_custom_win(DWORD dwUserIndex)
 {
     if (dwUserIndex >= XUSER_MAX_COUNT || !port_profile_signed_in(dwUserIndex) || port_profile_user_is_guest(dwUserIndex))
@@ -1220,11 +1257,7 @@ DWORD port_profile_count_custom_win(DWORD dwUserIndex)
     char name[64];
     store_file_name(dwUserIndex, "custom_wins.txt", name);
     char text[16];
-    unsigned int size = 0;
-    DWORD wins = 0;
-    if (port_storage_data_read(name, text, sizeof(text), &size) == ERROR_SUCCESS)
-        for (unsigned int i = 0; i < size && text[i] >= '0' && text[i] <= '9' && wins < 100000000; i++)
-            wins = wins * 10 + (DWORD)(text[i] - '0');
+    DWORD wins = profile_custom_wins(dwUserIndex);
     wins++;
     char digits[12];
     unsigned int n = 0, length = 0;

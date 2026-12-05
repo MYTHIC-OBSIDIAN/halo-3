@@ -50,6 +50,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_COMBO_PLATE   1012
 #define IDC_COMBO_SKILL   1014
 #define IDC_BTN_IMPORT    1013
+#define IDC_EDIT_RANKED   1015 // the Ranked, Social and Custom games (IDC_EDIT_RANKED + 0..2)
 #define IDM_PROF_BASE     2000
 
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -138,6 +139,8 @@ typedef struct {
     HWND     combo_menu;
     HWND     combo_plate;
     HWND     combo_skill;
+    HWND     edit_games[3]; // Ranked, Social and Custom games
+    int      games_loading; // the fields being filled from the profile (not an edit to save)
     HWND     btn_import;
     HWND     hover_btn;
 
@@ -164,10 +167,14 @@ static LauncherConfig g_cfg;
 static UiState        g_ui;
 
 // ---- the Guide's look and a controller's navigation (the in-game Guide's, port/probe/extra/guide_ingame_ui.cpp) ----
-// The selection is a row of the profile card (the gamertag, the four values, Skip launcher) or a button of the bottom
+// The selection is a row of the profile card (the gamertag, the four values, the three game counts, Skip launcher) or a
+// button of the bottom
 // row; the D-pad, the left stick and the arrow keys move it, A / Enter / Space choose, B / Escape close, left / right
 // step a value (the gamertag row: the profiles), LB / RB the gamerpic, Start plays. Hovering selects, as the Guide's.
-enum { NAV_GAMERTAG, NAV_RANK, NAV_SKILL, NAV_PLATE, NAV_MENU, NAV_SKIP, NAV_BUTTONS, NAV_ROWS };
+enum { NAV_GAMERTAG, NAV_RANK, NAV_SKILL, NAV_PLATE, NAV_RANKED, NAV_SOCIAL, NAV_CUSTOM, NAV_MENU, NAV_SKIP, NAV_BUTTONS,
+       NAV_ROWS };
+#define NAV_IS_GAMES(row) ((row) >= NAV_RANKED && (row) <= NAV_CUSTOM) // a number typed in: Ranked, Social, Custom games
+#define GAMES_MAX 100000
 static int   g_nav = NAV_BUTTONS;  // the selected row
 static HWND  g_nav_button;         // ... and button, NAV_BUTTONS
 static DWORD g_nav_since;          // when it took the selection (the pulse starts at its peak)
@@ -1420,9 +1427,10 @@ finish:
 
 static void refresh_menu_combo(void);
 static void nav_validate(void);
+static RECT nav_value_rect(int row);
 
 // The profile fields' vertical offset: with nothing to report (Ready to Play, no detail), the status lines are left out
-// and the fields and the checkbox sit in the middle of the card (rows card.top+82 .. +290 of its 294); otherwise they
+// and the fields and the checkbox sit in the middle of the card (rows card.top+82 .. +398 of its 402); otherwise they
 // keep their place under the status lines. 0 or s_px(-39).
 static int profile_dy(void) {
     int centred;
@@ -1442,7 +1450,13 @@ static void layout_profile_controls(void) {
     if (g_ui.combo_rank) MoveWindow(g_ui.combo_rank, cx + s_px(104), s_px(216) + dy, s_px(244), s_px(320), TRUE);
     if (g_ui.combo_skill) MoveWindow(g_ui.combo_skill, cx + s_px(104), s_px(252) + dy, s_px(244), s_px(320), TRUE);
     if (g_ui.combo_plate) MoveWindow(g_ui.combo_plate, cx + s_px(104), s_px(288) + dy, s_px(244), s_px(160), TRUE);
-    if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(104), s_px(324) + dy, s_px(244), s_px(120), TRUE);
+    if (g_ui.combo_menu) MoveWindow(g_ui.combo_menu, cx + s_px(104), s_px(432) + dy, s_px(244), s_px(120), TRUE);
+    for (int i = 0; i < 3; ++i) // the game counts' fields, inside their rows' boxes between the marks
+        if (g_ui.edit_games[i]) {
+            const RECT v = nav_value_rect(NAV_RANKED + i);
+            MoveWindow(g_ui.edit_games[i], v.left + s_px(20), v.top + s_px(3), v.right - v.left - s_px(40),
+                       v.bottom - v.top - s_px(6), TRUE);
+        }
 }
 
 static void update_button_states(void) {
@@ -1452,7 +1466,7 @@ static void update_button_states(void) {
 
     // Set up: Play Halo 3, Halo 3 Disc, Halo 3 Mythic Disc and Close. Not yet (first run, or Setup reopened): Halo 3
     // Disc, Halo 3 Mythic Disc, Disc Folder... and Close.
-    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(400);
+    int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(508);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;
@@ -1492,6 +1506,8 @@ static void update_button_states(void) {
     }
     if (g_ui.btn_cancel) MoveWindow(g_ui.btn_cancel, c3, y1, bw, bh, TRUE);
     if (g_ui.edit_profile) ShowWindow(g_ui.edit_profile, idle ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < 3; ++i)
+        if (g_ui.edit_games[i]) ShowWindow(g_ui.edit_games[i], idle ? SW_SHOW : SW_HIDE);
     if (g_ui.combo_rank) ShowWindow(g_ui.combo_rank, SW_HIDE); // its row draws it (paint_value_row)
     if (g_ui.combo_plate) ShowWindow(g_ui.combo_plate, SW_HIDE); // its row draws it (paint_value_row)
     if (g_ui.combo_skill) ShowWindow(g_ui.combo_skill, SW_HIDE); // its row draws it (paint_value_row)
@@ -1821,8 +1837,11 @@ static RECT nav_row_rect(int row) {
     case NAV_RANK: top = 122; bottom = 152; break;
     case NAV_SKILL: top = 158; bottom = 188; break;
     case NAV_PLATE: top = 194; bottom = 224; break;
-    case NAV_MENU: top = 230; bottom = 260; break;
-    case NAV_SKIP: top = 266; bottom = 296; right = cx + s_px(372); break;
+    case NAV_RANKED: top = 230; bottom = 260; break;
+    case NAV_SOCIAL: top = 266; bottom = 296; break;
+    case NAV_CUSTOM: top = 302; bottom = 332; break;
+    case NAV_MENU: top = 338; bottom = 368; break;
+    case NAV_SKIP: top = 374; bottom = 404; right = cx + s_px(372); break;
     }
     RECT r = { cx - s_px(10), card + s_px(top) + dy, right, card + s_px(bottom) + dy };
     return r;
@@ -1900,7 +1919,7 @@ static void nav_select(int row, HWND button) {
     nav_invalidate();
     if (g_ui.hwnd) {
         RECT cr; GetClientRect(g_ui.hwnd, &cr);
-        RECT footer = { 0, s_px(448), cr.right, cr.bottom };
+        RECT footer = { 0, s_px(556), cr.right, cr.bottom };
         InvalidateRect(g_ui.hwnd, &footer, FALSE);
     }
 }
@@ -1932,6 +1951,36 @@ static void nav_validate(void) {
 static void gamerpic_cycle(int step);
 static void refresh_rank_combo(void);
 
+// A game count's field: its number (empty 0), and set to `value` (0..GAMES_MAX), which saves it (EN_CHANGE)
+static int games_field_value(int i) {
+    wchar_t text[16] = {0};
+    if (!g_ui.edit_games[i]) return 0;
+    GetWindowTextW(g_ui.edit_games[i], text, 15);
+    long value = 0;
+    for (const wchar_t *p = text; *p >= L'0' && *p <= L'9' && value <= GAMES_MAX; ++p) value = value * 10 + (*p - L'0');
+    return value > GAMES_MAX ? GAMES_MAX : (int)value;
+}
+
+static void games_field_set(int i, int value) {
+    wchar_t text[16];
+    if (!g_ui.edit_games[i]) return;
+    format_wide(text, 16, L"%d", value < 0 ? 0 : value > GAMES_MAX ? GAMES_MAX : value);
+    SetWindowTextW(g_ui.edit_games[i], text);
+    SendMessageW(g_ui.edit_games[i], EM_SETSEL, (WPARAM)lstrlenW(text), (LPARAM)lstrlenW(text));
+}
+
+// Left / right on a game count: one more or fewer, by 10 and then 100 while held
+static void games_step(int row, int step) {
+    static DWORD last;
+    static int last_step, run;
+    const DWORD now = GetTickCount();
+    run = step == last_step && now - last < 300 ? run + 1 : 0;
+    last = now;
+    last_step = step;
+    const int amount = run >= 40 ? 100 : run >= 15 ? 10 : 1;
+    games_field_set(row - NAV_RANKED, games_field_value(row - NAV_RANKED) + step * amount);
+}
+
 // Left / right on a row: a value's step, the gamertag row's profile, the bottom row's button
 static void nav_step(int step) {
     nav_validate();
@@ -1956,6 +2005,10 @@ static void nav_step(int step) {
             if (gamertag_ieq(g_cfg.profiles[i], g_cfg.profile_name)) at = i;
         at = at < 0 ? 0 : (at + step + g_cfg.profile_count) % g_cfg.profile_count;
         SendMessageW(g_ui.hwnd, WM_COMMAND, MAKEWPARAM(IDM_PROF_BASE + at, 0), 0);
+        return;
+    }
+    if (NAV_IS_GAMES(g_nav)) {
+        games_step(g_nav, step);
         return;
     }
     HWND combo = nav_combo(g_nav);
@@ -1983,7 +2036,10 @@ static void nav_move(int step) {
     if (row == NAV_BUTTONS) {
         nav_select(NAV_BUTTONS, nav_default_button());
     } else {
-        if (GetFocus() == g_ui.edit_profile) SetFocus(g_ui.hwnd); // the arrows leave the text field
+        HWND focus = GetFocus();
+        if (focus == g_ui.edit_profile || (focus && GetParent(focus) == g_ui.hwnd &&
+                                           GetDlgCtrlID(focus) >= IDC_EDIT_RANKED && GetDlgCtrlID(focus) < IDC_EDIT_RANKED + 3))
+            SetFocus(g_ui.hwnd); // the arrows leave the text field
         nav_select(row, NULL);
     }
 }
@@ -1998,6 +2054,9 @@ static void nav_choose(void) {
         nav_step(1);
     } else if (g_nav == NAV_GAMERTAG) {
         if (g_ui.edit_profile) { SetFocus(g_ui.edit_profile); SendMessageW(g_ui.edit_profile, EM_SETSEL, 0, -1); }
+    } else if (NAV_IS_GAMES(g_nav)) { // the count's field, to type a number
+        HWND edit = g_ui.edit_games[g_nav - NAV_RANKED];
+        if (edit) { SetFocus(edit); SendMessageW(edit, EM_SETSEL, 0, -1); }
     } else {
         nav_step(1);
     }
@@ -2245,7 +2304,7 @@ static int gamerpic_init(void) {
 static RECT gamerpic_rect(void) {
     RECT cr;
     GetClientRect(g_ui.hwnd, &cr);
-    int size = s_px(124), right = cr.right - s_px(28) - s_px(20) - s_px(22), top = s_px(90) + (s_px(294) - size) / 2;
+    int size = s_px(124), right = cr.right - s_px(28) - s_px(20) - s_px(22), top = s_px(90) + (s_px(402) - size) / 2;
     RECT r = { right - size, top, right, top + size };
     return r;
 }
@@ -2398,6 +2457,30 @@ static void paint_value_row(HDC hdc, int row, const wchar_t *label) {
     DeleteObject(br); DeleteObject(pen);
 }
 
+// A game count's row: its label, and its field (the edit control, drawn by itself) between a left and a right mark
+static void paint_games_row(HDC hdc, int row, const wchar_t *label) {
+    const RECT r = nav_row_rect(row);
+    const int selected = g_nav == row, cx = s_px(48);
+    RECT lbl = { cx, r.top, cx + s_px(104), r.bottom };
+    SetTextColor(hdc, selected ? COL_G_WHITE : COL_G_ICE);
+    SelectObject(hdc, g_ui.font_body);
+    DrawTextW(hdc, label, -1, &lbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT v = nav_value_rect(row);
+    fill_col(hdc, v, COL_BAR_BG);
+    frame_col(hdc, v, selected ? COL_G_HILITE : COL_G_BORDER);
+    const COLORREF mark = selected ? COL_G_WHITE : COL_G_ICE;
+    HBRUSH br = CreateSolidBrush(mark);
+    HPEN pen = CreatePen(PS_SOLID, 1, mark);
+    HGDIOBJ ob = SelectObject(hdc, br), op = SelectObject(hdc, pen);
+    const int cy = (v.top + v.bottom) / 2, hs = s_px(4);
+    POINT left[3] = { { v.left + s_px(7) + hs, cy - hs }, { v.left + s_px(7) + hs, cy + hs }, { v.left + s_px(7), cy } };
+    POINT right[3] = { { v.right - s_px(7) - hs, cy - hs }, { v.right - s_px(7) - hs, cy + hs }, { v.right - s_px(7), cy } };
+    Polygon(hdc, left, 3);
+    Polygon(hdc, right, 3);
+    SelectObject(hdc, ob); SelectObject(hdc, op);
+    DeleteObject(br); DeleteObject(pen);
+}
+
 static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC real_dc = BeginPaint(hwnd, &ps);
@@ -2433,7 +2516,7 @@ static void paint_window(HWND hwnd) {
     DrawTextW(hdc, L"ACCOUNT", -1, &title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     // Info / Progress card: the Guide's card, its gradient, border and corner brackets
-    RECT card = { pad, s_px(90), cr.right - pad, s_px(384) };
+    RECT card = { pad, s_px(90), cr.right - pad, s_px(492) };
     fill_vgrad(hdc, card, COL_G_CARD_TOP, COL_G_CARD_BOT);
     frame_col(hdc, card, COL_G_BORDER);
     draw_brackets(hdc, card, s_px(26));
@@ -2513,10 +2596,13 @@ static void paint_window(HWND hwnd) {
         paint_value_row(hdc, NAV_RANK, L"Rank");
         paint_value_row(hdc, NAV_SKILL, L"Playlist Rank");
         paint_value_row(hdc, NAV_PLATE, L"Nameplate");
+        paint_games_row(hdc, NAV_RANKED, L"RANKED");
+        paint_games_row(hdc, NAV_SOCIAL, L"SOCIAL");
+        paint_games_row(hdc, NAV_CUSTOM, L"CUSTOM");
         paint_value_row(hdc, NAV_MENU, L"Main Menu");
 
         // Skip launcher checkbox
-        int cbx = cx, cby = card.top + s_px(272) + dy, cbsz = s_px(18);
+        int cbx = cx, cby = card.top + s_px(380) + dy, cbsz = s_px(18);
         RECT cb_rc = { cbx, cby, cbx + cbsz, cby + cbsz };
         fill_col(hdc, cb_rc, g_cfg.skip_launcher ? COL_G_AMBER : COL_G_FIELD);
         frame_col(hdc, cb_rc, (g_cfg.skip_launcher || g_ui.chk_hover || g_nav == NAV_SKIP) ? COL_G_HILITE : COL_G_BORDER);
@@ -2538,16 +2624,17 @@ static void paint_window(HWND hwnd) {
     }
 
     // Footer: the Guide's, its prompts for the controller or the keys, whichever was used last
-    RECT foot = { 0, s_px(448), cr.right, cr.bottom };
+    RECT foot = { 0, s_px(556), cr.right, cr.bottom };
     fill_col(hdc, foot, COL_G_FOOTER);
-    RECT foot_rule = { 0, s_px(448), cr.right, s_px(449) };
+    RECT foot_rule = { 0, s_px(556), cr.right, s_px(557) };
     fill_col(hdc, foot_rule, COL_G_RULE);
     {
-        const int fy = (s_px(449) + cr.bottom) / 2;
+        const int fy = (s_px(557) + cr.bottom) / 2;
         int fx = pad;
         const int value_row = g_nav >= NAV_RANK && g_nav <= NAV_MENU;
         fx += draw_prompt(hdc, fx, fy, GLYPH_A, -1, L"A", RGB(84, 160, 56), L"ENTER",
-                          g_nav == NAV_SKIP ? L"Toggle" : value_row ? L"Next" : L"Select") + s_px(22);
+                          g_nav == NAV_SKIP ? L"Toggle" : NAV_IS_GAMES(g_nav) ? L"Type" : value_row ? L"Next" : L"Select") +
+              s_px(22);
         fx += draw_prompt(hdc, fx, fy, GLYPH_B, -1, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") +
               s_px(22);
         if (!busy && (value_row || g_nav == NAV_GAMERTAG))
@@ -2567,7 +2654,7 @@ static void paint_window(HWND hwnd) {
 }
 
 static RECT skip_checkbox_rect(void) {
-    RECT r = { s_px(48), s_px(358) + profile_dy(), s_px(390), s_px(386) + profile_dy() };
+    RECT r = { s_px(48), s_px(466) + profile_dy(), s_px(390), s_px(494) + profile_dy() };
     return r;
 }
 
@@ -2643,24 +2730,26 @@ static int profile_line_lookup(const wchar_t *file, const char *gamertag, int co
     return 0;
 }
 
-// Replaces gamertag's line with "<v0> [<v1>] <gamertag>" (v1 < 0: a single value)
-static void save_profile_line(const wchar_t *file, const char *gamertag, int v0, int v1) {
+// Replaces gamertag's line with "<values[0]> .. <values[count - 1]> <gamertag>" (count 1..3)
+static void save_profile_values(const wchar_t *file, const char *gamertag, const int *v, int count) {
     static char text[RANKS_CAP], out[RANKS_CAP + 64];
     wchar_t path[PATH_CAP];
     char *next = NULL;
-    const int count = v1 < 0 ? 1 : 2;
-    if (!gamertag[0] || v0 < 0 || !profile_file_read(file, text) || !profile_file_path(file, path)) return;
+    if (!gamertag[0] || count < 1 || count > 3 || !profile_file_read(file, text) || !profile_file_path(file, path)) return;
+    for (int k = 0; k < count; ++k)
+        if (v[k] < 0) return;
     size_t n = 0;
     for (char *line = strtok_s(text, "\r\n", &next); line; line = strtok_s(NULL, "\r\n", &next)) {
-        int values[2];
+        int values[3];
         const char *tag;
         if (parse_profile_line(line, count, values, &tag) && gamertag_ieq(tag, gamertag)) continue;
         int w = snprintf(out + n, sizeof(out) - n, "%s\r\n", line);
         if (w < 0 || (size_t)w >= sizeof(out) - n) return;
         n += (size_t)w;
     }
-    int w = count == 2 ? snprintf(out + n, sizeof(out) - n, "%d %d %s\r\n", v0, v1, gamertag)
-                       : snprintf(out + n, sizeof(out) - n, "%d %s\r\n", v0, gamertag);
+    int w = count == 3 ? snprintf(out + n, sizeof(out) - n, "%d %d %d %s\r\n", v[0], v[1], v[2], gamertag)
+          : count == 2 ? snprintf(out + n, sizeof(out) - n, "%d %d %s\r\n", v[0], v[1], gamertag)
+                       : snprintf(out + n, sizeof(out) - n, "%d %s\r\n", v[0], gamertag);
     if (w < 0 || (size_t)w >= sizeof(out) - n) return;
     n += (size_t)w;
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -2668,6 +2757,31 @@ static void save_profile_line(const wchar_t *file, const char *gamertag, int v0,
     DWORD wrote = 0;
     WriteFile(f, out, (DWORD)n, &wrote, NULL);
     CloseHandle(f);
+}
+
+// Replaces gamertag's line with "<v0> [<v1>] <gamertag>" (v1 < 0: a single value)
+static void save_profile_line(const wchar_t *file, const char *gamertag, int v0, int v1) {
+    const int v[2] = { v0, v1 };
+    save_profile_values(file, gamertag, v, v1 < 0 ? 1 : 2);
+}
+
+// The Ranked, Social and Custom games entered for the profile (data\profiles\games.txt, "<ranked> <social> <custom>
+// <gamertag>", each 0..100000: the player details screen shows them and the service record's Training pin counts their
+// total, port/sdk/online/xlive_offline.cpp: port_profile_games), else 0
+static void games_for_profile(const char *gamertag, int values[3]) {
+    if (!profile_line_lookup(L"games.txt", gamertag, 3, values)) values[0] = values[1] = values[2] = 0;
+    for (int k = 0; k < 3; ++k) values[k] = values[k] < 0 ? 0 : values[k] > GAMES_MAX ? GAMES_MAX : values[k];
+}
+
+static void current_gamertag(char *out, int cap);
+
+// The game counts' fields saved for the profile in the box
+static void save_games_for_profile(void) {
+    char tag[GAMERTAG_MAX * 4 + 4];
+    int values[3];
+    current_gamertag(tag, (int)sizeof(tag));
+    for (int k = 0; k < 3; ++k) values[k] = games_field_value(k);
+    save_profile_values(L"games.txt", tag, values, 3);
 }
 
 // The k_ranks index for gamertag, or 0 (None)
@@ -2742,6 +2856,11 @@ static void refresh_rank_combo(void) {
     SendMessageW(g_ui.combo_rank, CB_SETCURSEL, (WPARAM)rank_for_profile(tag), 0);
     if (g_ui.combo_plate) SendMessageW(g_ui.combo_plate, CB_SETCURSEL, (WPARAM)plate_for_profile(tag), 0);
     if (g_ui.combo_skill) SendMessageW(g_ui.combo_skill, CB_SETCURSEL, (WPARAM)(skill_for_profile(tag) - 1), 0);
+    int games[3];
+    games_for_profile(tag, games);
+    g_ui.games_loading = 1; // shown, not saved again (nor for each gamertag typed)
+    for (int k = 0; k < 3; ++k) games_field_set(k, games[k]);
+    g_ui.games_loading = 0;
     gamerpic_load_for_profile(tag);
 }
 
@@ -2896,6 +3015,16 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 return 0;
             }
             const int row = nav_row_at(pt);
+            if (NAV_IS_GAMES(row)) { // a game count: its marks step it, else its field takes the typing
+                nav_select(row, NULL);
+                RECT v = nav_value_rect(row);
+                if (PtInRect(&v, pt) && (pt.x < v.left + s_px(20) || pt.x >= v.right - s_px(20))) {
+                    games_step(row, pt.x < v.left + s_px(20) ? -1 : 1);
+                } else {
+                    nav_choose();
+                }
+                return 0;
+            }
             if (row >= NAV_RANK && row <= NAV_MENU) { // a value: its left half steps back, its right half on
                 nav_select(row, NULL);
                 RECT v = nav_value_rect(row);
@@ -2991,6 +3120,22 @@ static LRESULT CALLBACK setup_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (g_ui.profile_err[0]) {
                 g_ui.profile_err[0] = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        if (id >= IDC_EDIT_RANKED && id < IDC_EDIT_RANKED + 3) { // a game count's field
+            const int i = id - IDC_EDIT_RANKED;
+            if (HIWORD(wp) == EN_SETFOCUS) {
+                nav_select(NAV_RANKED + i, NULL);
+            } else if (HIWORD(wp) == EN_CHANGE && !g_ui.games_loading) {
+                wchar_t text[16] = {0};
+                GetWindowTextW(g_ui.edit_games[i], text, 15);
+                if (games_field_value(i) == GAMES_MAX && lstrcmpW(text, L"100000") != 0)
+                    games_field_set(i, GAMES_MAX); // capped (saved by its own change)
+                else
+                    save_games_for_profile();
+            } else if (HIWORD(wp) == EN_KILLFOCUS && GetWindowTextLengthW(g_ui.edit_games[i]) == 0) {
+                games_field_set(i, 0);
             }
             return 0;
         }
@@ -3201,7 +3346,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     wc.lpszClassName = L"Halo3SetupWindow";
     RegisterClassExW(&wc);
 
-    int cw = s_px(660), ch = s_px(496); // 464, and the Guide's footer of prompts
+    int cw = s_px(660), ch = s_px(604); // 572, and the Guide's footer of prompts
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT wr = { 0, 0, cw, ch };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
@@ -3278,6 +3423,18 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
             SendMessageW(g_ui.combo_plate, CB_ADDSTRING, 0, (LPARAM)k_plates[i]);
         refresh_rank_combo();
     }
+    // Ranked, Social and Custom games: numbers typed in (0..100000), which the player details screen shows and whose
+    // total the service record's Training pin counts (layout_profile_controls places them in their rows)
+    for (int i = 0; i < 3; ++i) {
+        g_ui.edit_games[i] = CreateWindowExW(0, L"EDIT", L"0", WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL,
+                                             cx + s_px(124), s_px(324) + s_px(36) * i, s_px(204), s_px(20),
+                                             hwnd, (HMENU)(INT_PTR)(IDC_EDIT_RANKED + i), hInst, NULL);
+        if (g_ui.edit_games[i]) {
+            SendMessageW(g_ui.edit_games[i], WM_SETFONT, (WPARAM)g_ui.font_body, TRUE);
+            SendMessageW(g_ui.edit_games[i], EM_SETLIMITTEXT, 6, 0);
+        }
+    }
+    refresh_rank_combo();
     // Main Menu: which mainmenu.map the game loads
     g_ui.combo_menu = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
                                       cx + s_px(104), s_px(324), s_px(244), s_px(120),
@@ -3290,7 +3447,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
 
     int bw = s_px(142), bh = s_px(36), gap = s_px(12);
-    int y1 = s_px(400);
+    int y1 = s_px(508);
     int c0 = pad;
     int c1 = pad + (bw + gap);
     int c3 = pad + (bw + gap) * 3;
@@ -3331,7 +3488,10 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
         if (m.message == WM_KEYDOWN) {
             // the keys as a controller's: the arrows move the selection (left / right type in the gamertag's field),
             // Enter and Space choose, Escape closes (or leaves the field)
-            const int in_edit = GetFocus() == g_ui.edit_profile;
+            HWND focus = GetFocus();
+            const int in_name = focus == g_ui.edit_profile;
+            const int in_edit = in_name || (focus && (focus == g_ui.edit_games[0] || focus == g_ui.edit_games[1] ||
+                                                      focus == g_ui.edit_games[2]));
             int used = 1;
             if (g_nav_pad) { g_nav_pad = 0; InvalidateRect(hwnd, NULL, FALSE); }
             switch (m.wParam) {
@@ -3342,7 +3502,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
                 else nav_step(m.wParam == VK_LEFT ? -1 : 1);
                 break;
             case VK_RETURN:
-                if (in_edit && !g_ui.busy && g_ui.ready_to_play)
+                if (in_name && !g_ui.busy && g_ui.ready_to_play)
                     SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_BTN_PLAY, 0), 0);
                 else if (in_edit)
                     SetFocus(hwnd);
