@@ -223,6 +223,14 @@ class ShaderMapper:
 
     def convert(self, ref, t, origin='mcc'):
         note = _note()
+        # DIAGNOSTIC ONLY (MCC_DEBUG_TEXSWAP=leaf:full\\name,...): a render method's textures named leaf drawn with
+        # another bitmap of the map instead
+        for x in [x for x in os.environ.get('MCC_DEBUG_TEXSWAP', '').split(',') if x]:
+            leaf, full = x.split(':', 1)
+            for pp in t['ShaderProperties']:
+                for tc in pp.get('TextureConstants', []):
+                    if tc.get('Bitmap') and tc['Bitmap'][1].rpartition('\\')[2] == leaf:
+                        tc['Bitmap'] = ('bitm', full); note('DEBUG texture swapped', (ref[1], leaf, full))
         for pp in t['ShaderProperties']:
             mt = pp['Template']
             if mt is None: continue

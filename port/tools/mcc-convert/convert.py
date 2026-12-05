@@ -146,6 +146,14 @@ class Converter:
         if g in ('cmpu', 'rsod', 'Lbsp'):
             return None
         if ref not in self.origin:
+            if g == 'bitm' and ref in self.mcc.index and self.stripped_in_every_360_map(ref) and self.mcc_has_pixels(ref):
+                # Blam Mountain's mp_sand: its sand_color_overlay and sand_detail_bump are in Sandtrap (shrine) with
+                # their pixels stripped, and no other 360 map has them. Kept empty, the base map's sampler was never
+                # set and the shader read whatever the draw before had left there (the terrain's blend map: red and
+                # green ground). The MCC map has the pixels.
+                note('bitmap stripped in every 360 map (taken from MCC)', ref[1])
+                self.add(ref, 'mcc')
+                return ref
             if from_origin.startswith('360:'):
                 path = from_origin[4:]
                 if ref in self.S.cache(path).index:
@@ -285,6 +293,31 @@ class Converter:
             sec = src.play['Sections'][e['SegmentIndex']]
             return sec['RequiredPageIndex'] < 0 and sec['OptionalPageIndex'] < 0
         return False
+
+    def stripped_in_every_360_map(self, ref):
+        """True when some 360 map has the tag and every one that has it strips one of its resources"""
+        found = False
+        for path in self.S.order:
+            oc = self.S.cache(path)
+            if ref not in oc.index: continue
+            tree = oc.read_tag(oc.index[ref])
+            refs = self.resource_references(tree) if tree is not None else []
+            src = self.source(path)
+            if not any(v['Gen3ResourceID'][0] != 0xffffffff and self.stripped(src, v['Gen3ResourceID'][0]) for v in refs):
+                return False
+            found = True
+        return found
+
+    def mcc_has_pixels(self, ref):
+        """the MCC map holds every image's pixels of bitmap `ref`"""
+        t = self.mcc.read_tag(self.mcc.index[ref])
+        hw = t.get('HardwareTextures', []) if t is not None else []
+        if not hw: return False
+        for h in hw:
+            d = h['Gen3ResourceID'][0]
+            if d == 0xffffffff or not self.mr.definition(d) or self.mr.entry(d)['SegmentIndex'] < 0:
+                return False
+        return True
 
     def restore_stripped_resources(self, ref, path, tree):
         """Takes a resource stripped from the tag's source map from another 360 map that has the same tag with that
@@ -726,6 +759,13 @@ class Converter:
                     segs = self.glow.mask_pixels(ref, img, mdd)
                 if ref[1] in self.DOUBLE_MULTIPLY_DECALS:
                     mdd, segs = self.double_multiply_pixels(ref, src, img, mdd)
+                # DIAGNOSTIC ONLY (MCC_DEBUG_ALPHA1=leaf,...): a DXT5 bitmap's alpha made 1 everywhere
+                if img['Format'] == 16 and ref[1].rpartition('\\')[2] in os.environ.get('MCC_DEBUG_ALPHA1', '').split(','):
+                    def opaque(b):
+                        b = bytearray(b)
+                        for o in range(0, len(b) - 15, 16): b[o] = b[o + 1] = 0xff
+                        return bytes(b)
+                    segs = tuple(opaque(x) for x in segs); note('DEBUG alpha made 1', ref[1])
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(img, mdd, *segs, max_size=cap,
                                                                                allow_split=tuple(ref) not in self.fp_bitmaps
                                                                                and ref[1] not in self.DOUBLE_MULTIPLY_DECALS)
