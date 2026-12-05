@@ -182,6 +182,14 @@ foreach(face IN ITEMS halo3 halo3_body)
 endforeach()
 set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_font.c"
   PROPERTIES COMPILE_OPTIONS -std=c23 COMPILE_DEFINITIONS "${hd_font_digests}")
+foreach(logo IN ITEMS halo3_logo_ui bungielogo)
+  set(png "${HALO3_PORT}/data/logos/${logo}.png")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${png}")
+  file(SHA256 "${png}" digest)
+  list(APPEND hd_logo_digests "PORT_${logo}_DIGEST=${digest}")
+endforeach()
+set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_logo.c"
+  PROPERTIES COMPILE_OPTIONS -std=c23 COMPILE_DEFINITIONS "${hd_logo_digests}")
 if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND HALO3_PORT_TARGET STREQUAL "windows")
   # crt_windows.c / crt_divide.c define symbols emitted by LLVM lowering after LTO (_fltused, _tls_index,
   # __atomic_*, __chkstk) and the PE .tls directory (_tls_used); entry_windows.c uses .CRT$XI*/XC* sentinels.

@@ -13,6 +13,12 @@
 // each bitmap tag the pack has a texture for noted by its index. A texture is read from the pack the first time a map
 // asks for it and kept (in memory below 4 GB, which the
 // renderer addresses texture data in) for the rest of the run; the largest are 5.6 MB, the pack 300 MB in all.
+//
+// HD Text (Settings > Graphics) draws the main menu's two logos the same way: ui\halox\main_menu\halo3_logo_ui and
+// ui\halox\main_menu\bungielogo, from PNGs built into the game (port/data/logos, runtime/hd_logo.c), each made a
+// texture the first time it is asked for: gamma-encoded RGB as the menu's own (GPUSIGN_GAMMA), with a box-filtered
+// mip chain down to the packed mip tail (the PNGs are stretched to power-of-two sides, as the Xenos lays out mips
+// from those). The setting is read once a frame, so it applies live.
 
 #include <xtl.h>
 #include <xgraphics.h>
@@ -20,6 +26,8 @@
 #include <string.h>
 #include "cache/cache_file_header.h"
 #include "runtime/port_config.h"
+#include "runtime/hd_logo.h"
+#include "d3d/d3dx_decode.h"
 #include "kernel/storage.h"
 extern "C" {
 #include "kernel/storage_host.h" // C, without a C++ guard
@@ -56,8 +64,12 @@ struct s_hd_assets {
     char map_name[32];
     long tag_count;
     short *slots;                  // by absolute tag index: the pack entry, or -1
+    signed char *logo_slots;       // by absolute tag index: the HD logo (e_port_hd_logo), or -1
     long frame;
     bool enabled;
+    bool logos_enabled;            // HD Text
+    D3DTexture *logo_textures;     // the logos' texture headers, below 4 GB
+    bool logo_made[PORT_HD_LOGO_COUNT], logo_failed[PORT_HD_LOGO_COUNT];
 };
 
 s_hd_assets g_hd;
@@ -147,12 +159,28 @@ short entry_named(const char *name)
     return -1;
 }
 
-// Notes, for the map `header` belongs to, which of its tags the pack has textures for: from the tag name table of its
+// The HD logo named `name`, or -1
+signed char logo_named(const char *name)
+{
+    static const char *const k_names[PORT_HD_LOGO_COUNT] = {
+        "ui\\halox\\main_menu\\halo3_logo_ui",
+        "ui\\halox\\main_menu\\bungielogo",
+    };
+    for (int i = 0; i < PORT_HD_LOGO_COUNT; i++)
+        if (strcmp(k_names[i], name) == 0)
+            return (signed char)i;
+    return -1;
+}
+
+// Notes, for the map `header` belongs to, which of its tags the pack has textures for (and which are the HD logos):
+// from the tag name table of its
 // cache file (d:\maps\<name>.map; big-endian, as the 360 wrote it)
 void read_map_names(const s_cache_file_header *header)
 {
     free(g_hd.slots);
+    free(g_hd.logo_slots);
     g_hd.slots = 0;
+    g_hd.logo_slots = 0;
     g_hd.tag_count = 0;
     g_hd.map_header = header;
     g_hd.map_checksum = header->checksum;
@@ -198,20 +226,25 @@ void read_map_names(const s_cache_file_header *header)
     unsigned char *indices = (unsigned char *)malloc(count * 4);
     char *names = (char *)malloc(buffer_size + 1);
     short *slots = (short *)malloc(count * sizeof(short));
-    if (indices && names && slots && port_host_read_at(file, indices_offset, indices, count * 4) == 0 &&
+    signed char *logo_slots = (signed char *)malloc(count);
+    if (indices && names && slots && logo_slots && port_host_read_at(file, indices_offset, indices, count * 4) == 0 &&
         port_host_read_at(file, buffer_offset, names, buffer_size) == 0) {
         names[buffer_size] = 0;
         for (unsigned long i = 0; i < count; i++) {
             const unsigned long o = load_be32(indices + i * 4);
             slots[i] = o < buffer_size ? entry_named(names + o) : -1;
+            logo_slots[i] = o < buffer_size ? logo_named(names + o) : -1;
         }
         g_hd.slots = slots;
+        g_hd.logo_slots = logo_slots;
         g_hd.tag_count = (long)count;
         slots = 0;
+        logo_slots = 0;
     }
     free(indices);
     free(names);
     free(slots);
+    free(logo_slots);
     port_host_close(file, 0);
 }
 
@@ -237,6 +270,98 @@ D3DTexture *make_texture(s_pack_entry &entry)
     return texture;
 }
 
+// The HD logo's texture: its PNG decoded, as tiled big-endian A8R8G8B8 with gamma-encoded RGB (the menu's own logos are DXT5 with
+// GPUSIGN_GAMMA RGB) and a mip chain made by averaging (alpha-weighted, so no dark fringe), down to the level before the
+// packed mip tail
+D3DTexture *make_logo_texture(int logo)
+{
+    g_hd.logo_failed[logo] = true;
+    if (!g_hd.logo_textures) {
+        g_hd.logo_textures = (D3DTexture *)XPhysicalAlloc((PORT_HD_LOGO_COUNT * sizeof(D3DTexture) + 4095) & ~4095ul,
+                                                          ~(ULONG_PTR)0, 4096, PAGE_READWRITE);
+        if (!g_hd.logo_textures) return 0;
+        memset(g_hd.logo_textures, 0, PORT_HD_LOGO_COUNT * sizeof(D3DTexture));
+    }
+    unsigned int png_size = 0;
+    const unsigned char *png = port_hd_logo_png(logo, &png_size);
+    s_port_image_info info = {};
+    uint32_t *pixels = 0;
+    if (!png || !port_image_decode(png, png_size, &info, &pixels) || !pixels)
+        return 0;
+    const unsigned int width = info.width, height = info.height;
+    const unsigned int levels = XGGetMipTailBaseLevel(width, height, FALSE);
+    // power-of-two sides (port/tools/hd-logos stretches them so): the Xenos lays mips out from those
+    if (width < 32 || height < 32 || width > 4096 || height > 4096 || (width & (width - 1)) != 0 ||
+        (height & (height - 1)) != 0 || levels < 1) {
+        free(pixels);
+        return 0;
+    }
+    const D3DFORMAT format = (D3DFORMAT)(D3DFMT_A8R8G8B8 | (GPUSIGN_GAMMA << D3DFORMAT_SIGNX_SHIFT) |
+                                         (GPUSIGN_GAMMA << D3DFORMAT_SIGNY_SHIFT) |
+                                         (GPUSIGN_GAMMA << D3DFORMAT_SIGNZ_SHIFT));
+    D3DTexture *texture = &g_hd.logo_textures[logo];
+    UINT base_size = 0, mip_size = 0;
+    XGSetTextureHeaderEx(width, height, levels, 0, format, 0, 0, 0, 0, 0, texture, &base_size, &mip_size);
+    void *base = XPhysicalAlloc((base_size + 4095) & ~4095ul, ~(ULONG_PTR)0, 4096, PAGE_READWRITE);
+    void *mips = levels > 1 ? XPhysicalAlloc((mip_size + 4095) & ~4095ul, ~(ULONG_PTR)0, 4096, PAGE_READWRITE) : 0;
+    if (!base || (levels > 1 && !mips)) {
+        if (base) XPhysicalFree(base);
+        if (mips) XPhysicalFree(mips);
+        free(pixels);
+        return 0;
+    }
+    memset(base, 0, base_size);
+    if (mips) memset(mips, 0, mip_size);
+    XGOffsetBaseTextureAddress(texture, base, mips);
+    // each level from the one before it (premultiplied, 2x2 averages; an odd last row or column is dropped)
+    uint32_t *level = pixels;
+    unsigned int w = width, h = height;
+    for (unsigned int l = 0; l < levels; l++) {
+        if (l > 0) {
+            const unsigned int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+            uint32_t *next = (uint32_t *)malloc((size_t)nw * nh * sizeof(uint32_t));
+            if (!next) break;
+            for (unsigned int y = 0; y < nh; y++)
+                for (unsigned int x = 0; x < nw; x++) {
+                    unsigned int sum[4] = { 0, 0, 0, 0 };
+                    for (unsigned int k = 0; k < 4; k++) {
+                        const unsigned int sx = x * 2 + (k & 1) < w ? x * 2 + (k & 1) : w - 1;
+                        const unsigned int sy = y * 2 + (k >> 1) < h ? y * 2 + (k >> 1) : h - 1;
+                        const uint32_t p = level[sy * w + sx];
+                        const unsigned int a = p >> 24;
+                        sum[0] += a;
+                        sum[1] += ((p >> 16) & 0xffu) * a;
+                        sum[2] += ((p >> 8) & 0xffu) * a;
+                        sum[3] += (p & 0xffu) * a;
+                    }
+                    uint32_t out = 0;
+                    if (sum[0] != 0) {
+                        out = (((sum[0] + 2) / 4) << 24) | (((sum[1] + sum[0] / 2) / sum[0]) << 16) |
+                              (((sum[2] + sum[0] / 2) / sum[0]) << 8) | ((sum[3] + sum[0] / 2) / sum[0]);
+                    }
+                    next[y * nw + x] = out;
+                }
+            if (level != pixels) free(level);
+            level = next;
+            w = nw;
+            h = nh;
+        }
+        XGTEXTURE_DESC desc;
+        XGGetTextureDesc(texture, l, &desc);
+        uint32_t *destination = (uint32_t *)((char *)(l == 0 ? base : mips) + XGGetMipLevelOffset(texture, 0, l));
+        const unsigned int pitch = desc.RowPitch / sizeof(uint32_t);
+        // in the console's byte order (the format's 8-in-32 endian swap), as the game's own textures are
+        for (unsigned int y = 0; y < h; y++)
+            for (unsigned int x = 0; x < w; x++)
+                destination[XGAddress2DTiledOffset(x, y, pitch, sizeof(uint32_t))] = __builtin_bswap32(level[y * w + x]);
+    }
+    if (level != pixels) free(level);
+    free(pixels);
+    g_hd.logo_failed[logo] = false;
+    g_hd.logo_made[logo] = true;
+    return texture;
+}
+
 } // namespace
 
 // The pack's texture for bitmap `bitmap_index` of bitmap tag `tag_index` when HD Assets is on, or null: the game's own
@@ -248,23 +373,32 @@ extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_in
     if (g_hd.frame != frame || !g_hd.opened) {
         // once a frame; a stale answer for a frame changes nothing that matters
         g_hd.enabled = port_config_hd_assets() != 0;
+        g_hd.logos_enabled = port_config_hd_text() != 0;
         g_hd.frame = frame;
     }
-    if (!g_hd.enabled || (g_hd.opened && !g_hd.available))
+    const bool pack = g_hd.enabled && !(g_hd.opened && !g_hd.available);
+    if (!pack && !g_hd.logos_enabled)
         return 0;
     D3DBaseTexture *result = 0;
     lock();
-    if (!g_hd.opened)
+    if (pack && !g_hd.opened)
         open_pack();
-    if (g_hd.available) {
+    if ((pack && g_hd.available) || g_hd.logos_enabled) {
         if (g_hd.map_header != header || g_hd.map_checksum != header->checksum ||
             strncmp(g_hd.map_name, header->name, sizeof(g_hd.map_name) - 1) != 0)
             read_map_names(header);
         const long absolute = tag_index & 0xffff;
-        const short slot = absolute < g_hd.tag_count ? g_hd.slots[absolute] : (short)-1;
-        if (slot >= 0) {
-            s_pack_entry &entry = g_hd.entries[slot];
-            result = entry.texture ? entry.texture : entry.failed ? 0 : make_texture(entry);
+        const signed char logo = g_hd.logos_enabled && absolute < g_hd.tag_count ? g_hd.logo_slots[absolute]
+                                                                                 : (signed char)-1;
+        if (logo >= 0) {
+            result = g_hd.logo_made[logo] ? &g_hd.logo_textures[logo]
+                   : g_hd.logo_failed[logo] ? 0 : make_logo_texture(logo);
+        } else if (pack && g_hd.available) {
+            const short slot = absolute < g_hd.tag_count ? g_hd.slots[absolute] : (short)-1;
+            if (slot >= 0) {
+                s_pack_entry &entry = g_hd.entries[slot];
+                result = entry.texture ? entry.texture : entry.failed ? 0 : make_texture(entry);
+            }
         }
     }
     unlock();
