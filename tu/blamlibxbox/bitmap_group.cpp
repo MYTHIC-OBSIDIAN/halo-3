@@ -70,11 +70,8 @@ __declspec(thread) s_bitmap_format_cache g_bitmap_format_cache;
 // and the pack has one, else the game's own
 extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_index, const s_cache_file_header *header,
                                                   long frame);
-extern "C" void port_streaming_log_bitmap(long tag_index, const void *texture, const s_cache_file_header *header);
 static __forceinline void bitmap_group_hd_assets(long tag_index, long index, c_rasterizer_texture_ref *out_element)
 {
-    port_streaming_log_bitmap(tag_index, out_element->get_d3d_texture(), cache_files_get_header()); // temporary
-
     if (D3DBaseTexture *hd = port_hd_assets_texture(tag_index, index, cache_files_get_header(),
                                                     c_render_globals::get_frame_index()))
         *out_element = c_rasterizer_texture_ref(hd);
