@@ -1136,24 +1136,33 @@ class Converter:
     # glow (asked for, 2026-12-04). Done with the 360's own override: OverrideNearFade, the override 0.
     EFFECT_NEAR_FADE_OFF = {('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'))}
 
-    # (map, effect, particle): how many times brighter its emitter's alpha. Diamondback's dripping pipe: MCC shows a
-    # bright spray of water at the top of the drip (water_spray, alpha at most 0.03 a particle, ldr_only); the 360 draws
-    # the same data as a faint glow (asked for, 2026-12-04: a visual match to MCC, not the data as it is)
-    EFFECT_PARTICLE_ALPHA_SCALE = {
+    # (map, effect, particle): {emitter property: how many times its range}. Diamondback's dripping pipe: MCC shows a
+    # bright white puff at the top of the drip (water_spray: alpha at most 0.03 a particle, its size times a scale of
+    # 0.015 to 0.012, 0.12 world units at most); the 360 drew nothing that showed, through alpha x6, near fade off, the
+    # effect budgets, its event a 360 tick long and its flags kept (2026-12-04, 12-05). TEST (2026-12-05): alpha x20
+    # (0.6) and the scale x8 (about 1 world unit at the end of a particle's life), to see whether the system is made
+    # at all: a white puff shows if it is.
+    EFFECT_PARTICLE_PROPERTY_SCALE = {
         ('s3d_avalanche', ('effe', 'levels\\multi\\s3d_turf\\fx\\dripping_waterpipe\\dripping_waterpipe_point_bright'),
-         ('prt3', 'levels\\solo\\010_jungle\\fx\\waterfall_stream\\particles\\water_spray')): 6.0}
+         ('prt3', 'levels\\solo\\010_jungle\\fx\\waterfall_stream\\particles\\water_spray')):
+            {'ParticleAlpha': (20.0, 1.0), 'ParticleScale': (8.0, None)}}
 
     @staticmethod
-    def scale_particle_alpha(em, k):
-        """an emitter's alpha property times k: the function's range (CPU) and the GPU copy of that function"""
-        prop = em['ParticleAlpha']; d = bytearray(prop['Function']['Data'])
+    def scale_particle_property(em, key, k, cap):
+        """an emitter property's range times k (at most cap): the function's range (CPU) and its GPU copy"""
+        prop = em[key]
+        m = prop.get('Mapping', prop)
+        d = bytearray(m['Function']['Data'])
         lo, hi = struct.unpack_from('>ff', d, 4)
-        struct.pack_into('>ff', d, 4, min(1.0, lo * k), min(1.0, hi * k))
-        prop['Function']['Data'] = bytes(d)
+        f = (lambda x: min(cap, x * k)) if cap is not None else (lambda x: x * k)
+        struct.pack_into('>ff', d, 4, f(lo), f(hi))
+        m['Function']['Data'] = bytes(d)
         n = 0
-        for f in em.get('RuntimeMGpu', {}).get('Functions', []):
-            if abs(f['RangeMin'] - lo) < 1e-6 and abs(f['RangeMax'] - hi) < 1e-6 and (lo or hi):
-                f['RangeMin'], f['RangeMax'] = min(1.0, lo * k), min(1.0, hi * k); n += 1
+        for g in em.get('RuntimeMGpu', {}).get('Functions', []):
+            if abs(g['RangeMin'] - lo) < 1e-6 and abs(g['RangeMax'] - hi) < 1e-6 and (lo or hi):
+                g['RangeMin'], g['RangeMax'] = f(lo), f(hi); n += 1
+        if m.get('RuntimeMConstantValue'):
+            m['RuntimeMConstantValue'] = f(m['RuntimeMConstantValue'])
         return lo, hi, n
 
     # MCC's effect flags (FlagsMCC) -> the 360's (Flags): bits 0-7 the same; MCC's 8 and 9 (heavy performance, half
@@ -1190,13 +1199,15 @@ class Converter:
                         q['Particle'] = twin
                         ev['ParticleSystems'].append(q)
                         note('particle system given a converted twin', (ref[1], twin[1]))
-        for (mp, eref, pref), k in self.EFFECT_PARTICLE_ALPHA_SCALE.items():
+        for (mp, eref, pref), props in self.EFFECT_PARTICLE_PROPERTY_SCALE.items():
             if mp not in self.mcc_path or eref != ref: continue
             for ev in t.get('Events', []):
                 for ps in ev.get('ParticleSystems', []):
                     if ps.get('Particle') is None or tuple(ps['Particle']) != pref: continue
                     for em in ps['Emitters']:
-                        note('particle alpha scaled (to look as MCC draws it)', (ref[1], pref[1], k, self.scale_particle_alpha(em, k)))
+                        for key, (k, cap) in props.items():
+                            note('particle property scaled (to look as MCC draws it)',
+                                 (ref[1], pref[1], key, k, self.scale_particle_property(em, key, k, cap)))
         if any(mp in self.mcc_path and eref == ref for mp, eref in self.EFFECT_NEAR_FADE_OFF):
             for ev in t.get('Events', []):
                 for ps in ev.get('ParticleSystems', []):
