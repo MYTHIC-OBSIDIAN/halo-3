@@ -6,7 +6,9 @@ sys.path.insert(0, '/home/claude/mcc/conv')
 SHARED = {'maps\\shared.map': '/home/claude/h3maps/req/sharedmcc.map'}
 # the builds of MCC's shared.map we have: the maps were saved against one or the other (Edge, Icebox and Waterfall
 # against the May 2025 one; Diamondback, Burnout, Reactor and Skybridge against the newer one)
-SHARED_BUILDS = {'maps\\shared.map': ['/home/claude/h3maps/req/sharedmcc.map', '/home/claude/h3maps/req/sharedmcc_2026.map']}
+SHARED_BUILDS = {'maps\\shared.map': ['/home/claude/h3maps/req/sharedmcc.map', '/home/claude/h3maps/req/sharedmcc_2026.map',
+                                      # the Digsite maps' (built with the mod tools, June 2023)
+                                      '/home/claude/h3maps/req/sharedmcc_digsite.map']}
 
 
 class SharedVersionMismatch(Exception):
@@ -17,7 +19,15 @@ class MccResources:
     def __init__(self, cache):
         self.c = cache
         self.zone = cache.read_tag(cache.index[[k for k in cache.index if k[0] == 'zone'][0]])
-        self.play = cache.read_tag(cache.index[[k for k in cache.index if k[0] == 'play'][0]])
+        plays = [k for k in cache.index if k[0] == 'play']
+        self.play = cache.read_tag(cache.index[plays[0]]) if plays else None
+        if not self.play or not self.play.get('Pages'):
+            # no play tag (its instance null): the layout table kept in the zone tag, as Digsite's E3 2006 and High
+            # Charity prototype have it (their resources all in the map, no shared files)
+            self.play = self.zone['LayoutTable']
+            self.page_base = 0          # their pages' addresses are file offsets (0x4000 is the resource section's)
+        else:
+            self.page_base = None       # pages' addresses from the resource section
         self.types = [t['Name'] for t in self.zone['ResourceDefinitions']]
         self.shared_paths = [sf['MapPath'].split(b'\0')[0].decode() for sf in self.play['SharedFiles']]
         self.files = {}
@@ -29,7 +39,7 @@ class MccResources:
 
     def file_res(self, shared_index):
         if shared_index == -1:
-            return self.c.m, self.c.sec_file[1]
+            return self.c.m, self.c.sec_file[1] if self.page_base is None else self.page_base
         path = self.shared_paths[shared_index]
         if path not in self.files:
             candidates = [c for c in SHARED_BUILDS.get(path, [SHARED[path]]) if os.path.exists(c)]

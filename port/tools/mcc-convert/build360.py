@@ -80,6 +80,11 @@ def convert_bitmap_image(img, mcc_definition, req, opt, max_size=MAX_TEXTURE_SIZ
     if img['Format'] == 28:
         primary, secondary = a16b16g16r16_to_a8r8g8b8(primary), a16b16g16r16_to_a8r8g8b8(secondary)
         img['Format'] = 11
+    if img['Format'] == 29:
+        # V16U16 (MCC R16G16_SNORM), which no 360 map has (the H2 capital ship and battle cruiser bumps of Digsite's
+        # E3 2006): V8U8 (R8G8_SNORM), the high byte of each channel
+        primary, secondary = primary[1::2], secondary[1::2]
+        img['Format'] = 22
     w0 = w
     w, h, depth, levels, primary, secondary = drop_top_levels(img['Format'], typ, w, h, depth, levels, primary,
                                                               secondary, max_size)

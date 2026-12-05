@@ -61,5 +61,65 @@
   "picture": "/mnt/user-data/uploads/29723ef2-image.webp",
   "min_players": 6,
   "max_players": 12
+ },
+ {
+  "scenario": "blam_mountain",
+  "name": "Blam Mountain",
+  "map_id": 800,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/blam_mountain.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "farm",
+  "name": "Farm",
+  "map_id": 801,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/farm.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "pump_haus",
+  "name": "Pump Haus",
+  "map_id": 802,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/pump_haus.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "shaft",
+  "name": "Shaft",
+  "map_id": 803,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/shaft.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "ht",
+  "name": "E3 2006",
+  "map_id": 804,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/ht.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "flood_tunnels",
+  "name": "High Charity Prototype",
+  "map_id": 805,
+  "folder": "digsite",
+  "description": "Prerelease Halo 3 content restored by the Digsite team.",
+  "picture": "/home/claude/mcc/maps/pictures/flood_tunnels.jpg",
+  "min_players": 2,
+  "max_players": 16
  }
 ]

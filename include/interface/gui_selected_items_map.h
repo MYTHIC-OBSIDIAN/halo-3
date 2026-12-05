@@ -51,7 +51,7 @@ int map_selected_item_sort_proc(const void *a, const void *b);
 
 #if !defined(_XBOX) || defined(__clang__)
 // PC: the map list's tabs, a row under File Share (its entry type 3) that left / right (or A) cycle: Standard (Halo 3's
-// maps), Anvil (the Halo Online maps) and Digsite (none yet); the maps below are the tab's.
+// maps), Anvil (the Halo Online maps) and Digsite (Digsite's prerelease maps); the maps below are the tab's.
 enum { k_map_tab_standard, k_map_tab_anvil, k_map_tab_digsite, k_map_tab_count };
 const long k_map_category_entry_tabs = 3;
 long gui_map_category_tab();

@@ -212,6 +212,11 @@ class Converter:
         for path, parent in getattr(self.rb, 'unavailable', []):
             note('resource in campaign.map (no copy of it; dropped)', parent)
         scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
+        if os.environ.get('MCC_MAP_ID'):            # a map id of our own (Digsite's maps carry 0, or a retail map's)
+            scnr['MapId'] = int(os.environ['MCC_MAP_ID'])
+        if scnr.get('MapType') != 1:                 # a campaign scenario (Digsite's E3 2006, High Charity prototype)
+            note('campaign scenario made a multiplayer one', scnr.get('MapType'))
+            scnr['MapType'] = 1
         self.prediction_tables(z)
         z['MapId'] = scnr['MapId']                 # the zone tag names its map (it came from the donor's)
         z['CampaignId'] = scnr.get('CampaignId', -1)
@@ -1424,7 +1429,61 @@ class Converter:
         if changed:
             note('object placement flags kept (block, MCC flags: count)', dict(changed))
 
+    # respawn points placed in a campaign scenario made a multiplayer one (Digsite's E3 2006, High Charity prototype
+    # have only their one player starting location): eight about it, a metre and a quarter out, facing its way
+    RESPAWN_POINT = ('scen', 'objects\\multi\\spawning\\respawn_point')
+
+    def campaign_respawn_points(self, t):
+        if t.get('MapType') == 1 or not t.get('PlayerStartingLocations'):
+            return
+        import math
+        pal = t.setdefault('SceneryPalette', [])
+        pal.append(dict(pal[0], Object=self.RESPAWN_POINT) if pal else {'Object': self.RESPAWN_POINT})
+        index = len(pal) - 1
+        template = t['Scenery'][0] if t.get('Scenery') else None
+        placed = []
+        unique = max([e['UniqueHandle'][0] for e in t.get('Scenery', []) if e.get('UniqueHandle')] + [0x30000000]) + 1
+        for start in t['PlayerStartingLocations']:
+            x, y, z = start['Position']
+            yaw = start['Facing'][0]
+            for k in range(8):
+                a = 2 * math.pi * k / 8
+                pos = (x + 1.25 * math.cos(a), y + 1.25 * math.sin(a), z + 0.1) if k else (x, y, z + 0.1)
+                e = self.respawn_entry(template)
+                e.update(PaletteIndex=index, Position=pos, Rotation=(yaw, 0.0, 0.0), UniqueHandle=(unique + len(placed),))
+                placed.append(e)
+        t.setdefault('Scenery', []).extend(placed)
+        note('campaign scenario: respawn points placed', len(placed))
+
+    @staticmethod
+    def respawn_entry(template):
+        import copy
+        mp = {'Symmetry': 0, 'EngineFlags': 0, 'Team': 8, 'SpawnOrder': 0, 'QuotaMinimum': 0, 'QuotaMaximum': 0,
+              'SpawnFlags': 0, 'SpawnTime': 0, 'AbandonTime': 0, 'RemappingPolicy': 0, 'Shape': 0,
+              'TeleporterChannel': 0, 'Pad0': b'',
+              'MapVariantParent': {'Padding': b'', 'NameIndex': -1, 'ParentMarker': '', 'ConnectionMarker': ''},
+              'BoundaryWidthRadius': 0.0, 'BoundaryBoxLength': 0.0, 'BoundaryPositiveHeight': 0.0,
+              'BoundaryNegativeHeight': 0.0, 'RespawnWeight': 0.0}
+        if template is not None:
+            e = copy.deepcopy(template)
+            e.update(NameIndex=-1, Scale=0.0, NodeOrientations=[], Variant='', ActiveChangeColors=0,
+                     PathfindingReferences=[], AiSpawningSquad=-1, EditorFolder=-1 if 'EditorFolder' in e else 0,
+                     UniqueHandle=(-1,), Multiplayer=dict(e.get('Multiplayer', {}), **mp))
+            e['ParentId'] = {'Padding': b'', 'NameIndex': -1, 'ParentMarker': '', 'ConnectionMarker': ''}
+            return e
+        return {'PaletteIndex': 0, 'NameIndex': -1, 'PlacementFlags': {'FlagsMCC': 0}, 'Position': (0.0, 0.0, 0.0),
+                'Rotation': (0.0, 0.0, 0.0), 'Scale': 0.0, 'NodeOrientations': [], 'TransformFlags': 0,
+                'ManualBspFlags': 0, 'LightAirprobeName': '', 'UniqueHandle': (-1,), 'OriginBspIndex': 0,
+                'ObjectType': {'Halo3Retail': 6}, 'Source': 1, 'BspPolicy': 0, 'EditingBoundToBsp': 0,
+                'EditorFolder': -1, 'ParentId': {'Padding': b'', 'NameIndex': -1, 'ParentMarker': '',
+                                                 'ConnectionMarker': ''},
+                'CanAttachToBspFlags': 1, 'Padding4': b'', 'Variant': '', 'ActiveChangeColors': 0,
+                'PrimaryColor': (0,), 'SecondaryColor': (0,), 'TertiaryColor': (0,), 'QuaternaryColor': (0,),
+                'PathfindingPolicy': 0, 'LightmappingPolicy': 0, 'PathfindingReferences': [], 'HavokMoppIndex': 0,
+                'AiSpawningSquad': -1, 'Multiplayer': mp}
+
     def mcc_scnr(self, ref, t):
+        self.campaign_respawn_points(t)
         self.placement_flags(t)
         if self.ho_scenario is not None:
             self.ho_effects(t)
@@ -1458,6 +1517,7 @@ class Converter:
                 es[a][key], es[b][key] = es[b][key], es[a][key]
             note('DEBUG effect scenery swapped', (a, b))
         fmap, fname, gmap = self.hs_tables()
+        begin_360 = fmap[next(op for op, n in fname.items() if n == 'begin')]
         self.late = []
         E = t['ScriptExpressions']
         # script calls (flag 2) carry a script index, and so does their name node
@@ -1497,7 +1557,11 @@ class Converter:
             if i not in script_names and ((f & 1 and vt == 2) or (f & 0x17) == 0):
                 new = fmap.get(e['Opcode'])
                 if new is None:
-                    note('script function without a 360 equivalent', fname.get(e['Opcode'], e['Opcode']))
+                    # made a begin (its arguments evaluated, nothing done): left as it was, MCC's opcode named
+                    # another 360 function (Digsite's Shaft: camera_set_flying_cam_at_point,
+                    # budget_resource_get_looping_sound in the mission scripts it carries)
+                    note('script function without a 360 equivalent (made a begin)', fname.get(e['Opcode'], e['Opcode']))
+                    e['Opcode'] = begin_360
                 else:
                     e['Opcode'] = new
             w = self.width(vt, f)

@@ -63,6 +63,9 @@ class Sources:
         return self.caches[p]
 
 
+CAMPAIGN_RESPAWN_TAGS = [('scen', 'objects\\multi\\spawning\\respawn_point')]
+
+
 def plan(mcc_path, donor):
     subs = load_subs()
     S = Sources(donor)
@@ -73,6 +76,13 @@ def plan(mcc_path, donor):
     scn = [(g, n) for i, g, n in m.tags() if g == 'scnr'][0]
     decided[scn] = ('mcc', None)
     todo.append(('mcc', scn))
+    # a campaign scenario (Digsite's E3 2006, High Charity prototype) has no multiplayer respawn points: the converter
+    # places some (convert.py: campaign_respawn_points), the 360 maps' respawn point
+    if m.read_tag(m.index[scn]).get('MapType') != 1:
+        for ref in CAMPAIGN_RESPAWN_TAGS:
+            p = S.where.get(ref)
+            if p is not None and ref not in decided:
+                decided[ref] = ('360', p); todo.append((p, ref))
     # the donor's global tags
     dc = S.cache(donor_path)
     for i, g, n in dc.tags():

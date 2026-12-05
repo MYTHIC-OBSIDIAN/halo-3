@@ -171,12 +171,19 @@ static bool gui_map_category_is_anvil(long map_id)
     return false;
 }
 
+// Digsite's prerelease maps (dlc/digsite: Blam Mountain 800, Farm 801, Pump Haus 802, Shaft 803, E3 2006 804, High
+// Charity Prototype 805; port/tools/mcc-convert/maps/maps.json), the Digsite tab's
+static bool gui_map_category_is_digsite(long map_id)
+{
+    return map_id >= 800 && map_id <= 805;
+}
+
 static bool gui_map_category_in_tab(long map_id)
 {
     switch (g_gui_map_category_tab) {
     case k_map_tab_anvil: return gui_map_category_is_anvil(map_id);
-    case k_map_tab_digsite: return false;
-    default: return !gui_map_category_is_anvil(map_id);
+    case k_map_tab_digsite: return gui_map_category_is_digsite(map_id);
+    default: return !gui_map_category_is_anvil(map_id) && !gui_map_category_is_digsite(map_id);
     }
 }
 #endif
