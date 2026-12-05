@@ -495,12 +495,17 @@ class Converter:
             lst = by_owner.get(own)
             if lst and k < len(lst): res_map[i] = lst[k]
 
-        # an MCC quantum's low 16 bits are its resource's index doubled (Diamondback's first-person carbine molecule
-        # resolves that way to the carbine's own bitmaps, its switch glyph among them); the high 16 are not its salt
+        # a quantum is not a resource handle but the runtime's demand key for one (tag_resource_external_access_make_key):
+        # low 16 bits the resource's index doubled, plus 1 for its required level only (0: its optional, full-resolution
+        # level too); high 16 the salt inverted, bit 15 set for the optional level. The demand bit is the low 16 bits
         def handle(q):
             h = q['ResourceHandle'][0] if isinstance(q['ResourceHandle'], tuple) else q['ResourceHandle']
-            j = res_map.get((h & 0xffff) >> 1) if h != 0xffffffff else None   # MCC's hold the index doubled
-            return None if j is None else ((self.rb.entries[j]['Salt'] << 16) | j)
+            j = res_map.get((h & 0xffff) >> 1) if h != 0xffffffff else None
+            if j is None: return None
+            if j > 0x7fff: raise ValueError('prediction tables: a resource index past 15 bits')
+            optional = not (h & 1)
+            high = (~self.rb.entries[j]['Salt'] & 0x7fff) | (0x8000 if optional else 0)
+            return (high << 16) | (((j << 1) & 0x1fffe) + (0 if optional else 1))
 
         quanta = []
 
