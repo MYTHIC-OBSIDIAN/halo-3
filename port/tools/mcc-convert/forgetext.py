@@ -51,20 +51,36 @@ def source_texts(paths):
     return out
 
 
-def add_names(donor, unic_trees, matg, sid_value, names, texts, note):
+def insert_strings(unic_trees, lang, list_name, entries, new):
+    """`entries` (one language's) with `new` [(sid, utf8)] appended to unicode string list `list_name`'s range; the
+    other lists' ranges after it move up"""
+    oc = unic_trees[list_name]['OffsetCounts']
+    at = oc[2 * lang] + oc[2 * lang + 1]
+    entries = entries[:at] + new + entries[at:]
+    for name, tree in unic_trees.items():
+        o = tree['OffsetCounts']
+        if name != list_name and o[2 * lang + 1] and o[2 * lang] >= at:
+            o[2 * lang] += len(new)
+    oc[2 * lang + 1] += len(new)
+    return entries
+
+
+def add_names(donor, unic_trees, matg, sid_value, names, texts, note, renamed=()):
     """Rebuilds the donor's locale section with `names` appended to the sandbox strings of every language.
     unic_trees: {name: tree} of the map's unicode string lists (their OffsetCounts shift); matg: the map's globals
-    tree (its language packs are rewritten). Returns the new locale section bytes."""
+    tree (its language packs are rewritten). renamed: [(list name, new string id, string id of the text to copy,
+    (old word or words, new word))]: a string made from another of the list's in each language, with a word replaced (Farm's
+    Kodiak prompts, from the Warthog's and Scorpion's). Returns the new locale section bytes."""
     loff, laddr, _, packs = locale(donor)
-    sandbox = unic_trees[SANDBOX]['OffsetCounts']
+    sandbox = unic_trees[SANDBOX]['OffsetCounts'] if SANDBOX in unic_trees else None
     out = bytearray()
     align = lambda: out.extend(b'\0' * ((-len(out)) % 0x1000))
     for lang, (lp_donor, entries) in enumerate(packs):
         lp = matg['LanguagePacks'][lang]
-        start, count = sandbox[2 * lang], sandbox[2 * lang + 1]
-        have = {sid for sid, _ in entries[start:start + count]}
         new = []
-        if entries:
+        if entries and sandbox is not None:
+            start, count = sandbox[2 * lang], sandbox[2 * lang + 1]
+            have = {sid for sid, _ in entries[start:start + count]}
             for n in names:
                 sid = sid_value(n)
                 if sid in have: continue
@@ -74,15 +90,33 @@ def add_names(donor, unic_trees, matg, sid_value, names, texts, note):
                     if lang == 0: note('Forge name without text in any 360 map', n)
                     continue
                 new.append((sid, text)); have.add(sid)
-        at = start + count
         if new:
-            entries = entries[:at] + new + entries[at:]
-            for name, tree in unic_trees.items():
-                oc = tree['OffsetCounts']
-                if name != SANDBOX and oc[2 * lang + 1] and oc[2 * lang] >= at:
-                    oc[2 * lang] += len(new)
-            sandbox[2 * lang + 1] += len(new)
+            entries = insert_strings(unic_trees, lang, SANDBOX, entries, new)
             if lang == 0: note('Forge names given text', len(new))
+        for list_name, new_sid, from_sid, (old, word) in renamed if entries else ():
+            if list_name not in unic_trees: continue
+            oc = unic_trees[list_name]['OffsetCounts']
+            source = dict(entries[oc[2 * lang]:oc[2 * lang] + oc[2 * lang + 1]])
+            text = source.get(sid_value(from_sid))
+            if sid_value(new_sid) in source:
+                if lang == 0: note('string already in the donor (kept)', (list_name, new_sid))
+                continue
+            if text is None:
+                if lang == 0: note('string to copy not in the donor', (list_name, from_sid))
+                continue
+            for o in (old if isinstance(old, tuple) else (old,)):
+                if o == '*':                                   # the whole text
+                    text = word.encode('utf8'); continue
+                if o.startswith('@'):                          # another string's text in this language
+                    ln, _, sid_name = o[1:].rpartition(':')
+                    if ln not in unic_trees: continue
+                    loc = unic_trees[ln]['OffsetCounts']
+                    o = dict(entries[loc[2 * lang]:loc[2 * lang] + loc[2 * lang + 1]]).get(sid_value(sid_name),
+                                                                                           b'').decode('utf8')
+                    if not o: continue
+                text = text.replace(o.encode('utf8'), word.encode('utf8'))
+            entries = insert_strings(unic_trees, lang, list_name, entries, [(sid_value(new_sid), text)])
+            if lang == 0: note('string made with a word replaced', (new_sid, from_sid, old, word))
         if not entries:
             continue
         data = bytearray(); table = bytearray()

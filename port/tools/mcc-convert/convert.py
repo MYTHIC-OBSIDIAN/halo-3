@@ -22,6 +22,35 @@ EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
 # (map, tag) whose render methods inside stay as MCC has them: Diamondback's falling drops as they were on 2026-12-03
 # (asked for, 2026-12-04)
 EMBEDDED_RENDER_METHOD_KEEP = {('s3d_avalanche', ('prt3', 'fx\\particles\\weather\\waterdrops_falling'))}
+# Farm's Digsite vehicle (the "wolverine") is the Kodiak: its prompts said Warthog (drive, flip) and Scorpion (its
+# gunner turret, the Scorpion's anti-infantry turret). It gets its own strings, each made from the one it replaces in
+# every language (forgetext.add_names), and its own copy of the turret with the Kodiak's.
+_WOLVERINE = 'digsite\\objects\\vehicles\\wolverine\\'
+KODIAK_TURRET = ('vehi', _WOLVERINE + 'turrets\\anti_infantry\\anti_infantry')
+ALIASED_TAGS = {KODIAK_TURRET: ('vehi', 'objects\\vehicles\\scorpion\\turrets\\anti_infantry\\anti_infantry')}
+_HUD = 'ui\\hud\\hud_messages'
+# the vehicle's name as each language spells it (English, French, Japanese, Korean, Chinese) -> Kodiak
+_WARTHOG = ('Warthog', 'warthog', '\u30ef\u30fc\u30c8\u30db\u30b0', '\uc6cc\ud2b8\ud638\uadf8', '\u75a3\u8c6c\u865f')
+_SCORPION = ('Scorpion', '\u30b9\u30b3\u30fc\u30d4\u30aa\u30f3', '\uc2a4\ucf5c\ud53c\uc628', '\u5929\u880d\u865f')
+STRING_RENAMES = [
+    ('farm.map', (_HUD, 'kodiak_enter_driver', 'warthog_enter_driver', (_WARTHOG, 'Kodiak'))),
+    ('farm.map', (_HUD, 'kodiak_flip', 'warthog_flip', (_WARTHOG, 'Kodiak'))),
+    ('farm.map', (_HUD, 'kodiak_enter_passenger', 'scorpion_enter_passenger', (_SCORPION, 'Kodiak'))),
+]
+# Digsite's Vortex (an equipment that throws a spinning vortex, standard spawner and proximity-mine equipment parts):
+# kept in Forge. Its pickup prompts are retail's own (hud_messages still has vortex_swap and vortex_picked_up, in every
+# language); its Forge name is new
+_VORTEX = 'digsite\\objects\\equipment\\vortex_equipment\\vortex_equipment'
+FORGE_NAMES = {_VORTEX: 'vortex'}
+_SANDBOX = 'ui\\halox\\sandbox_ui\\strings'
+VORTEX_RENAMES = [(_SANDBOX, 'vortex', 'gravlift_equipment', ('*', 'Vortex'))]
+STRING_RENAMES += [(m, r) for m in ('farm.map', 'blam_mountain.map', 'pump_haus.map', 'shaft.map') for r in VORTEX_RENAMES]
+TAG_PATCHES = [
+    ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_driver'),
+    ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
+    ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
+    ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
+]
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -244,7 +273,8 @@ class Converter:
         unic = {k[1]: self.w.tags[i][2] for k, i in self.w.tag_index.items() if k[0] == 'unic'}
         matg = next(self.w.tags[i][2] for k, i in self.w.tag_index.items() if k[0] == 'matg')
         scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
-        if forgetext.SANDBOX in unic:
+        renamed = [x for m, x in STRING_RENAMES if m == os.path.basename(self.mcc_path)]
+        if forgetext.SANDBOX in unic or renamed:
             names = []
             for key in [k for k in scnr if k.startswith('Sandbox') and isinstance(scnr[k], list)]:
                 for e in scnr[key]:
@@ -252,7 +282,7 @@ class Converter:
                     if n and n not in names: names.append(n)
             paths = [p for p in self.S.order if not os.path.basename(p)[0].isdigit()]
             texts = forgetext.source_texts(paths)
-            self.w.locale = forgetext.add_names(self.donor, unic, matg, self.w.sids.value, names, texts, note)
+            self.w.locale = forgetext.add_names(self.donor, unic, matg, self.w.sids.value, names, texts, note, renamed)
             return
         c = self.donor
         laddr = struct.unpack_from('>I', c.m, 0x47c + 24)[0]
@@ -387,6 +417,7 @@ class Converter:
         tree = self.mcc.read_tag(self.mcc.index[self.alias.get(ref, ref)])
         if tree is None:
             note('MCC group without layout', g); return None
+        self.tag_patches(ref, tree)
         handler = getattr(self, 'mcc_' + g.replace(' ', '_').replace('!', '_'), None)
         if g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
             handler = self.shaders.convert
@@ -407,6 +438,19 @@ class Converter:
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
+
+    def tag_patches(self, ref, tree):
+        """TAG_PATCHES: this map's changes to an MCC tag (string ids of seats, the vehicles a model's variant carries)"""
+        for m, r, path, value in TAG_PATCHES:
+            if m != os.path.basename(self.mcc_path) or r != ref: continue
+            node = tree
+            for key in path[:-1]:
+                node = node[key]
+            if isinstance(value, tuple) and len(value) == 2 and value[0] in ('vehi', 'weap', 'eqip', 'scen'):
+                if value not in self.mcc.index:
+                    self.alias[value] = ALIASED_TAGS[value]     # a copy of an MCC tag under its own name
+            node[path[-1]] = value
+            note('tag changed for this map', (ref[1], path[-1], value))
 
     def mcc_effect_budgets(self, tree):
         """effect globals' holdbacks (how many particle systems, locations, emitters... may live at once, by priority)
@@ -1483,15 +1527,25 @@ class Converter:
         template = t['Scenery'][0] if t.get('Scenery') else None
         placed = []
         unique = max([e['UniqueHandle'][0] for e in t.get('Scenery', []) if e.get('UniqueHandle')] + [0x30000000]) + 1
+        spots = []
         for start in t['PlayerStartingLocations']:
             x, y, z = start['Position']
             yaw = start['Facing'][0]
             for k in range(8):
                 a = 2 * math.pi * k / 8
-                pos = (x + 1.25 * math.cos(a), y + 1.25 * math.sin(a), z + 0.1) if k else (x, y, z + 0.1)
-                e = self.respawn_entry(template)
-                e.update(PaletteIndex=index, Position=pos, Rotation=(yaw, 0.0, 0.0), UniqueHandle=(unique + len(placed),))
-                placed.append(e)
+                spots.append(((x + 1.25 * math.cos(a), y + 1.25 * math.sin(a), z + 0.1) if k else (x, y, z + 0.1), yaw))
+        # and where the level's own bipeds, weapons and equipment stand (on open floor): multiplayer spawns only where
+        # a biped fits (game_engine_unit_can_spawn_at_location_unobstructed), which a campaign start need not. Flood
+        # Tunnels' one start is against a tunnel wall, so none of its points fitted and no player ever spawned.
+        for block in ('Bipeds', 'Weapons', 'Equipment'):
+            for o in t.get(block) or []:
+                x, y, z = o['Position']
+                if len(spots) < 32:
+                    spots.append(((x, y, z + 0.15), o['Rotation'][0] if o.get('Rotation') else 0.0))
+        for pos, yaw in spots:
+            e = self.respawn_entry(template)
+            e.update(PaletteIndex=index, Position=pos, Rotation=(yaw, 0.0, 0.0), UniqueHandle=(unique + len(placed),))
+            placed.append(e)
         t.setdefault('Scenery', []).extend(placed)
         note('campaign scenario: respawn points placed', len(placed))
 
@@ -1675,7 +1729,10 @@ class Converter:
                     r = (o[0], self.subs.get(o[1], o[1])) if o else None
                 # a DERIVED object takes the retail Forge name of the object it is a variant of
                 look = ('vehi', standard_of.get(r[1], r[1])) if r and r in self.DERIVED else r
+                # Digsite's own objects (the Vortex) are ported: their names come from FORGE_NAMES
+                own = r is not None and r[1] in FORGE_NAMES and r in self.mcc.index
                 why = ('no object' if r is None else 'removed' if r in self.removed else
+                       None if own and r not in seen else
                        'MCC-only' if r not in self.S.where and r not in self.DERIVED else
                        'in no retail Forge palette' if '|'.join(look) not in retail['by_object'] else
                        'duplicate' if r in seen else None)
@@ -1684,7 +1741,9 @@ class Converter:
                 # the menu shows the name through the game's text: an MCC-only name shows blank, so an entry takes
                 # the name retail Forge gives the object
                 name = e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
-                if name not in retail['names']:
+                if own:
+                    note('Forge palette entry ported (Digsite)', (key, r[1], name))
+                elif name not in retail['names']:
                     names = retail['by_object']['|'.join(look)]
                     e['Name'] = max(names, key=names.get)
                     note('Forge palette name from retail', (name, e['Name']))
