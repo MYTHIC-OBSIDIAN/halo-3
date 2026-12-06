@@ -46,9 +46,22 @@ _SANDBOX = 'ui\\halox\\sandbox_ui\\strings'
 VORTEX_RENAMES = [(_SANDBOX, 'vortex', 'gravlift_equipment', ('*', 'Vortex'))]
 STRING_RENAMES += [(m, r) for m in ('farm.map', 'blam_mountain.map', 'pump_haus.map', 'shaft.map') for r in VORTEX_RENAMES]
 # Flood Tunnels (asked for, 2026-12-06): brighter and without the weapons lying on its floor (an MA5K and the Brute
-# hammer). Its camera fx exposed it at -3.32 stops, which left the tunnels near black; at 6 the walls read dimly, so 7
-FLOOD_TUNNELS_EXPOSURE = 7.0
+# hammer). Its camera fx exposed it at -3.32 stops, which left the tunnels near black; 7 was a little bright, so 6.5.
+# Its floor and trim shaders take their colour from UV-unwrap guide images left in the prototype (rubber_mat_a_unwrap,
+# rubber_trim_a_unwrap: blue with red and green); they draw the level's finished grey rubber mat instead
+# (rubber_mat_a_dif), tiled as their bump maps are (asked for, 2026-12-06)
+FLOOD_TUNNELS_EXPOSURE = 6.5
+_FT = 'levels\\temp\\flood_tunnels\\'
+_RUBBER = ('bitm', _FT + 'bitmaps\\rubber_mat_a_dif')
 TAG_PATCHES = [
+    ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
+     ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
+    ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
+     ('ShaderProperties', 0, 'RealConstants', 0, 'Values'), [160.0, 160.0, 0.0, 0.0]),
+    ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_trim_a_unwrap'),
+     ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
+    ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_trim_a_unwrap'),
+     ('ShaderProperties', 0, 'RealConstants', 0, 'Values'), [3.0, 8.0, 0.0, 0.0]),
     ('flood_tunnels.map', ('cfxs', 'levels\\temp\\flood_tunnels\\vic_flood'), ('Exposure', 'Strength'),
      FLOOD_TUNNELS_EXPOSURE),
     ('flood_tunnels.map', ('scnr', 'levels\\temp\\flood_tunnels\\flood_tunnels'), ('Weapons',), []),
