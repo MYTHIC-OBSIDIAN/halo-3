@@ -77,7 +77,7 @@
   "name": "Farm",
   "map_id": 801,
   "folder": "digsite",
-  "description": "Fighting the good fight.",
+  "description": "Time for a blood harvest!",
   "picture": "/home/claude/mcc/maps/pictures/farm.png",
   "min_players": 2,
   "max_players": 16
@@ -117,7 +117,7 @@
   "name": "Flood Tunnels",
   "map_id": 805,
   "folder": "digsite",
-  "description": "Early High Charity prototype",
+  "description": "Early High Charity prototype.",
   "picture": "/home/claude/mcc/maps/pictures/flood_tunnels.jpg",
   "min_players": 2,
   "max_players": 16

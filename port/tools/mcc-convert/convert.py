@@ -45,7 +45,13 @@ FORGE_NAMES = {_VORTEX: 'vortex'}
 _SANDBOX = 'ui\\halox\\sandbox_ui\\strings'
 VORTEX_RENAMES = [(_SANDBOX, 'vortex', 'gravlift_equipment', ('*', 'Vortex'))]
 STRING_RENAMES += [(m, r) for m in ('farm.map', 'blam_mountain.map', 'pump_haus.map', 'shaft.map') for r in VORTEX_RENAMES]
+# Flood Tunnels (asked for, 2026-12-06): brighter and without the weapons lying on its floor (an MA5K and the Brute
+# hammer). Its camera fx exposed it at -3.32 stops, which left the tunnels near black; at 6 the walls read dimly, so 7
+FLOOD_TUNNELS_EXPOSURE = 7.0
 TAG_PATCHES = [
+    ('flood_tunnels.map', ('cfxs', 'levels\\temp\\flood_tunnels\\vic_flood'), ('Exposure', 'Strength'),
+     FLOOD_TUNNELS_EXPOSURE),
+    ('flood_tunnels.map', ('scnr', 'levels\\temp\\flood_tunnels\\flood_tunnels'), ('Weapons',), []),
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_driver'),
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
