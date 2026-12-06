@@ -644,6 +644,7 @@ class TagFileConverter:
         (MCC's ui\\chud\\assault_rifle: ammo meter 0.5, the 360's 1.0), which drew the 360's half as large"""
         def unset(p):
             if tuple(p.get('Scale') or (0.0, 0.0)) == (0.0, 0.0): p['Scale'] = (1.0, 1.0)
+        self.chdt_runtime(ref, t)
         for w in t.get('HudWidgets', []):
             for p in w.get('PlacementData', []): unset(p)
             for g in ('BitmapWidgets', 'TextWidgets'):
@@ -655,6 +656,39 @@ class TagFileConverter:
                         for p in b.get('PlacementData', []): p['Scale'] = tuple(x * r for x in p['Scale'])
                         self.note('HUD bitmap widget scaled to the 360 bitmap', (ref[1], b.get('Bitmap')[1], r))
         return t
+
+    def chdt_runtime(self, ref, t):
+        """what tool fills in and what MCC's layout numbers differently:
+        - each bitmap and text widget's runtime index, counted through the collections (bitmaps, then texts: retail's
+          spartan HUD frag_grenade 32 33 and its texts 34 35); a tag file has 0 throughout, and the game keeps one flag a
+          runtime index for whether a widget exists, so a HUD showed one widget and, with a second weapon, none (the
+          crosshairs went with every weapon picked up);
+        - MCC's render external and range inputs, two past the 360's (Farm's built spartan HUD against the 360's: 4 6,
+          24 26, 28 30; range 5 7, 11 13), its text flags from bit 7 one bit up (133 261), its text font as the 360's;
+          the state flags MCC adds (editor, hindsight) dropped"""
+        src = self.c.tf.read_tag(self.c.tf.index[ref])
+        def inputs(dst, sr):
+            for d, s_ in zip(dst.get('RenderData', []), sr.get('RenderData', [])):
+                for k in ('ExternalInput', 'RangeInput'):
+                    v = s_.get(k + '_H3MCC', 0) or 0
+                    d[k + '_H3'] = v - 2 if v >= 2 else 0
+            for d, s_ in zip(dst.get('StateData', []), sr.get('StateData', [])):
+                if 'GameStateH3' in d: d['GameStateH3'] = s_.get('GameStateH3MCC', 0) or 0
+                for k in ('EditorFlags', 'HindsightState'):
+                    if k in d: d[k] = 0
+        n = 0
+        for w, sw in zip(t.get('HudWidgets', []), src.get('HudWidgets', [])):
+            inputs(w, sw)
+            for b, sb in zip(w.get('BitmapWidgets', []), sw.get('BitmapWidgets', [])):
+                b['RuntimeWidgetIndex'] = n; n += 1
+                inputs(b, sb)
+            for x, sx in zip(w.get('TextWidgets', []), sw.get('TextWidgets', [])):
+                x['WidgetIndex'] = n; n += 1
+                inputs(x, sx)
+                f = sx.get('TextFlags_H3MCC', 0) or 0
+                x['TextFlags_H3Original'] = (f & 0x7f) | ((f >> 1) & ~0x7f)
+                x['Font_H3'] = sx.get('Font_H3MCC', 0) or 0
+        self.note('tag file HUD runtime widget indices and MCC numbering', (ref[1], n))
 
     def hud_sequence_in_range(self, ref, w, b):
         """a bitmap widget drawing a sequence the 360's bitmap lacks (MCC's hud_reticles has 34, the 360's 33: the alpha
