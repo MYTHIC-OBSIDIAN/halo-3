@@ -269,6 +269,12 @@ class TagFileConverter:
             members = tr['GroupMembers'][2]
             for m in members:
                 kind, part, data = m['AnimationData']
+                # a tag keeps the uncompressed animated data (codec 2) after the rest, for recompressing; a map
+                # holds none (tool drops it, and the 360's sizes say 0)
+                un = m['PackedDataSizes']['UncompressedDataSize']
+                if un and data and len(data) >= un and data[len(data) - un] == 2:
+                    data = data[:len(data) - un]; m['PackedDataSizes']['UncompressedDataSize'] = 0
+                    self.note('tag file uncompressed animation data dropped (tool drops it)', (ref[1], m['Name']))
                 if data: m['AnimationData'] = (kind, part, animconv.to_360(m, data))
             from convert import map_refs
             map_refs(tr, lambda r: c.want(r, 'tagfile'))
@@ -625,4 +631,39 @@ class TagFileConverter:
                     for s in b.get('Geometry', {}).get('Surfaces', []):
                         if s.get('BreakableSurfaceIndex') == 255: s['BreakableSurfaceIndex'] = -1
                         if s.get('BreakableSurfaceSet') == -256: s['BreakableSurfaceSet'] = -1
+        return t
+
+    def chgd(self, ref, t):
+        """HUD globals: the multiplayer medals are retail's (Digsite's alpha HUD lists MCC's 114 against the 56 retail's
+        medal bitmaps have: a medal past them read beyond the bitmap and crashed)"""
+        d, k = self.c.donor, ('chgd', 'ui\\chud\\globals')
+        retail = d.read_tag(d.index[k]) if k in d.index else None
+        if retail:
+            for mine, theirs in zip(t.get('HudGlobals', []), retail.get('HudGlobals', [])):
+                if len(mine.get('MultiplayerMedals', [])) != len(theirs.get('MultiplayerMedals', [])):
+                    self.note('HUD globals medals taken from retail', (ref[1], len(mine['MultiplayerMedals']),
+                                                                       len(theirs['MultiplayerMedals'])))
+                    mine['MultiplayerMedals'] = copy.deepcopy(theirs['MultiplayerMedals'])
+        return t
+
+    def vehi(self, ref, t):
+        """vehicles: a walker (MCC's Mantis physics, which Halo 3 on the 360 has no code for) stands as a turret, as
+        retail's Shade does, with the Shade's vehicle Havok values where the tag leaves them to tool"""
+        pt = t.get('PhysicsTypes') or {}
+        if pt.get('Mantis') and not any(v for k, v in pt.items() if k != 'Mantis' and v):
+            shade = self.read_any(('vehi', 'objects\\vehicles\\shade\\shade'))
+            t['PhysicsTypes'] = {k: ([{'Unused': b'\0' * 4}] if k == 'Turret' else []) for k in pt}
+            hv, sv = t.get('HavokVehiclePhysics', {}), (shade or {}).get('HavokVehiclePhysics', {})
+            for k in ('GravityScale', 'MaximumNormalForceContribution'):
+                if not hv.get(k) and sv.get(k): hv[k] = sv[k]
+            if not hv.get('PhantomShapes') and sv.get('PhantomShapes'): hv['PhantomShapes'] = copy.deepcopy(sv['PhantomShapes'])
+            if not hv.get('Radius'):
+                pm = self.read_any((self.read_any(t.get('Model')) or {}).get('PhysicsModel'))
+                rbs = (pm or {}).get('RigidBodies', [])
+                hv['Radius'] = max((r['BoundingSphereRadius'] for r in rbs), default=sv.get('Radius', 1.0))
+            self.note('walker vehicle stands as a turret (no walker physics on the 360)', ref[1])
+        hv = t.get('HavokVehiclePhysics', {})
+        if not hv.get('GravityScale'): hv['GravityScale'] = 1.0
+        for s in t.get('Seats', []):
+            if s.get('RuntimeInvisibleSeatRegionIndex') == 0: s['RuntimeInvisibleSeatRegionIndex'] = -1
         return t

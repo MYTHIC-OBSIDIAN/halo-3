@@ -505,7 +505,7 @@ class Converter:
         else:
             if g in ('bipd', 'vehi', 'weap', 'eqip', 'bloc', 'scen', 'proj', 'mach', 'ctrl', 'crea', 'term', 'gint'):
                 tree = self.tfc.object(ref, tree)
-            if g in ('hlmt', 'bipd', 'phmo', 'chdt', 'coll'): tree = getattr(self.tfc, g)(ref, tree)
+            if g in ('hlmt', 'bipd', 'phmo', 'chdt', 'coll', 'chgd', 'vehi'): tree = getattr(self.tfc, g)(ref, tree)
             self.drop_mcc_resources(ref, tree)
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'tagfile'))
@@ -536,6 +536,7 @@ class Converter:
             if idx is None:
                 palette.append({'Object': ref, 'Padding': b'\0' * 32}); idx = len(palette) - 1
             e = copy.deepcopy(crate_template if ref[0] == 'bloc' else template) or {}
+            if o.get('variant'): e['Variant'] = o['variant']
             e.update(PaletteIndex=idx, NameIndex=-1, Position=tuple(o['pos']),
                      Rotation=(math.radians(o.get('yaw', 0.0)), 0.0, 0.0), UniqueHandle=(unique,),
                      ObjectType={'Halo3Retail': otype}, OriginBspIndex=-1, EditorFolder=-1)

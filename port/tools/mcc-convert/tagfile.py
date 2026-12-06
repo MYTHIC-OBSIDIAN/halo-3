@@ -31,7 +31,7 @@ def chunks(d, o, end):
 
 KIND = {'block': 'B', 'tag reference': 'R', 'string id': 'S', 'old string id': 'S', 'data': 'D', 'pageable resource': 'X'}
 TT_KIND = {'block': 'B', 'ref': 'R', 'sid': 'S', 'data': 'D'}
-SOURCE_ONLY = {'chud_curvature_info_block': ('/bottom primary v. offset',)}
+SOURCE_ONLY = {'chud_curvature_info_block': ('/message anchor h. offset',)}
 RESOURCE_BASE = 0x7f000000      # a tag file's resource: RESOURCE_BASE | its index in TagFiles.res_all
 
 
@@ -335,7 +335,8 @@ class TagFiles:
                 how = 'by field name, after another tag file'
             else:
                 # fields MCC's layout lacks, where kinds alone cannot tell which (TagTool's HudAttribute: 96 bytes, the
-                # tag file's 100 with 'bottom primary v. offset')
+                # tag file's 100 with 'message anchor h. offset', 0 in Digsite's alpha HUD: the values after it are
+                # retail's order, 0.72 0.15 0.07 -1)
                 s = [x for x in s if x[3] not in SOURCE_ONLY.get(st[0], ())]
                 sm = difflib.SequenceMatcher(None, [x[0] for x in s], [x[0] for x in t], autojunk=False)
                 pairs = []

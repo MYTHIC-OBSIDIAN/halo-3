@@ -1,5 +1,5 @@
 {
- "_comment": "Digsite's Playground (Epitaph emptied): Digsite's objects on the ground floor's main hall (x -11..11, y 1.75..7, floor -0.32, pillars at x +-3.3 and +-8.6, y 4.4, doorways in the north wall at x +-5.5). Bipeds in a row along the west wing's north wall (y 6.0, either side of the doorway, facing south), the Kodiak in the middle of the hall (facing north, along the corridor through the hall's middle, x -2.1..2.1), weapons (y 6.0) and equipment (y 5.2) in a grid in the east wing east of the doorway, the Shade walker below them (facing north), the med kit beside the equipment. Objects not in the MCC map are left out until the tag importer brings them.",
+ "_comment": "Digsite's Playground (Epitaph emptied): Digsite's objects on the ground floor's main hall (x -11..11, y 1.75..7, floor -0.32, pillars at x +-3.3 and +-8.6, y 4.4, doorways in the north wall at x +-5.5). Bipeds in a row along the west wing's north wall (y 6.0, either side of the doorway, facing south), the Kodiak in the middle of the hall (facing north, along the corridor through the hall's middle, x -2.1..2.1), weapons (y 6.0) and equipment (y 5.2) in a grid in the east wing east of the doorway, the Shade walker below them (facing north), the med kit beside the equipment. The Chieftain in its chieftain_armor variant. Objects not in the MCC map are left out until the tag importer brings them.",
  "objects": [
   {
    "tag": [
@@ -83,7 +83,8 @@
     6.0,
     -0.3
    ],
-   "yaw": -90
+   "yaw": -90,
+   "variant": "chieftain_armor"
   },
   {
    "tag": [
