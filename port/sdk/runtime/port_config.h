@@ -41,7 +41,7 @@ enum port_setting {
     PORT_SETTING_RESOLUTION,    // [display] resolution     HALO3_RESOLUTION     display | native | WxH (1920x1080, ...)
     PORT_SETTING_RES_SCALE,     // [display] res_scale      HALO3_RES_SCALE      1 | 2 | 3
     PORT_SETTING_FPS_CAP,       // [display] fps_cap        HALO3_FPS            0 (uncapped) | 30..1000          (live)
-    PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          auto | 1 | 0                     (live)
+    PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          1 | 0 | auto (default 1)         (live)
     PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
     PORT_SETTING_HD_TEXT,       // [display] hd_text        HALO3_HD_TEXT        0 | 1                            (live)
     PORT_SETTING_HD_ASSETS,     // [display] hd_assets      HALO3_HD_ASSETS      0 | 1                            (live)

@@ -85,7 +85,7 @@ Settings are persisted in `halo3.ini` and editable in-game via **Xbox Guide -> S
 | `--scale 1\|2\|3` | `HALO3_RES_SCALE` | Internal EDRAM scale when `resolution = native` (`1`=720p, `2`=1440p, `3`=4K) |
 | `--fps N` | `HALO3_FPS` | Frame cap (`30`, `60`, `120`, `240`, or `0` uncapped) |
 | `--interpolate 0\|1` | `HALO3_INTERPOLATE` | High-Hz frame interpolation (default: `1`) |
-| `--vsync 0\|1` | `HALO3_VSYNC` | `auto`, `1`, or `0` |
+| `--vsync 0\|1` | `HALO3_VSYNC` | `1` (default), `0`, or `auto` |
 | `--gamma N` | `HALO3_DISPLAY_GAMMA` | Gamma curve (`1`=TV, `2`=sRGB, `3`=power, `0`=linear) |
 | `--gpu N` | `HALO3_VULKAN_DEVICE` | Vulkan GPU device index |
 | `--raw-mouse` | `HALO3_RAW_MOUSE=1` | Raw mouse-look |
