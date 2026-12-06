@@ -15,9 +15,10 @@
 // renderer addresses texture data in) for the rest of the run; the largest are 5.6 MB, the pack 300 MB in all.
 //
 // HD Text (Settings > Graphics) draws the main menu's two logos the same way: ui\halox\main_menu\halo3_logo_ui and
-// ui\halox\main_menu\bungielogo, from PNGs built into the game (port/data/logos, runtime/hd_logo.c), each made a
-// texture the first time it is asked for: gamma-encoded RGB as the menu's own (GPUSIGN_GAMMA), with a box-filtered
-// mip chain down to the packed mip tail (the PNGs are stretched to power-of-two sides, as the Xenos lays out mips
+// ui\halox\main_menu\bungielogo (the 2007 menu's or Mythic's, told apart by the bitmap's size), from PNGs built
+// into the game (port/data/logos, runtime/hd_logo.c), each made a texture the first time it is asked for:
+// gamma-encoded RGB as the menu's own (GPUSIGN_GAMMA), with a box-filtered mip chain down to the packed mip tail (the
+// PNGs are stretched to power-of-two sides, as the Xenos lays out mips
 // from those). The setting is read once a frame, so it applies live.
 
 #include <xtl.h>
@@ -159,17 +160,23 @@ short entry_named(const char *name)
     return -1;
 }
 
-// The HD logo named `name`, or -1
+// The HD logo named `name` (its 2007 menu version), or -1
 signed char logo_named(const char *name)
 {
-    static const char *const k_names[PORT_HD_LOGO_COUNT] = {
-        "ui\\halox\\main_menu\\halo3_logo_ui",
-        "ui\\halox\\main_menu\\bungielogo",
-    };
-    for (int i = 0; i < PORT_HD_LOGO_COUNT; i++)
-        if (strcmp(k_names[i], name) == 0)
-            return (signed char)i;
+    if (strcmp(name, "ui\\halox\\main_menu\\halo3_logo_ui") == 0) return PORT_HD_LOGO_HALO3;
+    if (strcmp(name, "ui\\halox\\main_menu\\bungielogo") == 0) return PORT_HD_LOGO_BUNGIE;
     return -1;
+}
+
+// The version of logo `logo` for a bitmap this size: Mythic's (Disc 2's menu) logos are 512x105 (MYTHIC under HALO 3)
+// and 90x34, the 2007 menu's 512x64 and 123x47; drawn over the bitmap's own rectangle, the other's would be stretched
+int logo_version(int logo, long width, long height)
+{
+    if (logo == PORT_HD_LOGO_HALO3 && height * 512 > width * 80)
+        return PORT_HD_LOGO_HALO3_MYTHIC;           // taller than 512x80: Mythic's two lines
+    if (logo == PORT_HD_LOGO_BUNGIE && width < 110)
+        return PORT_HD_LOGO_BUNGIE_MYTHIC;
+    return logo;
 }
 
 // Notes, for the map `header` belongs to, which of its tags the pack has textures for (and which are the HD logos):
@@ -366,7 +373,7 @@ D3DTexture *make_logo_texture(int logo)
 
 // The pack's texture for bitmap `bitmap_index` of bitmap tag `tag_index` when HD Assets is on, or null: the game's own
 extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_index, const s_cache_file_header *header,
-                                                  long frame)
+                                                  long frame, long width, long height)
 {
     if (bitmap_index != 0 || tag_index == -1 || !header)
         return 0;
@@ -388,8 +395,8 @@ extern "C" D3DBaseTexture *port_hd_assets_texture(long tag_index, long bitmap_in
             strncmp(g_hd.map_name, header->name, sizeof(g_hd.map_name) - 1) != 0)
             read_map_names(header);
         const long absolute = tag_index & 0xffff;
-        const signed char logo = g_hd.logos_enabled && absolute < g_hd.tag_count ? g_hd.logo_slots[absolute]
-                                                                                 : (signed char)-1;
+        const int named = g_hd.logos_enabled && absolute < g_hd.tag_count ? g_hd.logo_slots[absolute] : -1;
+        const int logo = named >= 0 ? logo_version(named, width, height) : -1;
         if (logo >= 0) {
             result = g_hd.logo_made[logo] ? &g_hd.logo_textures[logo]
                    : g_hd.logo_failed[logo] ? 0 : make_logo_texture(logo);

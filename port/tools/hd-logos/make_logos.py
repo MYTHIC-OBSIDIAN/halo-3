@@ -1,12 +1,13 @@
 """Makes the main menu's HD logos (port/data/logos/*.png), drawn while HD Text is on in place of the menu's
-ui\\halox\\main_menu\\halo3_logo_ui and ui\\halox\\main_menu\\bungielogo (port/probe/extra/hd_logos.cpp).
+ui\\halox\\main_menu\\halo3_logo_ui and ui\\halox\\main_menu\\bungielogo (port/probe/extra/hd_assets.cpp).
 
     python3 -I make_logos.py <hd halo3 logo> <hd bungie logo> <retail halo3_logo_ui> <retail bungielogo> <out dir>
 
 The HD artwork is the high-resolution logos of the upstream port's v0.9.5 build (2048x256 Halo 3, 992x384 Bungie,
-both PNGs in its halo3.exe). The retail images are the menu map's own bitmaps, decoded to RGBA PNGs. The menu map
-is Mythic's (12065), whose Halo 3 logo is 512x105 with MYTHIC under HALO 3; the upstream logo has HALO 3 alone
-(the 2007 menu's 512x64). So that turning HD Text on changes the sharpness and nothing else:
+both PNGs in its halo3.exe), made for the 2007 menu (512x64 and 123x47 logos): halo3_logo_ui.png and bungielogo.png
+are those. The retail images are Mythic's menu map's own bitmaps (Disc 2's, 12065), decoded to RGBA PNGs: its Halo 3
+logo is 512x105 with MYTHIC under HALO 3. So that turning HD Text on in that menu changes the sharpness and nothing
+else, its versions (*_mythic.png) are:
 
 - halo3_logo_ui (2048x420, four times the retail one): the upstream HALO 3 where the retail one has it, and MYTHIC
   redrawn at four times its size from the retail image's own lettering (upscaled, its edges sharpened back to a
@@ -15,7 +16,7 @@ is Mythic's (12065), whose Halo 3 logo is 512x105 with MYTHIC under HALO 3; the 
   in the retail colours and opacity (the swoosh, letters and dot are white-grey, grey and blue at 20% opacity; the
   upstream image is bluer and about twice as bright).
 
-Each is saved stretched to power-of-two sides (2048x512 and 1024x512): the menu draws a bitmap's texture over the
+Each is saved stretched to power-of-two sides (2048x512 and 1024x512; the 2007 ones 2048x256 and 1024x512): the menu draws a bitmap's texture over the
 bitmap's own rectangle, so the stretch cancels out, and the Xenos lays out a mip chain from power-of-two sizes (the
 game makes the logos' mips, hd_assets.cpp).
 """
@@ -98,8 +99,13 @@ def main():
     hd_halo3, hd_bungie, retail_halo3, retail_bungie, out_dir = sys.argv[1:6]
     os.makedirs(out_dir, exist_ok=True)
     halo3_logo(hd_halo3, retail_halo3).resize((2048, 512), Image.LANCZOS).save(
-        os.path.join(out_dir, 'halo3_logo_ui.png'), optimize=True)
+        os.path.join(out_dir, 'halo3_logo_ui_mythic.png'), optimize=True)
     bungie_logo(hd_bungie, retail_bungie).resize((1024, 512), Image.LANCZOS).save(
+        os.path.join(out_dir, 'bungielogo_mythic.png'), optimize=True)
+    # the 2007 menu's (512x64 and 123x47): the upstream logos, made for that menu, as they are
+    Image.open(hd_halo3).convert('RGBA').resize((2048, 256), Image.LANCZOS).save(
+        os.path.join(out_dir, 'halo3_logo_ui.png'), optimize=True)
+    Image.open(hd_bungie).convert('RGBA').resize((1024, 512), Image.LANCZOS).save(
         os.path.join(out_dir, 'bungielogo.png'), optimize=True)
 
 
