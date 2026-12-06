@@ -749,12 +749,13 @@ static int import_run(const char *source, const char *data_folder, unsigned long
         if (g_already) report(" %u %s already there.", g_already, g_already == 1 ? "was" : "were");
         if (g_builtin) report(" %u %s built in and left out.", g_builtin, g_builtin == 1 ? "is" : "are");
         if (g_failed) report(" %u could not be imported.", g_failed);
-        // the game lists a profile's saved games (its own, then the built-in ones) up to 135 items, keeping the rest
-        // of its 151 for downloadable content (tu/blamlibxbox/content_catalogue_tasks.cpp)
+        // the game lists a profile's saved games (its own, then the built-in ones) up to 2032 items, keeping the rest
+        // of its 2048 for downloadable content (include/saved_games/saved_game_item_limit.h,
+        // tu/blamlibxbox/content_catalogue_tasks.cpp)
         const unsigned total = scan_headers(type_dir, 0) + g_builtin_count;
-        if (total > 135)
+        if (total > 2032)
             report("\n\nThis profile now has %u saved items (maps, game types, films, clips and screenshots, the "
-                   "built-in maps included). The game lists 135 of them; delete some in game to see the rest.", total);
+                   "built-in maps included). The game lists 2032 of them; delete some in game to see the rest.", total);
         report("\n\n%s", details);
     }
     return g_imported || g_already || g_builtin ? IMPORT_OK : IMPORT_FAILED;

@@ -1,5 +1,6 @@
 // interfacelibxbox/c_controller.obj: from the records 0x89640 0x89910 0x89ae8 0x8a238 0x8a2c8 0x8a4c8 0x8a698 0x8ac48 0x8af98 0x8b050 0x8ea58 0x968c8 0x132060 0x47ba48 0x47bab8 0x47bb78 0x47bcf8 0x47bd98 0x47be10 0x47bf18 0x47c0d0 0x47c1c8 0x4a8ad0 0x4b09e0 0x4c1ec0 0x4c1f50 0x580b90 0x70a4c8 0x70cbe0
 #include "interface/controller_runtime_storage.h"
+#include "saved_games/saved_game_item_limit.h"
 #include "interface/user_interface_clock.h"
 #include "shell/utility_drive.h"
 // @address 0x806460 g_online_cached_users
@@ -442,7 +443,7 @@ __forceinline void c_content_catalogue::initialize(long controller_index)
         bool bit2 = m_flags.test(2);
         bool bit3 = m_flags.test(3);
         content_catalogue_reset_controller_state(this, controller_index);
-        m_data = (s_data_array *)data_initialize_disconnected("content items", 151, sizeof(s_content_item), 0, &g_overlapped_allocation);
+        m_data = (s_data_array *)data_initialize_disconnected("content items", k_saved_game_item_maximum, sizeof(s_content_item), 0, &g_overlapped_allocation);
         m_flags.set(2, bit2);
         m_flags.set(3, bit3);
     }

@@ -62,6 +62,11 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
     int pool_size;
     s_memory_pool *pool;
     pool_size = 0xd00000;
+#ifdef HALO3_64BIT
+    // the map, game type and film lists hold k_saved_game_item_maximum items each (saved_game_item_limit.h), 151 on the
+    // console: room for one of each
+    pool_size += 0x600000;
+#endif
     use_small_pool = (configuration == 4) || (configuration == 5) || (configuration == 6);
     if (use_small_pool) {
 #ifdef HALO3_64BIT
