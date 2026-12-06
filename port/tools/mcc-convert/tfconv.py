@@ -173,7 +173,22 @@ class TagFileConverter:
         tex, reals, bools = [], [], []
         texv, realv, bits = [], [], 0
         functions, animated_of = [], collections.defaultdict(list)     # parameter name -> [(type, function index)]
+        # a name the tag lists twice (Digsite's med_kit_inside: env_tint_color as an argb colour with no value, then as
+        # a colour with its function): the one with a value, a colour before an argb colour; read once, where the first
+        # stood. Read both, the empty one came first and gave the template white: the dark inside reflected the room
+        # at full strength
+        chosen = {}
         for p in t.get('Parameters', []):
+            q = chosen.get(p['Name'])
+            rank = lambda x: (bool(x.get('AnimatedParameters')) or bool(x.get('Bitmap')), x['ParameterType'] == 1)
+            if q is None or rank(p) > rank(q): chosen[p['Name']] = p
+        if len(chosen) < len(t.get('Parameters', [])):
+            self.note('tag file shader parameter listed twice (the one with a value read)', ref[1])
+        seen = set()
+        for p in t.get('Parameters', []):
+            if p['Name'] in seen: continue
+            seen.add(p['Name'])
+            p = chosen[p['Name']]
             name, ptype = p['Name'], p['ParameterType']
             xform = [1.0, 1.0, 0.0, 0.0]
             value = p.get('RealValue', 0.0)
@@ -616,11 +631,38 @@ class TagFileConverter:
         return t
 
     def chdt(self, ref, t):
-        """a HUD definition: an unset widget placement scale is 1 (as Farm's built e_vortex)"""
+        """a HUD definition: an unset widget placement scale is 1 (as Farm's built e_vortex and MCC's built HUDs: their
+        bitmap and text widgets' too). A bitmap widget drawing a bitmap the map takes from the 360 is scaled by MCC's
+        bitmap's size over the 360's: MCC's HUD bitmaps are twice the 360's, and its HUDs draw them at half scale
+        (MCC's ui\\chud\\assault_rifle: ammo meter 0.5, the 360's 1.0), which drew the 360's half as large"""
+        def unset(p):
+            if tuple(p.get('Scale') or (0.0, 0.0)) == (0.0, 0.0): p['Scale'] = (1.0, 1.0)
         for w in t.get('HudWidgets', []):
-            for p in w.get('PlacementData', []):
-                if tuple(p.get('Scale') or (0.0, 0.0)) == (0.0, 0.0): p['Scale'] = (1.0, 1.0)
+            for p in w.get('PlacementData', []): unset(p)
+            for g in ('BitmapWidgets', 'TextWidgets'):
+                for b in w.get(g, []):
+                    for p in b.get('PlacementData', []): unset(p)
+                    r = self.hud_bitmap_ratio(b.get('Bitmap')) if g == 'BitmapWidgets' else 1.0
+                    if r != 1.0:
+                        for p in b.get('PlacementData', []): p['Scale'] = tuple(x * r for x in p['Scale'])
+                        self.note('HUD bitmap widget scaled to the 360 bitmap', (ref[1], b.get('Bitmap')[1], r))
         return t
+
+    def hud_bitmap_ratio(self, bref):
+        """MCC's bitmap's width over the 360's, for a bitmap both have and the map takes from the 360 (else 1)"""
+        c = self.c
+        if not bref or bref not in c.S.where or bref not in c.mcc.index: return 1.0
+        cache = getattr(self, '_hud_ratio', None)
+        if cache is None: cache = self._hud_ratio = {}
+        if bref not in cache:
+            try:
+                m = c.mcc.read_tag(c.mcc.index[bref])
+                cc = c.S.cache(c.S.where[bref]); x = cc.read_tag(cc.index[bref])
+                wm, wx = m['Images'][0]['Width'], x['Images'][0]['Width']
+                cache[bref] = (wm / wx) if wm and wx else 1.0
+            except Exception:
+                cache[bref] = 1.0
+        return cache[bref]
 
     def coll(self, ref, t):
         """collision surfaces with no breakable surface: -1 (the tag file holds 255 / -256 there; Farm's built
