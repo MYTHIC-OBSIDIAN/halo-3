@@ -147,13 +147,15 @@ class TagFileConverter:
 
     @staticmethod
     def static_value(data):
-        """what a function gives a parameter that does not change (as retail's builds store it): a colour function's
-        first colour (r, g, b, a), otherwise its upper value"""
+        """what a function gives a parameter that does not change, as tool stores it: a colour function's first colour
+        (r, g, b, a), otherwise its first value (Farm's built shaders: metal_grey roughness 0.17 from a function of
+        0.17 and 1.0, rubber_tire height_scale 0.075 from 0.075 and 1.0; the second, taken before, set the med kit's
+        inside's parallax height scale 1.0 for 0.1 and drew it dark)"""
         if len(data) < 12: return None
         if data[2]:
             argb = struct.unpack_from('>I', data, 4)[0]
             return tuple(((argb >> s) & 0xff) / 255.0 for s in (16, 8, 0, 24))
-        return struct.unpack_from('>f', data, 8)[0]
+        return struct.unpack_from('>f', data, 4)[0]
 
     def shader(self, ref, t):
         c = self.c
@@ -161,6 +163,11 @@ class TagFileConverter:
         if not base:
             self.note('tag file render method without a definition (left as it is)', ref); return t
         opts = [o['OptionIndex'] for o in t.get('Options', [])]
+        if base[1] == 'shaders\\shader' and len(opts) > 8 and opts[8]:
+            # parallax off: the 360's parallax drew Digsite's med kit's inside black (its MCC look is the plain base map:
+            # the syringes and foam of med_kit_diffuse)
+            self.note('tag file shader drawn without parallax', ref[1])
+            opts[8] = 0; t['Options'][8]['OptionIndex'] = 0
         mt = ('rmt2', base[1] + '_templates\\_' + '_'.join(str(x) for x in opts + [0] * (16 - len(opts))))
         ht = c.shaders.template_for(mt)
         if ht is None:
@@ -642,11 +649,36 @@ class TagFileConverter:
             for g in ('BitmapWidgets', 'TextWidgets'):
                 for b in w.get(g, []):
                     for p in b.get('PlacementData', []): unset(p)
+                    if g == 'BitmapWidgets': self.hud_sequence_in_range(ref, w, b)
                     r = self.hud_bitmap_ratio(b.get('Bitmap')) if g == 'BitmapWidgets' else 1.0
                     if r != 1.0:
                         for p in b.get('PlacementData', []): p['Scale'] = tuple(x * r for x in p['Scale'])
                         self.note('HUD bitmap widget scaled to the 360 bitmap', (ref[1], b.get('Bitmap')[1], r))
         return t
+
+    def hud_sequence_in_range(self, ref, w, b):
+        """a bitmap widget drawing a sequence the 360's bitmap lacks (MCC's hud_reticles has 34, the 360's 33: the alpha
+        silenced SMG's crosshair, sequence 33, drew nothing): the sequence the HUD it varies (smg for smg_silenced) draws
+        in that widget, else the first"""
+        c, bref = self.c, b.get('Bitmap')
+        if not bref or bref not in c.S.where: return
+        cc = c.S.cache(c.S.where[bref])
+        n = len(cc.read_tag(cc.index[bref]).get('Sequences', []))
+        i = b.get('BitmapSequenceIndex', 0)
+        if n == 0 or i < n: return
+        new, name = 0, ref[1]
+        while '_' in name.rpartition('\\')[2]:
+            name = name.rpartition('_')[0]
+            base = ('chdt', name)
+            if not c.tf.exists(base): continue
+            for bw in c.tf.read_tag(c.tf.index[base]).get('HudWidgets', []):
+                if bw['Name'] != w['Name']: continue
+                for bb in bw.get('BitmapWidgets', []):
+                    if bb['Name'] == b['Name'] and bb.get('Bitmap') == bref and bb.get('BitmapSequenceIndex', 0) < n:
+                        new = bb['BitmapSequenceIndex']
+            break
+        b['BitmapSequenceIndex'] = new
+        self.note('HUD bitmap sequence the 360 bitmap lacks (replaced)', (ref[1], w['Name'], bref[1], i, new))
 
     def hud_bitmap_ratio(self, bref):
         """MCC's bitmap's width over the 360's, for a bitmap both have and the map takes from the 360 (else 1)"""

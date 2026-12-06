@@ -276,8 +276,20 @@ class ShaderMapper:
                         # map's (Burnout's lava terrain took a 360 map's detail maps and turned green)
                         v = copy.deepcopy(fallback[n]); v['Bitmap'] = ('bitm', neutral_texture(n))
                         out.append(v); note('shader texture neutral default', (ref[1], n))
+                    elif origin == 'tagfile' and block != 'TextureConstants' and \
+                            self.option_default(ht, n, block) is not None:
+                        # a tag file leaves out what its options default (tool fills those in from the render method
+                        # options), not what some 360 shader of the template happened to set: Digsite's med_kit_inside
+                        # has no albedo_color, a 360 shader's 0.03 drew the med kit's inside black, its default is white
+                        out.append(self.option_default(ht, n, block))
+                        note('tag file shader parameter from its option default', (ref[1], n))
                     elif n in fallback:
                         out.append(copy.deepcopy(fallback[n])); note('shader parameter from a 360 shader', (ref[1], n))
+                    elif self.option_default(ht, n, block) is not None:
+                        # no 360 shader of this template to take it from: its render method option's default (Digsite's
+                        # medical_decals: u_tiles and v_tiles 1, where 0 drew one texel of the decal over the med kit)
+                        out.append(self.option_default(ht, n, block))
+                        note('shader parameter from its option default', (ref[1], n))
                     else:
                         out.append(self.empty(block)); note('shader parameter left empty', (ref[1], n))
                 pp[block] = out
@@ -710,6 +722,48 @@ class ShaderMapper:
             fresnel = float(mcc_reals['soft_fresnel_power'][0])
         pp['RealConstants'].append({'Values': [rng, fresnel, 0.0, tag]})
         note('soft z fade', (ref[1], rng, 'rgb' if tag == self.SOFT_Z_RGB else 'alpha'))
+
+    def option_default(self, ht, name, block):
+        """the default a 360 template's render method options give a parameter (rmop Parameters: DefaultFloatArgument,
+        DefaultColor, DefaultSamplerBitmap), as a constant of `block`; None when none of its options has it"""
+        key = (ht, name, block)
+        memo = self.__dict__.setdefault('_option_defaults', {})
+        if key in memo: return memo[key]
+        result = None
+        try:
+            base, _, opts = ht[1].rpartition('\\')
+            rmdf = ('rmdf', base[:-len('_templates')] if base.endswith('_templates') else base)
+            S = self.conv.S
+            p = S.where.get(rmdf)
+            if p is not None:
+                c = S.cache(p)
+                d = c.read_tag(c.index[rmdf])
+                idx = [int(x) for x in opts.strip('_').split('_')]
+                for ci, cat in enumerate(d['Categories']):
+                    oi = idx[ci] if ci < len(idx) else 0
+                    if oi >= len(cat['ShaderOptions']): continue
+                    op = cat['ShaderOptions'][oi].get('Option')
+                    if not op or op not in c.index: continue
+                    for prm in c.read_tag(c.index[op]).get('Parameters', []):
+                        if prm.get('Name') != name: continue
+                        if block == 'RealConstants':
+                            if prm['Type'] in (1, 5):          # colour, argb colour
+                                argb = (prm.get('DefaultColor') or (0,))[0]
+                                result = {'Values': [((argb >> s) & 0xff) / 255.0 for s in (16, 8, 0)] +
+                                          [((argb >> 24) & 0xff) / 255.0 if prm['Type'] == 5 else 1.0]}
+                            elif prm['Type'] == 0:             # a bitmap's transform: its scale
+                                v = prm.get('DefaultBitmapScale') or 1.0
+                                result = {'Values': [v, v, 0.0, 0.0]}
+                            else:
+                                result = {'Values': [float(prm.get('DefaultFloatArgument') or 0.0)] * 4}
+                        elif block == 'IntegerConstants':
+                            result = {'Value': int(prm.get('DefaultIntBoolArgument') or 0)}
+                        break
+                    if result is not None: break
+        except Exception:
+            result = None
+        memo[key] = result
+        return result
 
     def empty(self, block):
         if block == 'TextureConstants':
