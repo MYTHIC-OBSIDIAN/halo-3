@@ -147,6 +147,7 @@ class ResourceBuilder:
         return self.sub_map[key]
 
     PAGE_LIMIT = 4 << 20
+    STORED_PAGE_LIMIT = 8 << 20
 
     def add_segment(self, data, kind='required', align=0x1000):
         """put a segment into a page: (page index, offset). As in the 360's maps, required segments share pages (a page
@@ -155,12 +156,18 @@ class ResourceBuilder:
         if not hasattr(self, 'open_pages'): self.open_pages = {}
         if kind == 'stored':
             # sound data: the game streams it straight out of the page by offset while a sound plays, so, as in every
-            # retail map, its page is never compressed (deflated pages left Icebox silent)
-            i = len(self.pages)
-            self.pages.append(None)
-            self.open_pages[('stored',)] = [i, bytearray(data)]
-            self.close_page(('stored',), store=True)
-            return i, 0
+            # retail map, its page is never compressed (deflated pages left Icebox silent). Sounds share stored pages,
+            # as retail's do (one page each made Playground's required pages more than the header's table of 320)
+            o = self.open_pages.get(('stored',))
+            if o is None or len(o[1]) + len(data) > self.STORED_PAGE_LIMIT:
+                self.close_page(('stored',), store=True)
+                o = self.open_pages[('stored',)] = [len(self.pages), bytearray()]
+                self.pages.append(None)
+            b = o[1]
+            b.extend(b'\0' * ((-len(b)) % align))
+            off = len(b)
+            b.extend(data)
+            return o[0], off
         if kind != 'required':
             self.open_pages[('single',)] = [len(self.pages), bytearray(data)]
             self.pages.append(None)
@@ -185,12 +192,13 @@ class ResourceBuilder:
             o = getattr(self, 'open_pages', {}).pop(k, None)
             if o is None: continue
             i, data = o[0], bytes(o[1])
+            stored = store or k == ('stored',)
             co = zlib.compressobj(6, zlib.DEFLATED, -15)
-            comp = co.compress(data) + co.flush()
+            comp = co.compress(data) + co.flush() if not stored else data
             # as the 360's maps: a page that deflate does not shrink (an empty one too) is stored (codec -1); the
             # game's inflater reads its input a dword at a time and fails on the 2-byte stream of an empty page
             codec = 0
-            if store or len(comp) >= len(data):
+            if stored or len(comp) >= len(data):
                 comp, codec = data, -1
             self.pages[i] = dict({'Salt': 0, 'CompressionCodecIndex': codec, 'SharedCacheIndex': -1,
                                   'Unknown0': -1, 'BlockAddress': self.stash(i, comp),
@@ -447,7 +455,10 @@ class ResourceBuilder:
         used = set(e['SegmentIndex'] for k, e in enumerate(self.entries) if self.classes[k] is not None and e['SegmentIndex'] >= 0)
         required = sorted({self.sections[k]['RequiredPageIndex'] for k in used if self.sections[k]['RequiredPageIndex'] >= 0})
         req_local = [i for i in required if self.pages[i]['SharedCacheIndex'] == -1]
-        assert len(req_local) <= 320, len(req_local)
+        if len(req_local) > 320:
+            import collections
+            sz = collections.Counter(min(self.page_size(i) >> 20, 8) for i in req_local)
+            raise AssertionError('%d required local pages (MB: count %s)' % (len(req_local), sorted(sz.items())))
         shared = sorted({self.pages[i]['Unknown0'] for i in required
                          if self.pages[i]['SharedCacheIndex'] != -1 and self.pages[i]['Unknown0'] != -1})
         for k, i in enumerate(req_local): self.pages[i]['Unknown0'] = k

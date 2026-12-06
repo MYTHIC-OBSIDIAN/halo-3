@@ -126,6 +126,13 @@ class Converter:
             if ('bitm', src) in self.mcc.index: self.alias[('bitm', d)] = ('bitm', src)
         self.sounds = sounds.SoundMerger(self)
         self.glow = terrainglow.TerrainGlow(self, note, map_refs)  # Halo Online's self-illuminated terrain
+        self.tf = None
+        if os.environ.get('MCC_TAG_FILES'):
+            # MCC editing-kit tag files (Digsite's objects no MCC map has built): taken where neither the 360 maps
+            # nor the MCC map have the tag, and built as tool builds them (tfconv)
+            import tagfile, tfconv
+            self.tf = tagfile.TagFiles(os.environ['MCC_TAG_FILES'])
+            self.tfc = tfconv.TagFileConverter(self, note)
         self.ho = self.ho_scenario = None
         if os.environ.get('MCC_HO_TAGS'):
             # Halo Online's own tags (ElDewrito's tags.dat): the map's effect scenery is taken from them (ho_effects)
@@ -162,6 +169,16 @@ class Converter:
     def want(self, ref, from_origin):
         """the (possibly substituted) reference to keep for `ref` seen in a tag of `from_origin`"""
         if ref is None: return None
+        if ref[0] in ('chdt', 'chgd') and self.tf is not None and os.environ.get('MCC_ALPHA_HUD') \
+                and (ref[0] == 'chdt' or os.environ.get('MCC_ALPHA_HUD_GLOBALS')) \
+                and not ref[1].startswith('digsite\\'):
+            # Playground's prerelease HUD: a retail HUD (ui\chud\<name>) replaced by Digsite's alpha HUD of that name
+            alt = (ref[0], 'digsite\\ui\\chud\\alpha_hud\\' + ref[1].rpartition('\\')[2])
+            if self.tf.exists(alt):
+                if alt not in self.origin:
+                    note('alpha HUD in place of the retail one', (ref[1], alt[1]))
+                    self.add(alt, 'tagfile')
+                return alt
         if ref in self.DERIVED and self.DERIVED[ref] in self.S.where:
             if ref not in self.origin: self.add(ref, 'derived')
             return ref
@@ -212,6 +229,7 @@ class Converter:
                 p = self.S.where.get(ref)
                 if p is not None: self.add(ref, '360:' + p)
                 elif ref in self.mcc.index or ref in self.alias: self.add(ref, 'mcc')
+                elif self.tf is not None and self.tf.exists(ref): self.add(ref, 'tagfile')
                 elif self.ho is not None and ref in self.ho.index: self.add(ref, 'ho')
                 else: note('missing MCC tag', ref); return None
         return ref
@@ -445,6 +463,8 @@ class Converter:
                 self.mcc_effect_budgets(tree)
             map_refs(tree, lambda r: self.want(r, origin))
             return tree
+        if origin == 'tagfile':
+            return self.tagfile_tag(ref)
         # MCC
         tree = self.mcc.read_tag(self.mcc.index[self.alias.get(ref, ref)])
         if tree is None:
@@ -471,6 +491,26 @@ class Converter:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
 
+    def tagfile_tag(self, ref):
+        """a tag from the MCC tag files (MCC_TAG_FILES), built as tool builds it where its tag file holds source data"""
+        g = ref[0]
+        tree = self.tf.read_tag(self.tf.index[ref])
+        if tree is None:
+            note('tag file not read (left out)', ref); return None
+        self.clear_undefined_blocks(ref, tree)
+        if g == 'bitm': tree = self.tfc.bitm(ref, tree)
+        elif g == 'mode': tree = self.tfc.mode(ref, tree)
+        elif g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'): tree = self.tfc.shader(ref, tree)
+        elif g == 'jmad': tree = self.tfc.jmad(ref, tree)
+        else:
+            if g in ('bipd', 'vehi', 'weap', 'eqip', 'bloc', 'scen', 'proj', 'mach', 'ctrl', 'crea', 'term', 'gint'):
+                tree = self.tfc.object(ref, tree)
+            if g in ('hlmt', 'bipd', 'phmo', 'chdt', 'coll'): tree = getattr(self.tfc, g)(ref, tree)
+            self.drop_mcc_resources(ref, tree)
+        if tree is not None:
+            map_refs(tree, lambda r: self.want(r, 'tagfile'))
+        return tree
+
     def playground_scenario(self, t, layout_path):
         """a retail scenario emptied of its weapons, equipment, vehicles and bipeds, with the layout's objects placed
         instead: {"objects": [{"tag": [group, name], "pos": [x, y, z], "yaw": degrees}, ...]}. Each object's palette
@@ -480,19 +520,22 @@ class Converter:
         blocks = {'bipd': ('Bipeds', 'BipedPalette', 0), 'vehi': ('Vehicles', 'VehiclePalette', 1),
                   'weap': ('Weapons', 'WeaponPalette', 2), 'eqip': ('Equipment', 'EquipmentPalette', 3)}
         template = t['Weapons'][0] if t.get('Weapons') else None
+        crate_template = t['Crates'][0] if t.get('Crates') else None
         for block, pal, _ in blocks.values():
             t[block] = []
+        # crates (the med kit) are added to the map's own, which are its furniture
+        blocks['bloc'] = ('Crates', 'CratePalette', 10)
         unique = 0x44000000
         for o in layout['objects']:
             ref = tuple(o['tag'])
-            if ref not in self.mcc.index:
-                note('Playground object not in the MCC map (left out)', ref); continue
+            if ref not in self.mcc.index and not (self.tf is not None and self.tf.exists(ref)):
+                note('Playground object in neither the MCC map nor the tag files (left out)', ref); continue
             block, pal, otype = blocks[ref[0]]
             palette = t.setdefault(pal, [])
             idx = next((i for i, e in enumerate(palette) if e.get('Object') == ref), None)
             if idx is None:
                 palette.append({'Object': ref, 'Padding': b'\0' * 32}); idx = len(palette) - 1
-            e = copy.deepcopy(template) if template else {}
+            e = copy.deepcopy(crate_template if ref[0] == 'bloc' else template) or {}
             e.update(PaletteIndex=idx, NameIndex=-1, Position=tuple(o['pos']),
                      Rotation=(math.radians(o.get('yaw', 0.0)), 0.0, 0.0), UniqueHandle=(unique,),
                      ObjectType={'Halo3Retail': otype}, OriginBspIndex=-1, EditorFolder=-1)
@@ -502,7 +545,9 @@ class Converter:
             if ref[0] in ('vehi', 'bipd'):
                 for k in ('RoundsLeft', 'RoundsLoaded', 'WeaponFlags'): e.pop(k, None)
                 e.update(BodyVitalityFraction=0.0, Flags=0)
-            if ref[0] == 'bipd':
+            if ref[0] == 'bloc':
+                pass                               # as the map's own crates
+            elif ref[0] == 'bipd':
                 e.pop('Multiplayer', None)
             elif 'Multiplayer' in e:
                 e['Multiplayer'] = dict(e['Multiplayer'], EngineFlags=0 if ref[0] == 'vehi' else e['Multiplayer']['EngineFlags'],

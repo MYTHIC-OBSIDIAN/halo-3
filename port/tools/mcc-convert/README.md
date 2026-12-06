@@ -42,4 +42,9 @@ The scripts are Python 3 (run with `python3 -I`) and still use the paths of the 
 Digsite's Playground is a 360 map's scenario with Digsite's objects laid out in it rather than an MCC map:
 `MCC_BASE_MAP=salvation MCC_BASE_NAME='digsite\levels\multi\playground\playground' MCC_PLAYGROUND=maps/playground.json
 MCC_MAP_ID=806 convert.py farm.map playground.map sidewinder` keeps Epitaph's level and takes the objects that
-`maps/playground.json` places (bipeds, weapons, equipment, vehicles; their floor positions) from Digsite's Farm.
+`maps/playground.json` places (bipeds, weapons, equipment, vehicles, the med kit crate; their floor positions) from
+Digsite's Farm, and, with `MCC_TAG_FILES=<Digsite repo>/tags`, from Digsite's editing-kit tag files: `tagfile.py` reads
+them (TagTool's Monolithic/SingleTagFile*.cs describe the format) into TagTool's MCC layouts, and `tfconv.py` does what
+tool does when it builds a map (texture and vertex buffers, shader postprocess, animation resources, model, biped and
+physics runtime data), each checked against MCC's own builds of the same tags in Farm. `MCC_ALPHA_HUD=1` gives the
+map's weapons and players Digsite's alpha HUD (its chud definitions; the HUD globals stay retail's).

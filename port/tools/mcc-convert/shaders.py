@@ -192,6 +192,8 @@ class ShaderMapper:
                 c = self.conv.mcc
                 self.mcc_templates[ref] = c.read_tag(c.index[ref])
             return self.mcc_templates[ref]
+        if origin == 'tagfile':                  # a tag file's render method: its own parameter names (tfconv)
+            return self.tagfile_template
         if origin == 'ho':                       # a Halo Online tag's template (ElDewrito's tags.dat)
             key = ('ho',) + tuple(ref)
             if key not in self.mcc_templates:
