@@ -925,6 +925,8 @@ class Converter:
                 sky = tuple(src) in self.sky_bitmaps
                 if sky: note('sky bitmap kept up to %d' % build360.MAX_SKY_TEXTURE_SIZE, ref[1])
                 cap = build360.MAX_SKY_TEXTURE_SIZE if sky else self.texture_caps.get(src[1], build360.MAX_TEXTURE_SIZE)
+                if not sky and self.interface_bitmap(ref) and max(img['Width'], img['Height']) > cap:
+                    cap = max(img['Width'], img['Height']); note('interface bitmap kept at its size', ref[1])
                 if not sky and cap > build360.MAX_TEXTURE_SIZE: note('bitmap cap raised (texbudget)', (ref[1], cap))
                 if scale is not None:
                     segs = self.scaled_bump_detail(ref, img, mdd, segs, scale)
@@ -1049,6 +1051,13 @@ class Converter:
             img['Flags'] |= 2  # compressed (Icebox's water_control is 32-bit in MCC, DXT5 in Halo Online)
         img['Width'], img['Height'], img['Format'], img['MipmapCount'] = e['w'], e['h'], e['fmt'], e['levels'] - 1
         return bytes(mdd), (data, b'')
+
+    @staticmethod
+    def interface_bitmap(ref):
+        """a HUD or menu bitmap: drawn at its pixel size (a HUD widget is its bitmap's size times its scale), so never
+        capped (Digsite's alpha elite shield bar, 640 wide, was capped to 320 and drawn half as large)"""
+        n = ref[1].lower()
+        return n.startswith('ui\\') or '\\ui\\' in n
 
     def other_mcc_bitmap(self, ref, image_index):
         """(image, definition, segments) of bitmap `ref`'s image from another MCC map beside this one that has its

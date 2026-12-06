@@ -49,6 +49,8 @@ class TagFileConverter:
                 struct.pack_into('<I', mdd, 0, len(data))
                 struct.pack_into('<hhBbBB', mdd, 0x28, w, h, d, levels, typ, 0)
                 cap = c.texture_caps.get(ref[1], build360.MAX_TEXTURE_SIZE)
+                if c.interface_bitmap(ref) and max(w, h) > cap:
+                    cap = max(w, h); self.note('interface bitmap kept at its size', (ref[1], w, h))
                 dd, fx, root, prim, sec, split = build360.convert_bitmap_image(
                     img, bytes(mdd), data, b'', max_size=cap, allow_split=tuple(ref) not in c.fp_bitmaps)
             else:
