@@ -1662,7 +1662,7 @@ static void import_360_profile(HWND hwnd) {
 
 // The 360 map and game variant importer (port/tools/import-variants/import_variants.c, built into the launcher)
 int import_variants_embedded(const char *folder, const char *data_folder, unsigned long long owner,
-                             const char **report_text);
+                             const char *builtin_folder, const char **report_text);
 
 // Import Maps & Modes: asks for a folder, finds the Xbox 360 Halo 3 map variants (Forge maps) and game variants (game
 // types) in it (saved-game packages copied off a console, or the files taken out of them), converts each to this
@@ -1693,9 +1693,15 @@ static void import_maps_and_modes(HWND hwnd) {
     wchar_t folder[MAX_PATH] = {0};
     const BOOL have = SHGetPathFromIDListW(pidl, folder);
     CoTaskMemFree(pidl);
-    char path[PATH_CAP], data[PATH_CAP];
-    BOOL lossy = FALSE, data_lossy = FALSE;
+    char path[PATH_CAP], data[PATH_CAP], builtin[PATH_CAP] = {0};
+    BOOL lossy = FALSE, data_lossy = FALSE, builtin_lossy = FALSE;
     ensure_dir_recursive(g_cfg.data_dir);
+    // the Forge maps every profile already has (bin\builtin): not imported again
+    wchar_t wbuiltin[PATH_CAP];
+    if (!join_path(wbuiltin, PATH_CAP, g_cfg.bin_dir, L"builtin") ||
+        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wbuiltin, -1, builtin, sizeof(builtin), NULL, &builtin_lossy) ||
+        builtin_lossy)
+        builtin[0] = 0;
     if (!have || !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder, -1, path, sizeof(path), NULL, &lossy) || lossy ||
         !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.data_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
         data_lossy) {
@@ -1706,7 +1712,7 @@ static void import_maps_and_modes(HWND hwnd) {
     }
     HCURSOR old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
     const char *report_text = "";
-    const int result = import_variants_embedded(path, data, owner, &report_text);
+    const int result = import_variants_embedded(path, data, owner, builtin, &report_text);
     SetCursor(old_cursor);
     static wchar_t wide[16384];
     if (!MultiByteToWideChar(CP_ACP, 0, report_text, -1, wide, (int)(sizeof(wide) / sizeof(wide[0])))) wide[0] = 0;

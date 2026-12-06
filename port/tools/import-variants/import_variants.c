@@ -27,11 +27,14 @@
 //   <data>/content/<owner XUID>/4D5307E6/00000001/<file name in lower case>.header
 // The file name is the console package's own (usermap..., slayer..., ...) when it has one of the game's names, else a
 // new one made as the game makes them (content_catalogue_build_new_saved_game_file_type_container_name). The display
-// name is the package's, else the variant's own name. A variant whose package is already there is left alone.
+// name is the package's, else the variant's own name. A variant whose package is already there is left alone, and so
+// is one the game already gives every profile: a map whose name (the package's or the variant's own, letter case
+// ignored) or file name is a built-in item's (the release's Forge maps in bin\builtin: Pit Stop, Boundless, Sand
+// Tarp, Epilogue; port/sdk/kernel/content.c).
 //
 // Built with IMPORT_VARIANTS_EMBED it is the launcher's (Halo3.exe's) Import Maps & Modes button
 // (import_variants_embedded); otherwise a command-line tool:
-//   import-variants <folder | file> <data folder> <owner XUID, 16 hex digits>
+//   import-variants <folder | file> <data folder> <owner XUID, 16 hex digits> [built-in folder]
 // The STFS reader's hash checks need XeCryptSha (port/tools/import-profile/import_profile.c provides it).
 #define _FILE_OFFSET_BITS 64
 #include <errno.h>
@@ -79,7 +82,7 @@ __declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to
 
 static char g_report[16384];
 static size_t g_report_length;
-static unsigned g_imported, g_already, g_failed;
+static unsigned g_imported, g_already, g_failed, g_builtin;
 
 static void report(const char *format, ...)
 {
@@ -483,6 +486,92 @@ static int save_package(const char *type_dir, unsigned long long owner, const ch
     return 1;
 }
 
+// ---- the built-in items (bin\builtin: content.c's package folders, each with its .header) ----
+
+#define BUILTIN_MAX 64
+static struct { char file_name[43]; uint16_t display_name[129]; } g_builtins[BUILTIN_MAX];
+static unsigned g_builtin_count;
+
+static void load_builtins(const char *folder)
+{
+    g_builtin_count = 0;
+    if (!folder || !folder[0]) return;
+#ifdef _WIN32
+    char pattern[PATH_CAP];
+    if (!join(pattern, folder, "*.header")) return;
+    struct _finddata_t fd;
+    intptr_t h = _findfirst(pattern, &fd);
+    if (h == -1) return;
+    do {
+        const char *name = fd.name;
+#else
+    DIR *d = opendir(folder);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *name = e->d_name;
+        const size_t n = strlen(name);
+        if (n < 8 || strcmp(name + n - 7, ".header") != 0) continue;
+#endif
+        char path[PATH_CAP];
+        unsigned char bytes[336];
+        FILE *f = join(path, folder, name) ? fopen(path, "rb") : NULL;
+        if (f) {
+            if (fread(bytes, 1, sizeof(bytes), f) == sizeof(bytes) && get_le32(bytes) == 0x48433348u &&
+                g_builtin_count < BUILTIN_MAX) {
+                memcpy(g_builtins[g_builtin_count].file_name, bytes + 28, 42);
+                g_builtins[g_builtin_count].file_name[42] = 0;
+                for (int i = 0; i < 128; i++)
+                    g_builtins[g_builtin_count].display_name[i] = (uint16_t)(bytes[72 + 2 * i] | bytes[73 + 2 * i] << 8);
+                g_builtins[g_builtin_count].display_name[128] = 0;
+                g_builtin_count++;
+            }
+            fclose(f);
+        }
+#ifdef _WIN32
+    } while (_findnext(h, &fd) == 0);
+    _findclose(h);
+#else
+    }
+    closedir(d);
+#endif
+}
+
+static uint16_t fold(uint16_t c) { return c >= 'A' && c <= 'Z' ? (uint16_t)(c - 'A' + 'a') : c; }
+
+// Two names alike, letter case and spaces at either end ignored
+static int same_name(const uint16_t *a, int a_max, const uint16_t *b, int b_max)
+{
+    int a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+    while (a1 < a_max && a[a1]) a1++;
+    while (b1 < b_max && b[b1]) b1++;
+    while (a0 < a1 && a[a0] == ' ') a0++;
+    while (a1 > a0 && a[a1 - 1] == ' ') a1--;
+    while (b0 < b1 && b[b0] == ' ') b0++;
+    while (b1 > b0 && b[b1 - 1] == ' ') b1--;
+    if (a1 - a0 != b1 - b0 || a1 == a0) return 0;
+    for (int i = 0; i < a1 - a0; i++)
+        if (fold(a[a0 + i]) != fold(b[b0 + i])) return 0;
+    return 1;
+}
+
+// Whether the game already gives every profile this item: a built-in one of the same file name or name
+static int is_builtin(const char *package_name, const uint16_t *display_name, const uint16_t *own_name)
+{
+    for (unsigned i = 0; i < g_builtin_count; i++) {
+        if (package_name) {
+            int same = 1;
+            for (int k = 0; same && (package_name[k] || g_builtins[i].file_name[k]); k++)
+                same = fold((uint16_t)(unsigned char)package_name[k]) ==
+                       fold((uint16_t)(unsigned char)g_builtins[i].file_name[k]);
+            if (same) return 1;
+        }
+        if (display_name && same_name(display_name, 128, g_builtins[i].display_name, 128)) return 1;
+        if (own_name && same_name(own_name, 16, g_builtins[i].display_name, 128)) return 1;
+    }
+    return 0;
+}
+
 // One variant file's bytes (`data`, which this converts in place): imports it. `display_name` NULL: the variant's own.
 static void import_blf(const char *type_dir, unsigned long long owner, const char *package_name,
                        const uint16_t *display_name, unsigned char *data, size_t size, const char *source, int quiet)
@@ -503,6 +592,15 @@ static void import_blf(const char *type_dir, unsigned long long owner, const cha
     const uint16_t *from = display_name && display_name[0] ? display_name : kind.name;
     for (int i = 0; i < 128 && from[i] && (from != kind.name || i < 16); i++) name[i] = from[i];
     if (!name[0]) { const char *u = "Untitled"; for (int i = 0; u[i]; i++) name[i] = (uint16_t)u[i]; }
+    if (is_builtin(package_name, display_name, kind.name)) {
+        char shown[129];
+        size_t n = 0;
+        for (int i = 0; i < 128 && name[i]; i++) shown[n++] = name[i] < 0x80 ? (char)name[i] : '?';
+        shown[n] = 0;
+        report("  %s  (%s): built in, not imported\n", shown, kind.is_map ? "map" : "game type");
+        g_builtin++;
+        return;
+    }
     const int r = save_package(type_dir, owner, package_name, name, &kind, data, size, source);
     if (r == 1) g_imported++;
     else if (r == 2) g_already++;
@@ -614,9 +712,10 @@ static void walk(const char *dir, const char *type_dir, unsigned long long owner
 #endif
 }
 
-static int import_run(const char *source, const char *data_folder, unsigned long long owner)
+static int import_run(const char *source, const char *data_folder, unsigned long long owner, const char *builtin_folder)
 {
-    g_imported = g_already = g_failed = 0;
+    g_imported = g_already = g_failed = g_builtin = 0;
+    load_builtins(builtin_folder);
     char content[PATH_CAP], type_dir[PATH_CAP], owner_text[17], tail[64];
     snprintf(owner_text, sizeof(owner_text), "%016llX", owner);
     snprintf(tail, sizeof(tail), "%s%c%08X%c%08X", owner_text, PATH_SEP, HALO3_TITLE_ID, PATH_SEP, SAVEDGAME_CONTENT_TYPE);
@@ -633,40 +732,42 @@ static int import_run(const char *source, const char *data_folder, unsigned long
     memcpy(details, g_report, g_report_length + 1);
     g_report_length = 0;
     g_report[0] = 0;
-    if (!g_imported && !g_already && !g_failed)
+    if (!g_imported && !g_already && !g_failed && !g_builtin)
         report("No Halo 3 maps or game types were found in that folder.\n\nLook for the console's saved games in "
                "Content\\<profile ID>\\4D5307E6\\00000001 on its drive or USB stick.\n");
     else {
         report("Imported %u map%s and game type%s.", g_imported, "s", "s");
         if (g_already) report(" %u %s already there.", g_already, g_already == 1 ? "was" : "were");
+        if (g_builtin) report(" %u %s built in and left out.", g_builtin, g_builtin == 1 ? "is" : "are");
         if (g_failed) report(" %u could not be imported.", g_failed);
         report("\n\n%s", details);
     }
-    return g_imported || g_already ? IMPORT_OK : IMPORT_FAILED;
+    return g_imported || g_already || g_builtin ? IMPORT_OK : IMPORT_FAILED;
 }
 
 #if defined(IMPORT_VARIANTS_EMBED)
-// Imports the maps and game types under `folder` into the profile `owner` (its XUID) of `data_folder`. Returns
+// Imports the maps and game types under `folder` into the profile `owner` (its XUID) of `data_folder`, leaving out those
+// `builtin_folder` (bin\builtin) already has. Returns
 // IMPORT_OK (0) when it imported or found something, IMPORT_FAILED (1) otherwise, with what it did in *report_text
 // (valid until the next call).
 int import_variants_embedded(const char *folder, const char *data_folder, unsigned long long owner,
-                             const char **report_text)
+                             const char *builtin_folder, const char **report_text)
 {
     g_report_length = 0;
     g_report[0] = 0;
-    const int result = import_run(folder, data_folder, owner);
+    const int result = import_run(folder, data_folder, owner, builtin_folder);
     *report_text = g_report;
     return result;
 }
 #else
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
-        fprintf(stderr, "Usage: %s <folder | file> <data folder> <owner XUID, 16 hex digits>\n", argv[0]);
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "Usage: %s <folder | file> <data folder> <owner XUID, 16 hex digits> [built-in folder]\n", argv[0]);
         return 1;
     }
     const unsigned long long owner = strtoull(argv[3], NULL, 16);
-    const int result = import_run(argv[1], argv[2], owner);
+    const int result = import_run(argv[1], argv[2], owner, argc == 5 ? argv[4] : NULL);
     fputs(g_report, result == IMPORT_OK ? stdout : stderr);
     return result;
 }

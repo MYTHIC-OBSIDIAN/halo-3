@@ -127,7 +127,7 @@ Options: a second argument names another data folder; `--gamertag NAME` imports 
 
 The launcher's **Import Maps & Modes** button asks for a folder, finds the Halo 3 Forge maps (map variants) and game types (game variants) in it, and saves them to the profile whose gamertag the launcher shows, where the game keeps the ones it saves itself: `data\content\<XUID>\4D5307E6\00000001\`. They then show up in the game's map and game type lists for that profile, and can be renamed or deleted in game.
 
-It reads the console's saved-game packages (`Content\<XUID>\4D5307E6\00000001\<file>`, copied off a 360-formatted USB drive with a tool such as Horizon or Velocity), anywhere under the chosen folder, and also loose `sandbox.map` / `variant.*` files taken out of them. A console writes these files big-endian, so each is converted to this build's byte order field by field. Films, clips and screenshots are left out, and an item the profile already has is not imported again.
+It reads the console's saved-game packages (`Content\<XUID>\4D5307E6\00000001\<file>`, copied off a 360-formatted USB drive with a tool such as Horizon or Velocity), anywhere under the chosen folder, and also loose `sandbox.map` / `variant.*` files taken out of them. A console writes these files big-endian, so each is converted to this build's byte order field by field. Films, clips and screenshots are left out, and an item the profile already has is not imported again. Neither is a map the release already gives every profile (the Forge maps in `bin\builtin`: Pit Stop, Boundless, Sand Tarp and Epilogue), matched by its name or its package's file name.
 
 ## Directory Layout
 
