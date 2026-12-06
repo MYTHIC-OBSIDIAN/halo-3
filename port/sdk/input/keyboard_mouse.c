@@ -275,12 +275,14 @@ static int port_settings_capture_key(int code)
     return 1;
 }
 
-// For testing: F9 turns HD Assets (Settings > Graphics) on and off, as the menu would (and saves it). F9 is in no
-// default binding, no context's fixed keys and no system shortcut; a key being captured for a binding stays the
-// capture's, and the Guide keeps the keys while open.
-static void toggle_hd_assets(void)
+// F9 turns HD Text and HD Assets (Settings > Graphics) on and off together, as the menu would (and saves them): on
+// when HD Text is off, else off. F9 is in no default binding, no context's fixed keys and no system shortcut; a key
+// being captured for a binding stays the capture's, and the Guide keeps the keys while open.
+static void toggle_hd(void)
 {
-    port_config_set(PORT_SETTING_HD_ASSETS, port_config_hd_assets() ? "0" : "1");
+    const char *value = port_config_hd_text() ? "0" : "1";
+    port_config_set(PORT_SETTING_HD_TEXT, value);
+    port_config_set(PORT_SETTING_HD_ASSETS, value);
     port_config_save();
 }
 
@@ -297,7 +299,7 @@ PORT_MS_ABI void port_input_key(enum e_port_key key, int down)
         if (down && !g_keys[key]) // a press, not a held key's auto-repeat
             __atomic_store_n(&g_key_presses[key], 1, __ATOMIC_RELEASE);
         if (down && !g_keys[key] && key == k_port_key_f9)
-            toggle_hd_assets();
+            toggle_hd();
         g_keys[key] = down != 0;
     }
 }
