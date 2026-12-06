@@ -492,21 +492,22 @@ static int save_package(const char *type_dir, unsigned long long owner, const ch
 static struct { char file_name[43]; uint16_t display_name[129]; } g_builtins[BUILTIN_MAX];
 static unsigned g_builtin_count;
 
-static void load_builtins(const char *folder)
+// The .header files in `folder` (its packages); with `keep`, the built-in list is read from them as well.
+static unsigned scan_headers(const char *folder, int keep)
 {
-    g_builtin_count = 0;
-    if (!folder || !folder[0]) return;
+    unsigned found = 0;
+    if (!folder || !folder[0]) return 0;
 #ifdef _WIN32
     char pattern[PATH_CAP];
-    if (!join(pattern, folder, "*.header")) return;
+    if (!join(pattern, folder, "*.header")) return 0;
     struct _finddata_t fd;
     intptr_t h = _findfirst(pattern, &fd);
-    if (h == -1) return;
+    if (h == -1) return 0;
     do {
         const char *name = fd.name;
 #else
     DIR *d = opendir(folder);
-    if (!d) return;
+    if (!d) return 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         const char *name = e->d_name;
@@ -515,7 +516,8 @@ static void load_builtins(const char *folder)
 #endif
         char path[PATH_CAP];
         unsigned char bytes[336];
-        FILE *f = join(path, folder, name) ? fopen(path, "rb") : NULL;
+        found++;
+        FILE *f = keep && join(path, folder, name) ? fopen(path, "rb") : NULL;
         if (f) {
             if (fread(bytes, 1, sizeof(bytes), f) == sizeof(bytes) && get_le32(bytes) == 0x48433348u &&
                 g_builtin_count < BUILTIN_MAX) {
@@ -535,6 +537,13 @@ static void load_builtins(const char *folder)
     }
     closedir(d);
 #endif
+    return found;
+}
+
+static void load_builtins(const char *folder)
+{
+    g_builtin_count = 0;
+    scan_headers(folder, 1);
 }
 
 static uint16_t fold(uint16_t c) { return c >= 'A' && c <= 'Z' ? (uint16_t)(c - 'A' + 'a') : c; }
@@ -740,6 +749,12 @@ static int import_run(const char *source, const char *data_folder, unsigned long
         if (g_already) report(" %u %s already there.", g_already, g_already == 1 ? "was" : "were");
         if (g_builtin) report(" %u %s built in and left out.", g_builtin, g_builtin == 1 ? "is" : "are");
         if (g_failed) report(" %u could not be imported.", g_failed);
+        // the game lists a profile's saved games (its own, then the built-in ones) up to 135 items, keeping the rest
+        // of its 151 for downloadable content (tu/blamlibxbox/content_catalogue_tasks.cpp)
+        const unsigned total = scan_headers(type_dir, 0) + g_builtin_count;
+        if (total > 135)
+            report("\n\nThis profile now has %u saved items (maps, game types, films, clips and screenshots, the "
+                   "built-in maps included). The game lists 135 of them; delete some in game to see the rest.", total);
         report("\n\n%s", details);
     }
     return g_imported || g_already || g_builtin ? IMPORT_OK : IMPORT_FAILED;

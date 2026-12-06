@@ -4,6 +4,11 @@
 #include "cseries/atomic_intrinsics.h"
 #include "shell/shell.h"
 #include "main/levels_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+// The catalogue's items (151) kept for the downloadable content's packages: the saved games take at most the rest
+static const long k_content_catalogue_marketplace_reserve = 16;
+#endif
+
 // @address 0x2f7990 ??1exception@std@@UAA@XZ
 // @address 0x2f79a0 ?_Doraise@bad_alloc@std@@MBAXXZ
 // @address 0x5808b0 ??_Gc_marketplace_asset_enumeration_overlapped_task@@UAAPAXI@Z
@@ -211,6 +216,15 @@ unsigned long c_content_enumeration_overlapped_task::start(void *overlapped)
     int other_content_count;
     other_content_count = m_other_content_count;
     remaining_count = 151 - other_content_count - *content_count;
+#if !defined(_XBOX) || defined(__clang__)
+    // The port: the saved games (stage 0) leave room for the downloadable content after them (stage 1, the
+    // marketplace packages the map list's DLC maps come from: levels_update_enumeration reads them out of this
+    // catalogue). On the console a profile with 151 saved games (maps, game types, films, clips, screenshots) filled
+    // the catalogue and its downloaded maps were not listed; here the port's own map packs (dlc\online_anvil,
+    // dlc\digsite) and the map packs would vanish with them, after Import Maps & Modes brings many in.
+    if (m_content_type == 0)
+        remaining_count -= k_content_catalogue_marketplace_reserve;
+#endif
     if (remaining_count > 0) {
         bool is_marketplace_content;
         is_marketplace_content = (unsigned long)m_content_type == 1;
