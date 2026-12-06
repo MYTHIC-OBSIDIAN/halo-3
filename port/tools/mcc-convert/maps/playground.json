@@ -1,0 +1,173 @@
+{
+ "_comment": "Digsite's Playground (Epitaph emptied): Digsite's objects on the ground floor's main hall (x -11..11, y 1.75..7, floor -0.32, pillars at x +-3.3 and +-8.6, y 4.4, doorways in the north wall at x +-5.5). Bipeds in a row along the west wing's north wall (y 6.0, either side of the doorway, facing south), the Kodiak in the middle of the hall (facing east), weapons (y 6.0) and equipment (y 5.2) in a grid in the east wing east of the doorway, the Shade walker below them (facing north). Objects not in the MCC map are left out until the tag importer brings them.",
+ "objects": [
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\masterchief_alpha\\masterchief_alpha"
+   ],
+   "pos": [
+    -8.2,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\masterchief_beta\\masterchief_beta"
+   ],
+   "pos": [
+    -7.4,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\masterchief_delta\\masterchief_delta"
+   ],
+   "pos": [
+    -6.6,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\masterchief_first\\masterchief_first"
+   ],
+   "pos": [
+    -4.4,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\elite_delta\\elite_delta"
+   ],
+   "pos": [
+    -3.6,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\brute\\brute"
+   ],
+   "pos": [
+    -2.8,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "bipd",
+    "digsite\\objects\\characters\\brute\\brute_chieftain"
+   ],
+   "pos": [
+    -2.0,
+    6.0,
+    -0.3
+   ],
+   "yaw": -90
+  },
+  {
+   "tag": [
+    "weap",
+    "digsite\\objects\\weapons\\melee\\gravity_hammer\\gravity_hammer"
+   ],
+   "pos": [
+    6.6,
+    6.0,
+    -0.2
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "weap",
+    "digsite\\objects\\weapons\\rifle\\spike_pepperbox\\spike_pepperbox"
+   ],
+   "pos": [
+    7.4,
+    6.0,
+    -0.2
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "weap",
+    "digsite\\objects\\weapons\\turret\\plasma_turret\\plasma_turret"
+   ],
+   "pos": [
+    8.2,
+    6.0,
+    -0.2
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "eqip",
+    "digsite\\objects\\equipment\\vortex_equipment\\vortex_equipment"
+   ],
+   "pos": [
+    6.6,
+    5.2,
+    -0.25
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "eqip",
+    "digsite\\objects\\levels\\multi\\snowbound\\cov_tripmine\\cov_tripmine"
+   ],
+   "pos": [
+    7.4,
+    5.2,
+    -0.25
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "vehi",
+    "digsite\\objects\\vehicles\\wolverine\\wolverine"
+   ],
+   "pos": [
+    0.5,
+    4.3,
+    -0.15
+   ],
+   "yaw": 0
+  },
+  {
+   "tag": [
+    "vehi",
+    "digsite\\objects\\vehicles\\shade_walker\\shade_walker"
+   ],
+   "pos": [
+    5.8,
+    3.4,
+    -0.2
+   ],
+   "yaw": 90
+  }
+ ]
+}

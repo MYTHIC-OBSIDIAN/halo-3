@@ -38,3 +38,8 @@ The scripts are Python 3 (run with `python3 -I`) and still use the paths of the 
 | package.py | The DLC drop-in folder: map, unsigned `.mapinfo` and preview images |
 | hs_tables.json, d3dformats.json | Script function/global tables (MCC → 360), 360 texture formats |
 | repack.py, rebuild_test.py, roundtrip.py | Checks: a 360 map rebuilt through the writer reads back the same |
+
+Digsite's Playground is a 360 map's scenario with Digsite's objects laid out in it rather than an MCC map:
+`MCC_BASE_MAP=salvation MCC_BASE_NAME='digsite\levels\multi\playground\playground' MCC_PLAYGROUND=maps/playground.json
+MCC_MAP_ID=806 convert.py farm.map playground.map sidewinder` keeps Epitaph's level and takes the objects that
+`maps/playground.json` places (bipeds, weapons, equipment, vehicles; their floor positions) from Digsite's Farm.

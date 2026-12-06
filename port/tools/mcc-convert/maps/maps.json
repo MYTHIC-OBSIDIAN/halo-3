@@ -121,5 +121,15 @@
   "picture": "/home/claude/mcc/maps/pictures/flood_tunnels.jpg",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "playground",
+  "name": "Playground",
+  "map_id": 806,
+  "folder": "digsite",
+  "description": "Lost to Time...",
+  "picture": "/home/claude/mcc/maps/pictures/playground.jpg",
+  "min_players": 2,
+  "max_players": 16
  }
 ]

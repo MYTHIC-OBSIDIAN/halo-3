@@ -228,15 +228,25 @@ class Converter:
             if g in DONOR_ONLY and g not in ('scnr', 'zone', 'play'):
                 self.add((g, n), '360:' + self.donor_path)
         scn = [k for k in self.mcc.index if k[0] == 'scnr'][0]
+        # MCC_BASE_MAP=<360 map> (with MCC_BASE_NAME=<scenario tag name>, MCC_PLAYGROUND=<layout.json>): a map built on
+        # a retail map's scenario instead of the MCC map's, under its own name, with the layout's objects (from the
+        # MCC map) placed in it (playground_scenario). Digsite's Playground: Epitaph with Digsite's objects laid out.
+        base = os.environ.get('MCC_BASE_MAP')
+        if base:
+            path = [p for p in self.S.order if os.path.basename(p) == base + '.map'][0]
+            src = [k for k in self.S.cache(path).index if k[0] == 'scnr'][0]
+            scn = ('scnr', os.environ.get('MCC_BASE_NAME', src[1]))
+            self.alias360 = {scn: src}
+            self.base_path = path
         self.scenario = scn
-        self.sky_bitmaps = self.find_sky_bitmaps(scn)
+        self.sky_bitmaps = self.find_sky_bitmaps(scn) if not base else set()
         # per-bitmap caps above 512 that fit this map's memory budget (texbudget.py)
         caps = '/home/claude/mcc/texcaps/%s.json' % scn[1].split('\\')[-1]
         self.texture_caps = json.load(open(caps)) if os.path.exists(caps) else {}
         self.fp_bitmaps = self.first_person_weapon_bitmaps()
         self.rb.unsplit_owners = self.fp_bitmaps
         note('first-person weapon textures loaded whole with the map', len(self.fp_bitmaps))
-        self.add(scn, 'mcc')
+        self.add(scn, '360:' + self.base_path if base else 'mcc')
         for g in ('zone', 'play'):
             k = [k for k in self.donor.index if k[0] == g][0]
             self.origin[k] = 'built'; self.w.add_tag(g, k[1], None)
@@ -417,10 +427,13 @@ class Converter:
         if origin.startswith('360:'):
             path = origin[4:]
             c = self.S.cache(path)
-            tree = c.read_tag(c.index[ref])
+            src = getattr(self, 'alias360', {}).get(ref, ref)
+            tree = c.read_tag(c.index[src])
             if tree is None: return None
-            self.restore_stripped_resources(ref, path, tree)
+            self.restore_stripped_resources(src, path, tree)
             self.rb.remap_tree(self.source(path), tree)
+            if ref == self.scenario and os.environ.get('MCC_PLAYGROUND'):
+                self.playground_scenario(tree, os.environ['MCC_PLAYGROUND'])
             if g == 'bitm':
                 for k, hwt in enumerate(tree.get('HardwareTextures', [])):
                     if hwt['Gen3ResourceID'][0] in getattr(self.rb, 'unsplit', ()) and k < len(tree['Images']):
@@ -457,6 +470,57 @@ class Converter:
         if tree is not None:
             map_refs(tree, lambda r: self.want(r, 'mcc'))
         return tree
+
+    def playground_scenario(self, t, layout_path):
+        """a retail scenario emptied of its weapons, equipment, vehicles and bipeds, with the layout's objects placed
+        instead: {"objects": [{"tag": [group, name], "pos": [x, y, z], "yaw": degrees}, ...]}. Each object's palette
+        entry and placement are made here (block by its group); its tags come from the MCC map."""
+        import math
+        layout = json.load(open(layout_path))
+        blocks = {'bipd': ('Bipeds', 'BipedPalette', 0), 'vehi': ('Vehicles', 'VehiclePalette', 1),
+                  'weap': ('Weapons', 'WeaponPalette', 2), 'eqip': ('Equipment', 'EquipmentPalette', 3)}
+        template = t['Weapons'][0] if t.get('Weapons') else None
+        for block, pal, _ in blocks.values():
+            t[block] = []
+        unique = 0x44000000
+        for o in layout['objects']:
+            ref = tuple(o['tag'])
+            if ref not in self.mcc.index:
+                note('Playground object not in the MCC map (left out)', ref); continue
+            block, pal, otype = blocks[ref[0]]
+            palette = t.setdefault(pal, [])
+            idx = next((i for i, e in enumerate(palette) if e.get('Object') == ref), None)
+            if idx is None:
+                palette.append({'Object': ref, 'Padding': b'\0' * 32}); idx = len(palette) - 1
+            e = copy.deepcopy(template) if template else {}
+            e.update(PaletteIndex=idx, NameIndex=-1, Position=tuple(o['pos']),
+                     Rotation=(math.radians(o.get('yaw', 0.0)), 0.0, 0.0), UniqueHandle=(unique,),
+                     ObjectType={'Halo3Retail': otype}, OriginBspIndex=-1, EditorFolder=-1)
+            unique += 1
+            if ref[0] == 'weap':
+                e.update(RoundsLeft=0, RoundsLoaded=0, WeaponFlags=4)
+            if ref[0] in ('vehi', 'bipd'):
+                for k in ('RoundsLeft', 'RoundsLoaded', 'WeaponFlags'): e.pop(k, None)
+                e.update(BodyVitalityFraction=0.0, Flags=0)
+            if ref[0] == 'bipd':
+                e.pop('Multiplayer', None)
+            elif 'Multiplayer' in e:
+                e['Multiplayer'] = dict(e['Multiplayer'], EngineFlags=0 if ref[0] == 'vehi' else e['Multiplayer']['EngineFlags'],
+                                        QuotaMinimum=0, QuotaMaximum=1 if ref[0] == 'vehi' else e['Multiplayer']['QuotaMaximum'],
+                                        SpawnTime=30, AbandonTime=0)
+            t[block].append(e)
+            self.want(ref, 'mcc')                  # from the MCC map (a 360 scenario's references are looked up there)
+            note('Playground object placed', (ref[1], o['pos']))
+        # TESTING ONLY (MCC_PLAYGROUND_TEST_SPAWN=x,y,z,yaw): every respawn point moved there, to look at the layout
+        test = os.environ.get('MCC_PLAYGROUND_TEST_SPAWN')
+        if test:
+            x, y, z, yaw = (float(v) for v in test.split(','))
+            spal = t.get('SceneryPalette', [])
+            for e in t.get('Scenery', []):
+                obj = spal[e['PaletteIndex']]['Object'] if 0 <= e['PaletteIndex'] < len(spal) else None
+                if obj and 'spawn_point' in obj[1]:
+                    e['Position'] = (x, y, z); e['Rotation'] = (math.radians(yaw), 0.0, 0.0)
+            note('TEST respawn points moved', test)
 
     def tag_patches(self, ref, tree):
         """TAG_PATCHES: this map's changes to an MCC tag (string ids of seats, the vehicles a model's variant carries)"""
