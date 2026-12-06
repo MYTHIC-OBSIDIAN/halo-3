@@ -49,7 +49,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_COMBO_PLATE   1012
 #define IDC_COMBO_SKILL   1014
 #define IDC_BTN_IMPORT    1013
-#define IDC_BTN_IMPORT_MAPS 1016 // Import Maps & Modes
+#define IDC_BTN_IMPORT_MAPS 1020 // Import Maps & Modes (past IDC_EDIT_NUM + 0..3)
 #define IDC_EDIT_NUM      1015 // the number fields: EXP, then the Ranked, Social and Custom games (IDC_EDIT_NUM + 0..3)
 #define IDM_PROF_BASE     2000
 
