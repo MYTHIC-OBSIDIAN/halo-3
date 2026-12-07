@@ -623,6 +623,14 @@ class TagFileConverter:
                 shape_mass[(btype, i)] = (0.0 if phantom else s.get('Mass', 0.0),
                                           dists[di] if 0 <= di < len(dists) else None, s.get('PhantomIndex', -1))
         if phantoms: t['Phantoms'] = phantoms
+        # the MOPP codes of its mopp shapes (MCC's 64-bit little-endian hkpMoppCode headers: the game read garbage sizes
+        # and offsets, and nothing collided with the shapes under them, Sky Bridge's containers among them)
+        md = t.get('MoppData')
+        if md:
+            new = build360.convert_mopp_code_sequence(bytes(md), size_and_flags=0)
+            if new != bytes(md):
+                t['MoppData'] = new
+                self.note('physics model MOPP code headers in the 360 layout', ref[1])
         for lst in t.get('Lists', []):
             for k in ('FieldPointerSkip', 'FieldPointerSkip0', 'FieldPointerSkip1'):
                 if k in lst: lst[k] = 0

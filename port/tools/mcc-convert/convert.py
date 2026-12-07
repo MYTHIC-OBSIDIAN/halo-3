@@ -515,6 +515,8 @@ class Converter:
         if tree is None:
             note('MCC group without layout', g); return None
         self.tag_patches(ref, tree)
+        if g == 'phmo':
+            self.phmo_mopp_headers(ref, tree)
         handler = getattr(self, 'mcc_' + g.replace(' ', '_').replace('!', '_'), None)
         if g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
             handler = self.shaders.convert
@@ -612,6 +614,17 @@ class Converter:
                 if obj and 'spawn_point' in obj[1]:
                     e['Position'] = (x, y, z); e['Rotation'] = (math.radians(yaw), 0.0, 0.0)
             note('TEST respawn points moved', test)
+
+    def phmo_mopp_headers(self, ref, tree):
+        """a physics model's MOPP codes (its mopp shapes'): MCC writes their hkpMoppCode headers 64-bit little-endian,
+        and the game read garbage sizes and offsets from them, so nothing collided with the shapes under a mopp (Sky
+        Bridge's red and blue containers). The headers are rewritten in the 360's layout (build360), the code kept."""
+        md = tree.get('MoppData')
+        if not md: return
+        new = build360.convert_mopp_code_sequence(bytes(md), size_and_flags=0)
+        if new != bytes(md):
+            tree['MoppData'] = new
+            note('physics model MOPP code headers in the 360 layout', ref)
 
     def tag_patches(self, ref, tree):
         """TAG_PATCHES: this map's changes to an MCC tag (string ids of seats, the vehicles a model's variant carries)"""
