@@ -260,7 +260,7 @@ fi
       local src=/src/port/data/fonts
       install -Dm644 "$src/halo3.otf" "$dest/halo3.otf"
       install -Dm644 "$src/halo3_tvnord.otf" "$dest/halo3_tvnord.otf"
-      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf" # the launcher's keycap legends
+      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf" # keycap legends (the launcher)
       if [[ -f "$src/D-DIN.ttf" ]]; then
         install -m644 "$src/D-DIN.ttf" "$src/COPYING.txt" "$dest/"
       fi
