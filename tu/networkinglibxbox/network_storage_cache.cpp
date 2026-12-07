@@ -689,6 +689,15 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
                 image = k_map_tab_digsite_blf;
                 image_size = sizeof(k_map_tab_digsite_blf);
             }
+            // an HD picture for the tab (hd_map_icons/port_map_tab_<tab>.jpg) is loaded below instead
+            if (image) {
+                void *hd_data = 0;
+                unsigned int hd_size = 0;
+                if (port_hd_map_icon_read(file_name, &hd_data, &hd_size)) {
+                    port_hd_map_icon_free(hd_data);
+                    image = 0;
+                }
+            }
             if (image && image_size < (unsigned long)operation->capacity) {
                 memcpy(operation->buffer, image, image_size);
                 operation->file_size = image_size;

@@ -591,6 +591,12 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
 #if !defined(_XBOX) || defined(__clang__)
         const port_cui_canvas canvas(*window_bounds);
         bool full_bleed = false;
+        // a bitmap's quad reaching the canvas's top or bottom edge, extended to the window's (a canvas shorter than
+        // the window, 16:10): the blur and render target composites by moving the edge (their texture follows the
+        // screen), a bitmap by a strip of its edge row beside its quad, its art where the canvas places it (moving
+        // the edge stretched the art: the lobby's panels, their bands baked in, no longer met their text)
+        const bool screen_textured = ((render_data->flags >> 1) & 1) || ((render_data->flags >> 2) & 1);
+        float strip_top = -1.0f, strip_bottom = -1.0f;   // the window edge each strip reaches (none: < 0)
         {
             const float win_w = (float)(window_bounds->x1 - window_bounds->x0);
             const float win_h = (float)(window_bounds->y1 - window_bounds->y0);
@@ -605,13 +611,23 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             {
                 if (canvas_y0 > 0.5f && p[0].y > 0.0f && p[0].y <= canvas_y0 + tol)
                 {
-                    effective_bounds.points[0].y = 0.0f;
-                    effective_bounds.points[2].y = 0.0f;
+                    if (screen_textured)
+                    {
+                        effective_bounds.points[0].y = 0.0f;
+                        effective_bounds.points[2].y = 0.0f;
+                    }
+                    else
+                        strip_top = 0.0f;
                 }
                 if (canvas_y1 < win_h - 0.5f && p[1].y < win_h && p[1].y >= canvas_y1 - tol)
                 {
-                    effective_bounds.points[1].y = win_h;
-                    effective_bounds.points[3].y = win_h;
+                    if (screen_textured)
+                    {
+                        effective_bounds.points[1].y = win_h;
+                        effective_bounds.points[3].y = win_h;
+                    }
+                    else
+                        strip_bottom = win_h;
                 }
                 // Full-size quads also occur in sliding panes. Extend a backdrop
                 // into the wings only while its projected quad covers the canvas.
@@ -812,6 +828,42 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             port_cui_widget_scissor scissor(*window_bounds, canvas, full_bleed);
 #endif
             rasterizer_draw_dynamic_screen_quad(&parameters, vertices);
+#if !defined(_XBOX) || defined(__clang__)
+            // the strips to the window's top and bottom edges: the quad's edge row (a hair inside it, clear of an
+            // atlas's next sprite) drawn down or up to the window edge
+            for (int edge = 0; edge < 2; edge++)
+            {
+                const float to = edge == 0 ? strip_top : strip_bottom;
+                if (to < 0.0f)
+                    continue;
+                gui_real_rectangle2d strip = effective_bounds;
+                if (edge == 0)
+                {
+                    strip.points[1].y = strip.points[0].y;
+                    strip.points[3].y = strip.points[2].y;
+                    strip.points[0].y = strip.points[2].y = to;
+                }
+                else
+                {
+                    strip.points[0].y = strip.points[1].y;
+                    strip.points[2].y = strip.points[3].y;
+                    strip.points[1].y = strip.points[3].y = to;
+                }
+                c_gui_bitmap_widget_offset_bounds(4, &strip, &window_origin, true);
+                const float inset = (texture_bottom - texture_top) * 0.002f;
+                const float v = render_data->texture_offset.y + (edge == 0 ? texture_top + inset : texture_bottom - inset);
+                rasterizer_vertex_screen strip_vertices[4];
+                memcpy(strip_vertices, vertices, sizeof(strip_vertices));
+                strip_vertices[0].x = strip.points[0].x; strip_vertices[0].y = strip.points[0].y;
+                strip_vertices[1].x = strip.points[2].x; strip_vertices[1].y = strip.points[2].y;
+                strip_vertices[2].x = strip.points[3].x; strip_vertices[2].y = strip.points[3].y;
+                strip_vertices[3].x = strip.points[1].x; strip_vertices[3].y = strip.points[1].y;
+                for (int k = 0; k < 4; k++)
+                    strip_vertices[k].v = v;
+                rasterizer_scale_screen_vertices(strip_vertices, 4, &scale);
+                rasterizer_draw_dynamic_screen_quad(&parameters, strip_vertices);
+            }
+#endif
             c_rasterizer::clear_sampler_textures(sampler_mask);
         }
     }
