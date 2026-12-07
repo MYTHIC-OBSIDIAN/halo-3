@@ -70,6 +70,32 @@ TAG_PATCHES = [
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
 ]
+# The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
+# Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
+# turret. The stock Halo 3 AA Wraith is the Wraith with its anti_air variant: a copy of the Wraith's anti-infantry
+# turret whose seat has no HUD (the campaign's AI gunners need none), so its gunner saw no reticle; it is given the
+# Wraith turret's (ui\chud\v_wraithturret: the same plasma turret).
+HO_MAP_FILES = ['%s_1.map' % m for m in ('s3d_turf', 's3d_reactor', 's3d_edge', 's3d_avalanche', 's3d_waterfall',
+                                          's3d_sky_bridgenew', 's3d_lockout')]
+_AA_WRAITH = ('vehi', 'objects\\vehicles\\wraith\\wraith_anti_air')
+_AA_TURRET = ('vehi', 'objects\\vehicles\\wraith\\turrets\\anti_air\\anti_air')
+_AA_GUNNER = ('vehi', 'objects\\vehicles\\wraith\\turrets\\anti_infantry\\anti_infantry_anti_air_wraith')
+_AA_NAME = ('@' + _SANDBOX + ':wraith', 'Anti-Air Wraith')
+AA_WRAITH_RENAMES = [(_HUD, 'aa_wraith_' + k, 'wraith_' + k, _AA_NAME)
+                     for k in ('enter_driver', 'enter_gunner', 'flip', 'board')]
+STRING_RENAMES += [(m, r) for m in HO_MAP_FILES for r in AA_WRAITH_RENAMES]
+AA_WRAITH_PATCHES = [
+    (_AA_WRAITH, ('Seats', 0, 'EnterSeatString'), 'aa_wraith_enter_driver'),
+    (_AA_WRAITH, ('Seats', 1, 'EnterSeatString'), 'aa_wraith_board'),
+    (_AA_WRAITH, ('Seats', 2, 'EnterSeatString'), 'aa_wraith_board'),
+    (_AA_WRAITH, ('Seats', 3, 'EnterSeatString'), 'aa_wraith_board'),
+    (_AA_WRAITH, ('FlipOverMessageNew',), 'aa_wraith_flip'),
+    (_AA_TURRET, ('Seats', 0, 'EnterSeatString'), 'aa_wraith_board'),
+    (_AA_TURRET, ('Seats', 1, 'EnterSeatString'), 'aa_wraith_board'),
+    (_AA_GUNNER, ('Seats', 0, 'EnterSeatString'), 'aa_wraith_enter_gunner'),
+    (_AA_GUNNER, ('Seats', 0, 'UnitHudInterface'), [{'UnitHudInterface': ('chdt', 'ui\\chud\\v_wraithturret')}]),
+]
+TAG_PATCHES += [(m, r, path, value) for m in HO_MAP_FILES for r, path, value in AA_WRAITH_PATCHES]
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -479,6 +505,7 @@ class Converter:
                 self.sounds.merge(path, tree)
             if g == 'effg':
                 self.mcc_effect_budgets(tree)
+            self.tag_patches(ref, tree)
             map_refs(tree, lambda r: self.want(r, origin))
             return tree
         if origin == 'tagfile':
@@ -639,6 +666,7 @@ class Converter:
             if any(pp['Template'] and pp['Template'] not in self.S.where and pp['Template'] in self.ho.index
                    for pp in rm['ShaderProperties']):
                 self.shaders.convert(ref, rm, origin='ho')
+        self.tag_patches(ref, tree)
         map_refs(tree, lambda r: self.want(r, 'ho'))
         note('Halo Online tag', ref)
         return tree
@@ -735,7 +763,7 @@ class Converter:
     HO_FORGE_MAPS = {'s3d_turf', 's3d_reactor', 's3d_edge', 's3d_avalanche', 's3d_waterfall', 's3d_sky_bridgenew',
                      's3d_lockout'}
     HO_VEHICLES = [   # (Halo Online vehicle, base vehicle's palette name, string id, text)
-        ('objects\\vehicles\\wraith\\wraith_anti_air', 'wraith', 'aa_wraith', 'AA Wraith'),
+        ('objects\\vehicles\\wraith\\wraith_anti_air', 'wraith', 'aa_wraith', 'Anti-Air Wraith'),
     ]
 
     def ho_vehicles_wanted(self):

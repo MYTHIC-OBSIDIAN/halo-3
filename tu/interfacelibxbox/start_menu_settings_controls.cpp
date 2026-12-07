@@ -173,9 +173,11 @@ public:
         m_display_group(NONE),
         m_category(category),
         m_rows(port_settings_row_count(category)),
-        m_first(first)
+        m_first(first),
+        m_in_tag(false)
     {
         port_settings_prepare(category);
+        in_tag guard(this);
         for (long i = 0; i < m_native_count && m_display_group == NONE; ++i)
             if (!c_gui_tag_datasource::get_string_id_value(i, k_display_group_column, &m_display_group))
                 m_display_group = NONE;
@@ -183,14 +185,21 @@ public:
 
     virtual long get_current_item_count_internal()
     {
-        return m_native_count + m_rows;
+        return m_in_tag ? m_native_count : m_native_count + m_rows;
     }
 
     virtual bool get_string_id_value(long element, long column, long *value)
     {
+        if (m_in_tag)
+            return c_gui_tag_datasource::get_string_id_value(element, column, value);
         const long row = pc_row(element);
         if (row == NONE)
-            return native_ok(element) && c_gui_tag_datasource::get_string_id_value(native(element), column, value);
+        {
+            if (!native_ok(element))
+                return false;
+            in_tag guard(this);
+            return c_gui_tag_datasource::get_string_id_value(native(element), column, value);
+        }
         const long id = (long)(m_category << 16) + row;
         if (column == _string_id_name || column == _start_menu_string_display_name)
             *value = PORT_PANE_ROW_TITLE_ID + id;
@@ -205,29 +214,53 @@ public:
 
     virtual bool get_integer_value(long element, long column, long *value)
     {
-        return pc_row(element) == NONE && native_ok(element) &&
-            c_gui_tag_datasource::get_integer_value(native(element), column, value);
+        if (m_in_tag)
+            return c_gui_tag_datasource::get_integer_value(element, column, value);
+        if (pc_row(element) != NONE || !native_ok(element))
+            return false;
+        in_tag guard(this);
+        return c_gui_tag_datasource::get_integer_value(native(element), column, value);
     }
 
     virtual bool get_text_value(long element, long column, c_static_wchar_string<1024> *buffer)
     {
-        return pc_row(element) == NONE && native_ok(element) &&
-            c_gui_tag_datasource::get_text_value(native(element), column, buffer);
+        if (m_in_tag)
+            return c_gui_tag_datasource::get_text_value(element, column, buffer);
+        if (pc_row(element) != NONE || !native_ok(element))
+            return false;
+        in_tag guard(this);
+        return c_gui_tag_datasource::get_text_value(native(element), column, buffer);
     }
 
     virtual bool get_element(long element, void *buffer, long size)
     {
-        return pc_row(element) == NONE && native_ok(element) &&
-            c_gui_tag_datasource::get_element(native(element), buffer, size);
+        if (m_in_tag)
+            return c_gui_tag_datasource::get_element(element, buffer, size);
+        if (pc_row(element) != NONE || !native_ok(element))
+            return false;
+        in_tag guard(this);
+        return c_gui_tag_datasource::get_element(native(element), buffer, size);
     }
 
     virtual bool get_invoked_control(long element, long *control)
     {
-        return pc_row(element) == NONE && native_ok(element) &&
-            c_gui_tag_datasource::get_invoked_control(native(element), control);
+        if (m_in_tag)
+            return c_gui_tag_datasource::get_invoked_control(element, control);
+        if (pc_row(element) != NONE || !native_ok(element))
+            return false;
+        in_tag guard(this);
+        return c_gui_tag_datasource::get_invoked_control(native(element), control);
     }
 
 private:
+    // The tag datasource's own accessors call these virtuals with its handles (the tag's rows): passed straight on.
+    struct in_tag
+    {
+        explicit in_tag(c_pc_pane_rows_data *data) : data(data), was(data->m_in_tag) { data->m_in_tag = true; }
+        ~in_tag() { data->m_in_tag = was; }
+        c_pc_pane_rows_data *data;
+        bool was;
+    };
     long pc_row(long element) const
     {
         if (element < 0)
@@ -244,6 +277,7 @@ private:
     int m_category;
     long m_rows;
     bool m_first;
+    bool m_in_tag;
 };
 
 // The screen's 0x1010f datasource (the start_menu_items list's rows) given the category's PC rows.
@@ -399,18 +433,17 @@ void pc_pane_move_description(c_start_menu_pane_screen_widget *screen)
     if (count <= k_pc_pane_extra_rows + 1 || !first || !second)
         return;
     const float step = second->y0 - first->y0;
-    // only a description under the tag's rows (where the extra rows go), not a group's other text
-    if (help->get_core_definition()->authored_bounds.y0 < first->y0 + step * (float)(count - k_pc_pane_extra_rows - 1))
-        return;
     s_runtime_core_widget_definition *core = help->get_core_definition();
     real_rectangle2d &bounds = core->authored_bounds;
     if (step <= 0.0f || (help == s_moved && bounds.y0 == s_moved_y0))
         return; // already moved
-    // a description already under the extra rows (moved for a screen that was since disposed) stays
-    const float list_bottom = first->y0 + step * (float)count;
-    if (bounds.y0 >= list_bottom)
-        return;
-    const float shift = step * (float)k_pc_pane_extra_rows;
+    const float rows_bottom = first->y0 + step * (float)count;
+    if (bounds.y0 >= rows_bottom)
+        return; // under every row already
+    // a description under the tag's rows (Game Controls) keeps its gap under the extra rows, as Mouse & Keyboard's does;
+    // one among them (Screen Settings: under its two retail rows) goes half a row under the last
+    const float shift = bounds.y0 >= first->y0 + step * (float)(count - k_pc_pane_extra_rows) ?
+        step * (float)k_pc_pane_extra_rows : rows_bottom + step * 0.5f - bounds.y0;
     bounds.y0 += shift;
     bounds.y1 += shift;
     s_moved = help;
@@ -1194,6 +1227,12 @@ void c_start_menu_settings_display::update(unsigned long current_milliseconds)
     c_start_menu_pane_screen_widget::update(current_milliseconds);
 #if !defined(_XBOX) || defined(__clang__)
     pc_pane_move_description(this);
+    // The focused row's pictures (Brightness: the reference image) over the PC rows now under them: drawn after the
+    // list (a bitmap's depth bias; the window manager sorts equal depths by it).
+    if (c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group])
+        for (c_gui_widget *child = group->get_children(); child; child = child->get_next())
+            if (child->get_type() == _gui_bitmap_widget && child->get_core_definition()->font < 0x100)
+                child->get_core_definition()->font = 0x100;
 #endif
     if (!m_suppress_focus)
     {

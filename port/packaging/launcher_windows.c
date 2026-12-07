@@ -124,6 +124,7 @@ typedef struct {
     HFONT    font_body;
     HFONT    font_bold;
     HFONT    font_small;
+    HFONT    font_key;   // keycap legends (halo3_body.otf, as the game's keycaps)
     HICON    icon_big;
     HICON    icon_small;
     HBRUSH   brush_input;
@@ -1862,6 +1863,59 @@ static int glyph_icon_draw(HDC hdc, int cell, int x, int y, int size);
 // Start Back, the sticks' clicks, the sticks
 enum { GLYPH_A = 0, GLYPH_B = 1, GLYPH_Y = 3, GLYPH_LB = 4, GLYPH_RB = 5, GLYPH_DPAD_LEFT = 10, GLYPH_DPAD_RIGHT = 11 };
 
+// A keyboard key's keycap as the game draws it (port/tools/generate_keycap.py: a rim and a face, each a rounded rect with
+// a vertical gradient, and the legend in Halo 3 Body), coloured for the controller button it stands for (A green,
+// B red, X blue, Y gold, else silver), centred on cy. Returns its width.
+static void fill_round_vgrad(HDC hdc, RECT rc, int radius, COLORREF top, COLORREF bottom, float bottom_at,
+                             COLORREF edge) {
+    HRGN rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, radius * 2, radius * 2);
+    SelectClipRgn(hdc, rgn);
+    const int h = rc.bottom - rc.top;
+    for (int y = 0; y < h; ++y) {
+        const float t = h > 1 ? (float)y / (float)(h - 1) / bottom_at : 0.0f;
+        RECT line = { rc.left, rc.top + y, rc.right, rc.top + y + 1 };
+        fill_col(hdc, line, mix_col(top, bottom, t));
+    }
+    SelectClipRgn(hdc, NULL);
+    HBRUSH br = CreateSolidBrush(edge);
+    FrameRgn(hdc, rgn, br, 1, 1);
+    DeleteObject(br);
+    DeleteObject(rgn);
+}
+
+static int draw_keycap(HDC hdc, int x, int cy, const wchar_t *key, const wchar_t *pad) {
+    // Upper lip, lower skirt, face highlight, face base, legend (generate_keycap.py's PALETTES)
+    static const COLORREF palettes[5][5] = {
+        { RGB(0xf2, 0xf6, 0xf8), RGB(0x60, 0x6e, 0x7e), RGB(0xe4, 0xe9, 0xeb), RGB(0xac, 0xb7, 0xc1), RGB(0x25, 0x35, 0x47) },
+        { RGB(0x9a, 0xcb, 0x79), RGB(0x28, 0x46, 0x26), RGB(0x44, 0x5f, 0x37), RGB(0x26, 0x3e, 0x24), RGB(0xdb, 0xf7, 0xc5) },
+        { RGB(0xf1, 0x84, 0x7b), RGB(0x61, 0x2c, 0x32), RGB(0x80, 0x40, 0x3d), RGB(0x4f, 0x25, 0x29), RGB(0xff, 0xe0, 0xd9) },
+        { RGB(0x80, 0xb6, 0xe9), RGB(0x28, 0x46, 0x64), RGB(0x39, 0x5d, 0x84), RGB(0x22, 0x3d, 0x5d), RGB(0xd5, 0xec, 0xff) },
+        { RGB(0xef, 0xc6, 0x56), RGB(0x71, 0x50, 0x1d), RGB(0x87, 0x66, 0x22), RGB(0x55, 0x3c, 0x14), RGB(0xff, 0xf1, 0xb7) },
+    };
+    int p = 0;
+    if (pad && pad[0] && !pad[1])
+        p = pad[0] == L'A' ? 1 : pad[0] == L'B' ? 2 : pad[0] == L'X' ? 3 : pad[0] == L'Y' ? 4 : 0;
+    const COLORREF *c = palettes[p];
+    const int h = s_px(24);
+    const float k = (float)h / 28.0f;
+    HGDIOBJ of = SelectObject(hdc, g_ui.font_key);
+    SIZE sz;
+    GetTextExtentPoint32W(hdc, key, lstrlenW(key), &sz);
+    int w = sz.cx + (int)(13.0f * k + 0.5f);
+    if (w < h) w = h;
+    const int top = cy - h / 2;
+    RECT rim = { x, top + (int)(1.0f * k), x + w, top + h - (int)(1.0f * k) };
+    fill_round_vgrad(hdc, rim, (int)(5.5f * k + 0.5f), c[0], c[1], 0.70f, RGB(0x07, 0x0d, 0x14));
+    RECT face = { x + (int)(1.75f * k + 0.5f), top + (int)(2.25f * k + 0.5f), x + w - (int)(1.75f * k + 0.5f),
+                  top + (int)(24.05f * k + 0.5f) };
+    fill_round_vgrad(hdc, face, (int)(4.3f * k + 0.5f), c[2], c[3], 1.0f, c[0]);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, c[4]);
+    DrawTextW(hdc, key, -1, &face, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, of);
+    return w;
+}
+
 static int draw_prompt(HDC hdc, int x, int cy, int cell0, int cell1, const wchar_t *pad, COLORREF pad_col,
                        const wchar_t *key, const wchar_t *label) {
     SIZE sz;
@@ -1888,13 +1942,7 @@ static int draw_prompt(HDC hdc, int x, int cy, int cell0, int cell1, const wchar
         DrawTextW(hdc, pad, -1, &disc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         w = disc.right - disc.left;
     } else {
-        GetTextExtentPoint32W(hdc, key, lstrlenW(key), &sz);
-        RECT cap = { x, cy - s_px(11), x + sz.cx + s_px(14), cy + s_px(11) };
-        fill_col(hdc, cap, RGB(20, 32, 52));
-        frame_col(hdc, cap, RGB(112, 136, 176));
-        SetTextColor(hdc, COL_G_HILITE);
-        DrawTextW(hdc, key, -1, &cap, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        w = cap.right - cap.left;
+        w = draw_keycap(hdc, x, cy, key, pad);
     }
     SelectObject(hdc, g_ui.font_body);
     GetTextExtentPoint32W(hdc, label, lstrlenW(label), &sz);
@@ -2716,16 +2764,16 @@ static void paint_window(HWND hwnd) {
         const int fy = (s_px(557) + cr.bottom) / 2;
         int fx = pad;
         const int value_row = g_nav >= NAV_EXP && g_nav <= NAV_MENU;
-        fx += draw_prompt(hdc, fx, fy, GLYPH_A, -1, L"A", RGB(84, 160, 56), L"ENTER",
+        fx += draw_prompt(hdc, fx, fy, GLYPH_A, -1, L"A", RGB(84, 160, 56), L"Enter",
                           g_nav == NAV_SKIP ? L"Toggle" : NAV_NUM(g_nav) >= 0 ? L"Type" : value_row ? L"Next" : L"Select") +
               s_px(22);
-        fx += draw_prompt(hdc, fx, fy, GLYPH_B, -1, L"B", RGB(196, 48, 40), L"ESC", busy ? L"Cancel" : L"Close") +
+        fx += draw_prompt(hdc, fx, fy, GLYPH_B, -1, L"B", RGB(196, 48, 40), L"Esc", busy ? L"Cancel" : L"Close") +
               s_px(22);
         if (!busy && (value_row || g_nav == NAV_GAMERTAG))
             fx += draw_prompt(hdc, fx, fy, GLYPH_DPAD_LEFT, GLYPH_DPAD_RIGHT, L"< >", RGB(72, 84, 104), L"< >",
                               g_nav == NAV_GAMERTAG ? L"Profile" : L"Change") + s_px(22);
         if (!busy && g_gp.ok && g_gp.count > 1)
-            fx += draw_prompt(hdc, fx, fy, GLYPH_LB, GLYPH_RB, L"LB RB", RGB(72, 84, 104), L"WHEEL", L"Picture") +
+            fx += draw_prompt(hdc, fx, fy, GLYPH_LB, GLYPH_RB, L"LB RB", RGB(72, 84, 104), L"Wheel", L"Picture") +
                   s_px(22);
     }
 
@@ -3407,6 +3455,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     }
     int has_private_font = face != NULL;
     if (!face) face = L"Segoe UI";
+    join_path(font_path, PATH_CAP, g_cfg.bin_dir, L"fonts\\halo3_body.otf");
+    const wchar_t *key_face = AddFontResourceExW(font_path, FR_PRIVATE, NULL) > 0 ? L"Halo 3 Body" : face;
 
     g_ui.font_title = CreateFontW(-s_px(26), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                                   0, 0, CLEARTYPE_QUALITY, 0, face);
@@ -3418,6 +3468,8 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
                                   0, 0, CLEARTYPE_QUALITY, 0, face);
     g_ui.font_small = CreateFontW(-s_px(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
                                   0, 0, CLEARTYPE_QUALITY, 0, face);
+    g_ui.font_key   = CreateFontW(-s_px(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                  0, 0, CLEARTYPE_QUALITY, 0, key_face);
 
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
@@ -3618,6 +3670,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     DeleteObject(g_ui.font_bold);
     DeleteObject(g_ui.font_body);
     DeleteObject(g_ui.font_small);
+    DeleteObject(g_ui.font_key);
     if (has_private_font) RemoveFontResourceExW(font_path, FR_PRIVATE, NULL);
     if (g_ui.icon_big) DestroyIcon(g_ui.icon_big);
     if (g_ui.icon_small) DestroyIcon(g_ui.icon_small);

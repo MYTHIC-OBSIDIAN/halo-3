@@ -597,6 +597,7 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
         // the edge stretched the art: the lobby's panels, their bands baked in, no longer met their text)
         const bool screen_textured = ((render_data->flags >> 1) & 1) || ((render_data->flags >> 2) & 1);
         float strip_top = -1.0f, strip_bottom = -1.0f;   // the window edge each strip reaches (none: < 0)
+        float clip_top = 0.0f, clip_bottom = 0.0f;       // the parts of the quad (fractions) cut off at the canvas
         {
             const float win_w = (float)(window_bounds->x1 - window_bounds->x0);
             const float win_h = (float)(window_bounds->y1 - window_bounds->y0);
@@ -607,6 +608,24 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             const bool axis_aligned =
                 fabsf(p[0].y - p[2].y) < 2.0f && fabsf(p[1].y - p[3].y) < 2.0f &&
                 fabsf(p[0].x - p[1].x) < 2.0f && fabsf(p[2].x - p[3].x) < 2.0f;
+            // art authored off the 16:9 canvas (the lobby's panel caps above and below it), offscreen at 16:9, is
+            // cut at the canvas: the window's extra rows show the art at the canvas edge carried on (the strips)
+            if (axis_aligned && !screen_textured && (canvas_y0 > 0.5f || canvas_y1 < win_h - 0.5f))
+            {
+                const float top = p[0].y, bottom = p[1].y;
+                if (bottom <= canvas_y0 + 0.5f || top >= canvas_y1 - 0.5f)
+                    return; // wholly off the canvas
+                if (canvas_y0 > 0.5f && top < canvas_y0 - 0.5f)
+                {
+                    clip_top = (canvas_y0 - top) / (bottom - top);
+                    effective_bounds.points[0].y = effective_bounds.points[2].y = canvas_y0;
+                }
+                if (canvas_y1 < win_h - 0.5f && bottom > canvas_y1 + 0.5f)
+                {
+                    clip_bottom = (bottom - canvas_y1) / (bottom - top);
+                    effective_bounds.points[1].y = effective_bounds.points[3].y = canvas_y1;
+                }
+            }
             if (axis_aligned && height >= 8.0f * canvas.scale)
             {
                 if (canvas_y0 > 0.5f && p[0].y > 0.0f && p[0].y <= canvas_y0 + tol)
@@ -764,6 +783,14 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
         if (bitmap && !custom_image && port_ui_hd_text_enabled() && render_data->bitmap_definition_index != NONE &&
             hd_rank_number_render(render_data, &effective_bounds, &window_origin))
             return;
+#endif
+#if !defined(_XBOX) || defined(__clang__)
+        if (clip_top > 0.0f || clip_bottom > 0.0f)
+        {
+            const float span = texture_bottom - texture_top;
+            texture_top += span * clip_top;
+            texture_bottom -= span * clip_bottom;
+        }
 #endif
         bool bitmaps_ready = true;
         if (bitmap)
