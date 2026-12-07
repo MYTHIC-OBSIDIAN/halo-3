@@ -70,6 +70,9 @@ enum e_map_file_index;
 // PC: the multiplayer slots kept for converted maps, and their size (cache_files.cpp allows such maps up to it)
 static const long k_converted_map_first_slot = 11;
 static const long k_converted_map_last_slot = 12;
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_write_error(const char *text); // the port's log (halo3.log)
+#endif
 extern "C" const unsigned long k_converted_map_slot_size = 0x19000000;
 #endif
 
@@ -517,6 +520,14 @@ void cache_file_map_has_failed(const char *path, long load_action)
     failed_map->timestamp = GetTickCount();
     failed_map->failure_count++;
     find_failed_map(path);
+#if !defined(_XBOX) || defined(__clang__)
+    if (failed_map->failure_count == 3)
+    {
+        c_static_string<256> line;
+        line.print("port: map cache: %s failed 3 times; not tried again this session\n", path);
+        port_write_error(line.get_string());
+    }
+#endif
 }
 
 // @address 0x75de6c g_cache_files_windows_stream_state
@@ -1651,6 +1662,28 @@ extern "C" bool cache_files_windows_update_map_copy()
     }
     else
     {
+#if !defined(_XBOX) || defined(__clang__)
+        {
+            // PC: why a map's copy to the cache failed, in the log (three failures and the lobby reports "players
+            // failed to load content" for it until the game restarts)
+            static const char *const k_state_names[] = { "idle", "open source", "source opened", "read header",
+                "verify header", "get size", "verify size", "create destination", "destination created",
+                "flush destination", "begin copy", "copy chunk", "chunk copied", "begin stream", "stream",
+                "stream finished", "flush complete", "write header", "header written", "complete", "cancel",
+                "close source", "finish" };
+            const long state = g_cache_files_windows_pending_load.countdown;
+            c_static_string<256> line;
+            line.print("port: map cache: copying %s failed at '%s' (%ld of %ld bytes; checksum %08lx, header's %08lx; "
+                "slot %ld)\n",
+                g_cache_files_windows_pending_load.m_current_map_name.m_string,
+                state >= 0 && state < (long)(sizeof(k_state_names) / sizeof(k_state_names[0])) ? k_state_names[state] : "?",
+                (long)g_cache_files_windows_pending_load.bytes_done, (long)g_cache_files_windows_pending_load.bytes_total,
+                (unsigned long)cache_file_checksum_to_host(g_cache_files_windows_pending_load.checksum),
+                (unsigned long)g_cache_files_windows_pending_load.header.cached_map_checksum,
+                (long)g_cache_files_windows_pending_load.destination_file_index);
+            port_write_error(line.get_string());
+        }
+#endif
         cache_files_windows_call_pending_load_procs();
         cache_file_map_has_failed(g_cache_files_windows_pending_load.m_current_map_name.m_string,
         g_cache_files_windows_pending_load.m_cached_maps[0].level);
@@ -1807,6 +1840,11 @@ extern "C" void cache_files_windows_idle(void)
         }
         else
         {
+#if !defined(_XBOX) || defined(__clang__)
+            c_static_string<256> line;
+            line.print("port: map cache: opening the cached copy of %s (slot %ld) failed\n", request->name.m_string, index);
+            port_write_error(line.get_string());
+#endif
             cache_file_map_has_failed(request->name.m_string, level);
         }
     }
