@@ -49,13 +49,9 @@ tool does when it builds a map (texture and vertex buffers, shader postprocess, 
 physics runtime data), each checked against MCC's own builds of the same tags in Farm. `MCC_ALPHA_HUD=1` gives the
 map's weapons and players Digsite's alpha HUD (its chud definitions; the HUD globals stay retail's).
 
-The Halo Online maps' Forge weapon variants come from ElDewrito's tags: `MCC_HO_TAGS=<tags.dat>
-MCC_HO_NAMES=<names.json> MCC_HO_STRINGS=<string_ids.dat> MCC_HO_PAK=<folder>` (the folder `modpack.py` unpacks a mod
-package into: its tag cache, names and resources). `hocache.py` reads the tags, the package's over the base's, by
-TagTool's HaloOnlineED layouts; `hores.py` reads a pageable resource from the package's LZ4 resource cache, whose models
-(`tfconv.ho_geometry`) and textures are built as tag files' are. On the seven Halo Online maps the weapons palette gains
-Halo Online's variants of Halo 3's weapons, named as Halo Online names them and marked (the entry's first spare word: the
-game's sandbox menu lists them on a Weapon Variants tab after Weapons), each with its base weapon's HUD; the variants'
-sounds, effects and models only Halo Online's own files have are the base weapon's. The vehicles palette gains the AA
-Wraith and the Anvil Chopper (Halo Online's Chopper under its own tag name) after the Wraith and the Chopper.
+The Halo Online maps' Forge palettes gain the AA Wraith after the Wraith (on the maps whose palette has the Wraith),
+from ElDewrito's tags: `MCC_HO_TAGS=<tags.dat> MCC_HO_NAMES=<names.json> MCC_HO_STRINGS=<string_ids.dat>`.
+`hocache.py` reads them by TagTool's HaloOnlineED layouts; its models are the 360's. `MCC_HO_PAK=<folder>` (the folder
+`modpack.py` unpacks an ElDewrito mod package into) lays a mod package's tags over them, its models (`hores.py`,
+`tfconv.ho_geometry`) and textures built as tag files' are.
 `MCC_HO_EFFECTS=1` also takes Halo Online's effect scenery in place of MCC's (off by default: MCC is the reference).
