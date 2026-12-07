@@ -507,19 +507,6 @@ void pc_pane_tint_values(c_gui_screen_widget *screen)
 // them as far.
 enum { k_pc_pane_extra_rows = 4 };
 
-// A widget's authored bounds are relative to its parent's: these are relative to the screen.
-static real_rectangle2d pc_pane_screen_bounds(c_gui_widget *widget)
-{
-    real_rectangle2d bounds = widget->get_core_definition()->authored_bounds;
-    for (c_gui_widget *parent = widget->get_parent(); parent; parent = parent->get_parent())
-    {
-        const real_rectangle2d &offset = parent->get_core_definition()->authored_bounds;
-        bounds.x0 += offset.x0; bounds.x1 += offset.x0;
-        bounds.y0 += offset.y0; bounds.y1 += offset.y0;
-    }
-    return bounds;
-}
-
 // A description moved once: the widget and where it went (a pane's widgets are made anew for each visit).
 static struct { c_gui_widget *widget; float y0; } s_pc_moved_text[16];
 
@@ -547,9 +534,10 @@ static void pc_pane_shift_text(c_gui_widget *widget, float shift)
         static_cast<e_widget_anchoring>(core->unknown));
 }
 
-// Screen Settings: text among the rows (the description, authored under the retail pane's two rows) goes half a row
-// under the last row. Lists' own texts are not looked in.
-static void pc_pane_move_text_among_rows(c_gui_widget *parent, const real_rectangle2d &rows, float step)
+// Screen Settings: the description (a text widget showing the focused row's, "<display_setting_description>") is found by
+// what it shows, outside the lists. Authored under the tag's two rows, it moves down as many rows as the list shows
+// beyond them, keeping its gap under the last.
+static c_gui_text_widget *pc_pane_find_text(c_gui_widget *parent, const wchar_t *text)
 {
     for (c_gui_widget *child = parent->get_children(); child; child = child->get_next())
     {
@@ -558,15 +546,47 @@ static void pc_pane_move_text_among_rows(c_gui_widget *parent, const real_rectan
             continue;
         if (type == _gui_text_widget)
         {
-            if (pc_pane_text_moved(child))
-                continue;
-            const real_rectangle2d bounds = pc_pane_screen_bounds(child);
-            if (bounds.y0 >= rows.y0 + step * 0.5f && bounds.y0 < rows.y1 && bounds.x0 < rows.x1 && bounds.x1 > rows.x0)
-                pc_pane_shift_text(child, rows.y1 + step * 0.5f - bounds.y0);
+            c_gui_text_widget *widget = static_cast<c_gui_text_widget *>(child);
+            const wchar_t *shown = widget->get_text();
+            if (shown)
+            {
+                long i = 0;
+                while (shown[i] && shown[i] == text[i])
+                    ++i;
+                if (shown[i] == text[i])
+                    return widget;
+            }
             continue;
         }
-        pc_pane_move_text_among_rows(child, rows, step);
+        if (c_gui_text_widget *found = pc_pane_find_text(child, text))
+            return found;
     }
+    return 0;
+}
+
+static void pc_pane_move_focused_description(c_start_menu_pane_screen_widget *screen, c_gui_list_widget *list, long slots,
+    float step, bool from_among_rows)
+{
+    c_gui_data *data = list->get_data();
+    long description = NONE;
+    if (!data || !data->get_string_id_value(list->get_focused_element_handle(), _string_id_description, &description))
+        return;
+    c_static_wchar_string<1024> text;
+    if (!screen->get_string_by_string_id(description, &text) || !text.m_string[0])
+        return;
+    c_gui_text_widget *help = pc_pane_find_text(screen, text.m_string);
+    if (!help || pc_pane_text_moved(help))
+        return;
+    long rows = k_pc_pane_extra_rows; // Game Controls: authored under the tag's rows
+    if (from_among_rows)
+    {
+        // Screen Settings: authored under its two retail rows
+        const long native_rows = data->get_current_item_count() - port_settings_row_count(PORT_SETTINGS_CATEGORY_SCREEN);
+        if (native_rows <= 0 || slots <= native_rows)
+            return;
+        rows = slots - native_rows;
+    }
+    pc_pane_shift_text(help, step * (float)rows);
 }
 
 void pc_pane_move_description(c_start_menu_pane_screen_widget *screen, bool from_among_rows)
@@ -588,28 +608,11 @@ void pc_pane_move_description(c_start_menu_pane_screen_widget *screen, bool from
     }
     if (count <= k_pc_pane_extra_rows + 1 || !first || !second)
         return;
-    real_rectangle2d rows = pc_pane_screen_bounds(first);
-    const float step = pc_pane_screen_bounds(second).y0 - rows.y0;
+    // list items are siblings: their authored bounds share a frame
+    const float step = second->get_core_definition()->authored_bounds.y0 - first->get_core_definition()->authored_bounds.y0;
     if (step <= 0.0f)
         return;
-    rows.y1 = rows.y0 + step * (float)count; // the top of the row after the last
-    if (from_among_rows)
-    {
-        // the focused row's group and the screen's own texts (the description may be either's)
-        pc_pane_move_text_among_rows(screen, rows, step);
-        return;
-    }
-    // Game Controls: its description, under the tag's rows, keeps its gap under the extra rows (as Mouse & Keyboard's)
-    c_gui_group_widget *group =
-        screen->m_current_display_group_widgets[c_start_menu_pane_screen_widget::_display_group_type_group];
-    c_gui_widget *help = group ? gui_widget_find_child_by_name(group, _gui_text_widget) : 0;
-    if (!help || pc_pane_text_moved(help))
-        return;
-    const real_rectangle2d bounds = pc_pane_screen_bounds(help);
-    if (bounds.y0 >= rows.y1 || bounds.y0 < rows.y1 - step * (float)k_pc_pane_extra_rows ||
-        bounds.x0 >= rows.x1 || bounds.x1 <= rows.x0)
-        return; // under every row already, not under the tag's rows, or beside the rows
-    pc_pane_shift_text(help, step * (float)k_pc_pane_extra_rows);
+    pc_pane_move_focused_description(screen, list, count, step, from_among_rows);
 }
 
 void pc_pane_reload_with_extra_rows(c_gui_screen_widget *screen)
