@@ -112,3 +112,51 @@ def geometry_buffers(page_data, definition):
         fmt = struct.unpack_from('<i', D, p)[0]
         ibs.append((fmt, data_ref(p + 4)))
     return vbs, ibs
+
+
+class ExtractCache:
+    """resources copied out of Halo Online's own caches by extract_ho_resources.ps1 (ho_resources_extract.bin:
+    "HOEX", count, then per resource: file id (0 resources, 1 textures, 2 textures_b, 3 resources_b), index, size,
+    its chunks as the cache holds them)"""
+    FILES = ('resources', 'textures', 'textures_b', 'resources_b')
+
+    def __init__(self, path):
+        self.d = open(path, 'rb').read()
+        if self.d[:4] != b'HOEX': raise ValueError('%s: not a Halo Online resource extract' % path)
+        n = struct.unpack_from('<i', self.d, 4)[0]
+        self.entries, p = {}, 8
+        for _ in range(n):
+            f, index, size = struct.unpack_from('<Bii', self.d, p); p += 9
+            if size: self.entries[(self.FILES[f], index)] = (p, size)
+            p += size
+
+    def has(self, location, index):
+        return (location, index) in self.entries
+
+    def get(self, location, index, size):
+        e = self.entries.get((location, index))
+        if e is None: return None
+        o, n = e
+        out, p, end = bytearray(), o, o + n
+        while p < end and len(out) < size:
+            dsize, csize = struct.unpack_from('<II', self.d, p); p += 8
+            out += lz4_block(self.d[p:p + csize], dsize); p += csize
+        return bytes(out[:size])
+
+
+class Sources:
+    """a page's bytes from where they are: the mod package's resources ('mods') or the extract (Halo Online's own)"""
+    def __init__(self, pak=None, extract=None):
+        self.pak, self.extract = pak, extract
+
+    def has(self, page):
+        loc = location(page)
+        if loc == 'mods': return self.pak is not None and 0 <= page['Index'] < self.pak.count \
+            and self.pak.entries[page['Index']] is not None
+        return self.extract is not None and self.extract.has(loc, page['Index'])
+
+    def get(self, page):
+        loc = location(page)
+        if loc == 'mods':
+            return self.pak.get(page['Index'], page['UncompressedSize']) if self.pak is not None else None
+        return self.extract.get(loc, page['Index'], page['UncompressedSize']) if self.extract is not None else None

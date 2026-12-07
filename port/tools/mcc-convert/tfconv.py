@@ -135,15 +135,15 @@ class TagFileConverter:
 
     def ho_geometry(self, ref, geo, tagdata, resources):
         """a Halo Online render geometry whose resource is in `resources` (hores.ResourceCache: a mod package's):
-        its vertex buffers (MS23: world, rigid and skinned vertices of floats, positions and texture coordinates in the
+        (hores.Sources: the mod package's, or Halo Online's own copied out); its vertex buffers (MS23: world, rigid and skinned vertices of floats, positions and texture coordinates in the
         compressed space, node indices and weights as bytes) read into raw vertices and built as a tag file's are.
         Returns False when the resource is not there (base Halo Online resources are not read)"""
         import hores
         ptr = (geo.get('Resource') or {}).get('HaloOnlinePageableResource')
         if not ptr: return False
         page, data = hores.pageable(tagdata, ptr)
-        if hores.location(page) != 'mods' or resources is None: return False
-        pd = resources.get(page['Index'], page['UncompressedSize'])
+        if resources is None or not resources.has(page): return False
+        pd = resources.get(page)
         if pd is None: return False
         vbs, ibs = hores.geometry_buffers(pd, data)
         raws = []

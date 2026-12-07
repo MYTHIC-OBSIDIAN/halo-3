@@ -136,6 +136,9 @@ class Converter:
         self.ho = self.ho_scenario = self.ho_resources = None
         self.ho_alias = {}         # converted ref -> the Halo Online tag it is made from (the Anvil Chopper)
         self.ho_forced = set()     # refs made from Halo Online's tags whatever the 360 or MCC have of the name
+        self.ho_chdt_spec = {}     # a variant's HUD -> what it needs beyond its base weapon's (ho_variant_weapon)
+        self.ho_appearance = set()  # tags drawn as Halo Online draws them (ho_appearance_ref)
+        if not hasattr(self, 'alias360'): self.alias360 = {}
         self.extra_forge_texts = {}   # Forge strings made here: name -> utf8 text per language
         self.forge_text_overrides = {}  # sandbox strings the donor has, with other text: name -> utf8 per language
         if os.environ.get('MCC_HO_TAGS'):
@@ -148,7 +151,11 @@ class Converter:
                                       os.environ.get('MCC_HO_STRINGS'),
                                       overlay=os.path.join(pak, 'tags_0.dat') if pak else None,
                                       overlay_names=os.path.join(pak, 'names_0.json') if pak else None)
-            self.ho_resources = hores.ResourceCache(os.path.join(pak, 'resources.dat')) if pak else None
+            # MCC_HO_EXTRACT=<ho_resources_extract.bin>: Halo Online's own resources the additions need (the Power
+            # Mauler's and the Anvil Chopper's models, the power variants' textures), copied out of its caches
+            ext = os.environ.get('MCC_HO_EXTRACT')
+            self.ho_resources = hores.Sources(hores.ResourceCache(os.path.join(pak, 'resources.dat')) if pak else None,
+                                              hores.ExtractCache(ext) if ext else None) if pak or ext else None
             if getattr(self, 'tfc', None) is None: self.tfc = tfconv.TagFileConverter(self, note)
             scen = [k for k in self.mcc.index if k[0] == 'scnr'][0]
             if scen in self.ho.index:
@@ -203,6 +210,13 @@ class Converter:
             if g in self.HO_VARIANT_SUBSTITUTED and ref not in self.S.where and ref in self.ho.index \
                     and (g == 'chdt' or not self.ho_own_resource(ref)):
                 base = self.ho_variant_base(ref)
+                if base is not None and g == 'chdt' and ref in self.ho_chdt_spec:
+                    # the base weapon's HUD with what the variant needs more (its zoom levels' scope, a battery)
+                    if ref not in self.origin:
+                        self.alias360[ref] = base
+                        self.add(ref, '360:' + self.S.where[base])
+                        note('Halo Online variant HUD from its base weapon\'s (360), changed', (ref[1], base[1]))
+                    return ref
                 if base is not None:
                     if ref not in self.origin: note('Halo Online variant tag as its base weapon\'s (360)', (ref[1], base[1]))
                     ref = base; g, n = ref
@@ -279,7 +293,7 @@ class Converter:
             path = [p for p in self.S.order if os.path.basename(p) == base + '.map'][0]
             src = [k for k in self.S.cache(path).index if k[0] == 'scnr'][0]
             scn = ('scnr', os.environ.get('MCC_BASE_NAME', src[1]))
-            self.alias360 = {scn: src}
+            self.alias360[scn] = src
             self.base_path = path
         self.scenario = scn
         self.sky_bitmaps = self.find_sky_bitmaps(scn) if not base else set()
@@ -482,6 +496,8 @@ class Converter:
                 self.playground_scenario(tree, os.environ['MCC_PLAYGROUND'])
             if ref in self.HO_VARIANT_MENUS and self.ho_variants_wanted():
                 self.ho_variant_menu(ref, tree)
+            if g == 'chdt' and ref in getattr(self, 'ho_chdt_spec', {}) and ref in self.alias360:
+                self.ho_variant_hud(ref, tree, self.ho_chdt_spec[ref])
             if g == 'bitm':
                 for k, hwt in enumerate(tree.get('HardwareTextures', [])):
                     if hwt['Gen3ResourceID'][0] in getattr(self.rb, 'unsplit', ()) and k < len(tree['Images']):
@@ -647,10 +663,15 @@ class Converter:
             tree = self.tfc.bitm(ref, tree)
         self.clear_undefined_blocks(ref, tree)
         self.ho_object_types(tree)
+        self.ho_versioned_fields(ref, tree)
+        if ref[0] == 'weap' and self.ho_variant_base(ref) is not None:
+            self.ho_variant_weapon(ref, tree)
         for rm in shaders.render_methods_in(tree):
             if any(pp['Template'] and pp['Template'] not in self.S.where and pp['Template'] in self.ho.index
                    for pp in rm['ShaderProperties']):
                 self.shaders.convert(ref, rm, origin='ho')
+        if ref in self.ho_appearance:
+            map_refs(tree, self.ho_appearance_ref)
         map_refs(tree, lambda r: self.want(r, 'ho'))
         if ref[0] == 'weap' and tree.get('FirstPerson'):
             self.ho_first_person(ref, tree)
@@ -686,8 +707,8 @@ class Converter:
             data = None
             if ptr:
                 page, _ = hores.pageable(tagdata, ptr)
-                if hores.location(page) == 'mods':
-                    data = self.ho_resources.get(page['Index'], page['UncompressedSize'])
+                if self.ho_resources.has(page):
+                    data = self.ho_resources.get(page)
             if data is None: ok = False; data = b''
             img['PixelDataOffset'], img['PixelDataSize'] = len(pix), len(data)
             pix += data
@@ -738,6 +759,160 @@ class Converter:
                         ('scn3', 'ui\\halox\\sandbox_ui\\sandbox_object_creation_menu'),
                         ('scn3', 'ui\\halox\\sandbox_ui\\sandbox_object_creation_menu_splitscreen')}
 
+    # DamageReportingType: Halo 3's and Halo Online's (TagTool, Damage/DamageReportingType.cs)
+    H3_DAMAGE_REPORTING = ('Guardians FallingDamage GenericCollision GenericMelee GenericExplosion Magnum PlasmaPistol '
+                           'Needler Mauler SMG PlasmaRifle BattleRifle Carbine Shotgun SniperRifle BeamRifle AssaultRifle '
+                           'Spiker FuelRodCannon MissilePod RocketLauncher SpartanLaser BruteShot Flamethrower SentinelGun '
+                           'EnergySword GravityHammer FragGrenade PlasmaGrenade SpikeGrenade FirebombGrenade Flag Bomb '
+                           'BombExplosion Ball MachinegunTurret PlasmaCannon PlasmaMortar PlasmaTurret Banshee Ghost '
+                           'Mongoose Scorpion ScorpionGunner Spectre SpectreGunner Warthog WarthogGunner '
+                           'WarthogGaussTurret Wraith WraithGunner Tank Chopper Hornet Mantis Prowler SentinelBeam '
+                           'SentinelRPG Teleporter Tripmine ElephantTurret').split()
+    HO_DAMAGE_REPORTING = ('GuardiansUnknown Guardians FallingDamage GenericCollision ArmorLockCrush GenericMelee '
+                           'GenericExplosion Magnum PlasmaPistol Needler Mauler SMG PlasmaRifle BattleRifle Carbine Shotgun '
+                           'SniperRifle BeamRifle AssaultRifle Spiker FuelRodCannon MissilePod RocketLauncher SpartanLaser '
+                           'BruteShot Flamethrower SentinelGun EnergySword GravityHammer FragGrenade PlasmaGrenade '
+                           'SpikeGrenade FirebombGrenade Flag Bomb BombExplosion Ball MachinegunTurret PlasmaCannon '
+                           'PlasmaMortar PlasmaTurret ShadeTurret Banshee Ghost Mongoose Scorpion ScorpionGunner Spectre '
+                           'SpectreGunner Warthog WarthogGunner WarthogGaussTurret Wraith WraithGunner Tank Chopper Hornet '
+                           'Mantis Prowler SentinelBeam SentinelRPG Teleporter Tripmine DMR').split()
+
+    def ho_versioned_fields(self, ref, tree):
+        """fields TagTool reads under a version's name, as the 360's layout names them (written by field name, a
+        Halo Online name left them 0): weapon flags (Halo Online dropped bit 27, the old dual-fire error code), barrel
+        flags (it dropped bit 13, fires locked projectiles), damage reporting types (Halo Online's enum has three more)"""
+        def damage(v):
+            name = self.HO_DAMAGE_REPORTING[v] if 0 <= v < len(self.HO_DAMAGE_REPORTING) else None
+            return self.H3_DAMAGE_REPORTING.index(name) if name in self.H3_DAMAGE_REPORTING else 2   # generic collision
+        def barrel(v):
+            out = v & 0x1fff
+            for a, b in ((13, 14), (14, 15), (15, 16), (19, 18)):
+                if v & (1 << a): out |= 1 << b
+            return out
+        st = [(None, tree)]
+        while st:
+            key, v = st.pop()
+            if isinstance(v, dict):
+                if set(v) == {'NewFlags'}:
+                    x = v.pop('NewFlags'); v['OldFlags'] = (x & 0x7ffffff) | ((x & ~0x7ffffff) << 1) & 0xffffffff
+                    continue
+                if set(v) == {'HaloOnline'}:
+                    x = v.pop('HaloOnline')
+                    if key == 'Flags': v['Halo3'] = barrel(x)
+                    elif key and key.endswith('DamageReportingType'): v['Halo3Retail'] = damage(x)
+                    else: note('Halo Online versioned field left as it is', (ref[0], key)); v['HaloOnline'] = x
+                    continue
+                st.extend((k, x) for k, x in v.items() if isinstance(x, (dict, list)))
+            elif isinstance(v, list):
+                st.extend((key, x) for x in v if isinstance(x, (dict, list)))
+
+    def ho_variant_weapon(self, ref, tree):
+        """a weapon variant against its base weapon (the 360's): its messages the base's (the pickup prompt and its
+        weapon glyph are the 360's strings; Halo Online's own are not in the map), the weapon type Halo Online added
+        (assault rifle, battle rifle, ...) none, and every sound or effect only Halo Online's files have the base's at
+        the same place (the SMG variants' firing effects); what its HUD needs beyond the base's"""
+        base = self.ho_variant_base(ref)
+        c = self.S.cache(self.S.where[base])
+        b = c.read_tag(c.index[base])
+        for k in b:
+            if k.endswith('Message') and isinstance(b[k], str): tree[k] = b[k]
+        if tree.get('WeaponType', 0) > 7: tree['WeaponType'] = 0
+        wf, bf = tree.get('WeaponFlags'), b.get('WeaponFlags')
+        if isinstance(wf, dict) and isinstance(bf, dict) and 'OldFlags' in wf:
+            wf['OldFlags'] |= bf.get('OldFlags', 0) & (1 << 27)     # the old dual-fire error code: Halo Online has none
+        for tr in tree.get('Triggers', []):
+            # Halo Online's ROF battle rifle: latch-rocketlauncher with no tracking, its primary barrel automatic, its
+            # secondary the burst; Halo 3's latch-rocketlauncher fires a player's primary barrel only on a release
+            # before tracking ends (held, nothing), its latch-zoom the primary unzoomed and the secondary zoomed, as
+            # Halo Online's rifle fires (automatic, the burst zoomed in)
+            if tr.get('Behavior') == 5 and not tree.get('TrackingType'):
+                tr['Behavior'] = 4; note('weapon variant trigger latch-rocketlauncher as latch-zoom', ref[1])
+        filled = []
+        def is_ref(x): return isinstance(x, tuple) and len(x) == 2 and isinstance(x[0], str) and len(x[0]) == 4
+        def fill(v, bv, path):
+            if isinstance(v, dict) and isinstance(bv, dict):
+                for k in v:
+                    if k not in bv: continue
+                    x = v[k]
+                    if is_ref(x) and x[0] in ('snd!', 'lsnd', 'effe') and x not in self.S.where \
+                            and self.ho_variant_base(x) is None and is_ref(bv[k]) and bv[k][0] == x[0]:
+                        v[k] = bv[k]; filled.append((path + '.' + k, x[1]))
+                    else:
+                        fill(x, bv[k], path + '.' + k)
+            elif isinstance(v, list) and isinstance(bv, list) and bv:
+                for i, x in enumerate(v): fill(x, bv[min(i, len(bv) - 1)], path + '[%d]' % i)
+        fill(tree, b, '')
+        if tree.get('MagnificationLevels') and any(tree.get(k) and tuple(tree[k]) not in self.S.where
+                                                   for k in ('ZoomInSound', 'ZoomOutSound')):
+            # zoom sounds of a variant that zooms where its base does not (the SMG's): the battle rifle's
+            br = ('weap', 'objects\\weapons\\rifle\\battle_rifle\\battle_rifle')
+            cb = self.S.cache(self.S.where[br]); brt = cb.read_tag(cb.index[br])
+            for k in ('ZoomInSound', 'ZoomOutSound'):
+                if tree.get(k) and tuple(tree[k]) not in self.S.where: tree[k] = brt.get(k); filled.append((k, 'battle rifle'))
+        for p, n in filled: note('weapon variant sound or effect as its base weapon\'s', (ref[1], p, n))
+        # the base's looping firing sounds (the SMG's: its firing effect has no sound, the loops play while it fires),
+        # where the variant had a firing sound of its own in a firing effect only Halo Online has
+        have = {a['Type'] for a in tree.get('Attachments', []) if a.get('Type')}
+        loops = [a for a in b.get('Attachments', []) if a.get('Type') and a['Type'][0] == 'lsnd' and a['Type'] not in have]
+        exports = {f.get('ExportName') for f in tree.get('Functions', [])}
+        if loops and not any(a['Type'][0] in ('lsnd', 'snd!') for a in tree.get('Attachments', [])) \
+                and all(a.get('PrimaryScale', '') in exports or not a.get('PrimaryScale') for a in loops):
+            tree.setdefault('Attachments', []).extend(copy.deepcopy(a) for a in loops)
+            note('weapon variant firing sound loops as its base weapon\'s', (ref[1], len(loops)))
+        hud = tree.get('HudInterface')
+        if hud:
+            spec = {'zoom': (tree.get('MagnificationLevels', 0), b.get('MagnificationLevels', 0)),
+                    'battery': not tree.get('Magazines') and bool(b.get('Magazines'))}
+            if spec['zoom'][0] > spec['zoom'][1] or spec['battery']:
+                self.ho_chdt_spec[tuple(hud)] = spec
+        self.ho_variant_base_tree = b
+
+    def ho_variant_hud(self, ref, t, spec):
+        """a variant's HUD (the base weapon's, 360): the battle rifle's scope for a variant that zooms where its base
+        does not (the SMG's), the scope at a second zoom level when the variant has one (the carbine's), and for a
+        variant with a battery in place of a magazine (the carbine's) the plasma rifle's battery meter and its warnings
+        with the base's weapon outline; runtime widget indices counted again"""
+        def chdt360(name):
+            r = ('chdt', name); cc = self.S.cache(self.S.where[r])
+            return cc.read_tag(cc.index[r])
+        sd = lambda w: (w.get('StateData') or [{}])[0]
+        zoom_only = lambda f: bool(f) and not f & 1
+        widgets = lambda coll: coll.get('BitmapWidgets', []) + coll.get('TextWidgets', [])
+        is_scope = lambda coll: zoom_only(sd(coll).get('UnitZoomFlags', 0)) or (widgets(coll) and all(
+            zoom_only(sd(w).get('UnitZoomFlags', 0)) for w in widgets(coll)))
+        vz, bz = spec['zoom']
+        colls = t['HudWidgets']
+        if vz > bz and bz == 0:
+            br = chdt360('ui\\chud\\battle_rifle')
+            colls.extend(copy.deepcopy(c) for c in br['HudWidgets'] if is_scope(c))
+            note('variant HUD: the battle rifle\'s scope added', ref[1])
+        if vz >= 2:
+            for coll in colls:
+                for w in [coll] + widgets(coll):
+                    for d in w.get('StateData') or []:
+                        f = d.get('UnitZoomFlags', 0)
+                        if zoom_only(f) and f & 2: d['UnitZoomFlags'] = f | 4
+            note('variant HUD: scope at the second zoom level', ref[1])
+        if spec['battery']:
+            pr = chdt360('ui\\chud\\plasma_rifle')
+            outline = next((b for c in colls for b in c.get('BitmapWidgets', []) if b['Name'] == 'scematic'), None)
+            keep = [c for c in colls if c['Name'] not in ('ammo_area', 'ammo_area_left', 'ammo_area_right', 'backpack',
+                                                          'warning_flashes_spartan', 'warning_flashes_elite',
+                                                          'warning_flash_spartan', 'warning_flash_elite')]
+            add = [copy.deepcopy(c) for c in pr['HudWidgets'] if c['Name'] not in ('crosshair',)]
+            for c in add:
+                for b in c.get('BitmapWidgets', []):
+                    if b['Name'] == 'scematic' and outline is not None:
+                        b['Bitmap'] = outline['Bitmap']; b['BitmapSequenceIndex'] = outline['BitmapSequenceIndex']
+                        for k in ('BitmapSpriteIndex',):
+                            if k in outline: b[k] = outline[k]
+            t['HudWidgets'] = colls = keep + add
+            note('variant HUD: the plasma rifle\'s battery meter', ref[1])
+        n = 0
+        for coll in colls:
+            for b in coll.get('BitmapWidgets', []): b['RuntimeWidgetIndex'] = n; n += 1
+            for x in coll.get('TextWidgets', []): x['WidgetIndex'] = n; n += 1
+
     def ho_first_person(self, ref, tree):
         """a weapon variant's first person: an entry left without a model (Halo Online's own Elite model) takes the
         first's (the mod package's, as the 360's weapons give both the same model); animations Halo Online alone has
@@ -752,16 +927,43 @@ class Converter:
         for k, f in enumerate(fps):
             if not f.get('FirstPersonModel') and first:
                 f['FirstPersonModel'] = first; note('weapon variant first-person model as its first', (ref[1], k))
+            elif not f.get('FirstPersonModel') and k < len(bfp) and bfp[k].get('FirstPersonModel'):
+                # none of its own (Halo Online's Power Mauler's is in Halo Online's files): the base weapon's
+                f['FirstPersonModel'] = self.want(tuple(bfp[k]['FirstPersonModel']), '360:' + self.S.where[base])
+                note('weapon variant first-person model as its base weapon\'s', (ref[1], k))
             if not f.get('FirstPersonAnimations') and k < len(bfp) and bfp[k].get('FirstPersonAnimations'):
                 f['FirstPersonAnimations'] = self.want(tuple(bfp[k]['FirstPersonAnimations']), '360:' + self.S.where[base])
                 note('weapon variant first-person animations as its base weapon\'s', (ref[1], k))
+
+    def ho_appearance_ref(self, r):
+        """a reference of a tag drawn as Halo Online draws it (the Power Mauler, the Anvil Chopper, with Halo Online's
+        own resources copied out, MCC_HO_EXTRACT): its model, render model, shaders and textures Halo Online's, under
+        their own name or, where the 360 or MCC has the name (Halo 3's Mauler and Chopper models), the name + _ho"""
+        if r is None or r not in self.ho.index: return r
+        g = r[0]
+        if g in ('mode', 'bitm'):
+            ok = self.ho_own_resource(r)
+        elif g == 'hlmt':
+            m = self.ho.read_tag(self.ho.index[r]).get('RenderModel')
+            ok = bool(m) and tuple(m) in self.ho.index and self.ho_own_resource(tuple(m))
+        elif g.startswith('rm') and g not in ('rmt2', 'rmdf', 'rmop'):
+            ok = True
+        else:
+            return r
+        if not ok: return r
+        new = r if r not in self.S.where and r not in self.mcc.index else (g, r[1] + '_ho')
+        if new != r: self.ho_alias[new] = r
+        self.ho_forced.add(new); self.ho_appearance.add(new)
+        if new not in self.origin:
+            self.add(new, 'ho'); note('Halo Online appearance', new[1])
+        return new
 
     def ho_own_resource(self, ref):
         """whether a Halo Online tag comes from the mod package with what it needs: a model or bitmap its resource in
         the package's own resources, any other tag the package's"""
         i = self.ho.index.get(ref)
-        if i is None or self.ho_resources is None or not getattr(self.ho.tags[i], 'overlaid', False): return False
-        if ref[0] not in ('mode', 'bitm'): return True
+        if i is None or self.ho_resources is None: return False
+        if ref[0] not in ('mode', 'bitm'): return getattr(self.ho.tags[i], 'overlaid', False)
         if not hasattr(self, '_ho_own'): self._ho_own = {}
         if ref not in self._ho_own:
             import hores
@@ -770,7 +972,7 @@ class Converter:
                     [h.get('HaloOnlinePageableResource') for h in tree.get('HardwareTextures', [])])
             data = self.ho.data(i)
             for p in ptrs:
-                if not p or hores.location(hores.pageable(data, p)[0]) != 'mods': ok = False
+                if not p or not self.ho_resources.has(hores.pageable(data, p)[0]): ok = False
             self._ho_own[ref] = ok and bool(ptrs)
         return self._ho_own[ref]
 
@@ -794,6 +996,7 @@ class Converter:
             self.extra_forge_texts[sid] = [text.encode('utf8')] * forgetext.LANGS
             if ref not in self.origin: self.add(ref, 'ho')
             self.ho_forced.add(ref)
+            if 'excavator' in tag: self.ho_appearance.add(ref)    # the Power Mauler: Halo Online's own model
         note('Forge weapon variants added', sum(1 for e in weapons if e.get('Unknown') == 1))
         vehicles = t.setdefault('SandboxVehicles', [])
         for src, tag, base, sid, text in self.HO_VEHICLES:
@@ -807,6 +1010,7 @@ class Converter:
             self.extra_forge_texts[sid] = [text.encode('utf8')] * forgetext.LANGS
             if ref not in self.origin: self.add(ref, 'ho')
             self.ho_forced.add(ref)
+            if 'chopper' in tag: self.ho_appearance.add(ref)    # the Anvil Chopper: Halo Online's own model
             note('Forge vehicle added (Halo Online)', (text, tag))
         if any(e.get('Unknown') == 1 for e in weapons):
             self.ho_variant_category_texts()
@@ -816,11 +1020,15 @@ class Converter:
             fx, fy = math.cos(yaw), math.sin(yaw)
             objs = [('weap', w[0]) for w in self.HO_WEAPON_VARIANTS] + [e['Object'] for e in vehicles
                                                                         if e['Object'] in self.ho_forced]
+            only = os.environ.get('MCC_TEST_ONLY')
+            if only: objs = [o for o in objs if only in o[1]]
             for k, ref in enumerate(objs):
                 block, pal = ('Weapons', 'WeaponPalette') if ref[0] == 'weap' else ('Vehicles', 'VehiclePalette')
                 if not t.get(block): continue
                 palette = t[pal]; palette.append(dict(palette[0], Object=ref))
-                if ref[0] == 'weap':
+                if ref[0] == 'weap' and only:
+                    fwd, lat = 0.6, 0.0
+                elif ref[0] == 'weap':
                     fwd, lat = 2.2 + 1.3 * (k // 11), -2.25 + 0.45 * (k % 11)
                 else:
                     fwd, lat = 13.0, -5.0 + 10.0 * (k - len(self.HO_WEAPON_VARIANTS))
