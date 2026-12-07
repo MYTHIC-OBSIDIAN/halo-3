@@ -21,6 +21,10 @@ public:
     virtual void initialize_datasource();
     virtual bool handle_controller_input_message(const c_controller_input_message *message);
     virtual void submenu_invoked(c_gui_list_widget *list_widget);
+#if !defined(_XBOX) || defined(__clang__)
+    virtual void reload_assets();
+    virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
+#endif
 
 protected:
     virtual bool controller_event_should_go_to_parent(const c_controller_input_message *) { return false; }

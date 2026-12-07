@@ -156,6 +156,278 @@ private:
     long m_display_group;
     int m_kbm_category;
 };
+
+extern long g_port_list_extra_rows, g_port_list_extra_rows_name; // tu/interfacelibxbox/c_gui_widget.cpp
+static void pc_controls_add_scroll_indicators(c_gui_list_widget *list);
+
+// A retail settings pane's list with a PC settings category's rows before (Voice Communication: Microphone) or after
+// (Screen Settings: display, graphics, HUD, Reset PC Defaults) the tag's rows. A PC row names itself, its current value
+// and hint by private string ids (PORT_PANE_ROW_*: category << 16 | row) the pane resolves (pc_pane_row_string); it opens
+// no submenu: A steps it forward, Left / Right step it (pc_pane_row_input).
+class c_pc_pane_rows_data : public c_gui_tag_datasource
+{
+public:
+    c_pc_pane_rows_data(const c_gui_tag_datasource &source, int category, bool first) :
+        c_gui_tag_datasource(source),
+        m_native_count(c_gui_tag_datasource::get_current_item_count_internal()),
+        m_display_group(NONE),
+        m_category(category),
+        m_rows(port_settings_row_count(category)),
+        m_first(first)
+    {
+        port_settings_prepare(category);
+        for (long i = 0; i < m_native_count && m_display_group == NONE; ++i)
+            if (!c_gui_tag_datasource::get_string_id_value(i, k_display_group_column, &m_display_group))
+                m_display_group = NONE;
+    }
+
+    virtual long get_current_item_count_internal()
+    {
+        return m_native_count + m_rows;
+    }
+
+    virtual bool get_string_id_value(long element, long column, long *value)
+    {
+        const long row = pc_row(element);
+        if (row == NONE)
+            return native_ok(element) && c_gui_tag_datasource::get_string_id_value(native(element), column, value);
+        const long id = (long)(m_category << 16) + row;
+        if (column == _string_id_name || column == _start_menu_string_display_name)
+            *value = PORT_PANE_ROW_TITLE_ID + id;
+        else if (column == _string_id_description)
+            *value = PORT_PANE_ROW_HINT_ID + id;
+        else if (column == k_display_group_column && m_display_group != NONE)
+            *value = m_display_group;
+        else
+            return false;
+        return true;
+    }
+
+    virtual bool get_integer_value(long element, long column, long *value)
+    {
+        return pc_row(element) == NONE && native_ok(element) &&
+            c_gui_tag_datasource::get_integer_value(native(element), column, value);
+    }
+
+    virtual bool get_text_value(long element, long column, c_static_wchar_string<1024> *buffer)
+    {
+        return pc_row(element) == NONE && native_ok(element) &&
+            c_gui_tag_datasource::get_text_value(native(element), column, buffer);
+    }
+
+    virtual bool get_element(long element, void *buffer, long size)
+    {
+        return pc_row(element) == NONE && native_ok(element) &&
+            c_gui_tag_datasource::get_element(native(element), buffer, size);
+    }
+
+    virtual bool get_invoked_control(long element, long *control)
+    {
+        return pc_row(element) == NONE && native_ok(element) &&
+            c_gui_tag_datasource::get_invoked_control(native(element), control);
+    }
+
+private:
+    long pc_row(long element) const
+    {
+        if (element < 0)
+            return NONE;
+        const long row = m_first ? element : element - m_native_count;
+        return row >= 0 && row < m_rows ? row : NONE;
+    }
+    long native(long element) const { return m_first ? element - m_rows : element; }
+    bool native_ok(long element) const { return native(element) >= 0 && native(element) < m_native_count; }
+
+    enum { k_display_group_column = 0x10012 };
+    long m_native_count;
+    long m_display_group;
+    int m_category;
+    long m_rows;
+    bool m_first;
+};
+
+// The screen's 0x1010f datasource (the start_menu_items list's rows) given the category's PC rows.
+void pc_pane_add_rows(c_gui_screen_widget *screen, int category, bool first)
+{
+    long index = NONE;
+    c_gui_data *data = screen->get_data(_start_menu_string_start_menu_game_items, &index);
+    if (!data || index == NONE)
+        return;
+    c_gui_tag_datasource *tag = static_cast<c_gui_tag_datasource *>(data);
+    void *memory = user_interface_malloc_tracked(sizeof(c_pc_pane_rows_data), 0, 0);
+    if (!memory)
+        return;
+    screen->m_datasource[index] = new (memory) c_pc_pane_rows_data(*tag, category, first);
+    tag->dispose();
+    tag->~c_gui_tag_datasource();
+    user_interface_free(tag);
+}
+
+static bool pc_pane_row_of(long name, long base, int *category, int *row)
+{
+    if (name < base || name >= base + 0x01000000)
+        return false;
+    *category = (int)((name - base) >> 16);
+    *row = (int)((name - base) & 0xffff);
+    return true;
+}
+
+// The value / description the sidebar proxies answer for a PC row (by its name).
+bool pc_pane_row_value(c_gui_data *base, long element, long value_name, long *value)
+{
+    long name = NONE;
+    int category, row;
+    if (element == NONE || !base || !base->get_string_id_value(element, _string_id_name, &name) ||
+        !pc_pane_row_of(name, PORT_PANE_ROW_TITLE_ID, &category, &row))
+        return false;
+    if (value_name == _string_id_value)
+        *value = PORT_PANE_ROW_VALUE_ID + (name - PORT_PANE_ROW_TITLE_ID);
+    else if (value_name == _string_id_description)
+        *value = PORT_PANE_ROW_HINT_ID + (name - PORT_PANE_ROW_TITLE_ID);
+    else
+        return false;
+    return true;
+}
+
+// Upper case as the retail rows are, but for an x between digits (1920x1080).
+static void pc_pane_upper(char *text)
+{
+    for (char *c = text; *c; ++c)
+    {
+        if (*c == 'x' && c > text && c[-1] >= '0' && c[-1] <= '9' && c[1] >= '0' && c[1] <= '9')
+            continue;
+        if (*c >= 'a' && *c <= 'z')
+            *c = (char)(*c - 'a' + 'A');
+    }
+}
+
+bool pc_pane_row_string(long id, c_static_wchar_string<1024> *text)
+{
+    int category, row;
+    const char *field = 0;
+    port_settings_row item;
+    if (pc_pane_row_of(id, PORT_PANE_ROW_TITLE_ID, &category, &row))
+    {
+        if (!port_settings_read(category, row, 0, 0, 0, &item))
+            return false;
+        pc_pane_upper(item.text);
+        field = item.text;
+    }
+    else if (pc_pane_row_of(id, PORT_PANE_ROW_VALUE_ID, &category, &row))
+    {
+        if (!port_settings_read(category, row, 0, 0, 0, &item))
+            return false;
+        pc_pane_upper(item.detail);
+        field = item.detail;
+    }
+    else if (pc_pane_row_of(id, PORT_PANE_ROW_HINT_ID, &category, &row))
+    {
+        if (!port_settings_read(category, row, 0, 0, 0, &item))
+            return false;
+        field = item.hint;
+    }
+    if (!field)
+        return false;
+    ascii_string_to_wchar_string(field, text->m_string, 1024, 0);
+    return true;
+}
+
+// The focused start_menu_items row's PC category and row, if it is one.
+static bool pc_pane_focused_row(c_gui_screen_widget *screen, int *category, int *row)
+{
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_data *data = list ? list->get_data() : 0;
+    if (!data || !list->within_focus_chain())
+        return false;
+    long name = NONE;
+    return data->get_string_id_value(list->get_focused_element_handle(), _string_id_name, &name) &&
+        pc_pane_row_of(name, PORT_PANE_ROW_TITLE_ID, category, row);
+}
+
+// A (forward) and Left / Right on a PC row.
+bool pc_pane_row_input(c_gui_screen_widget *screen, const c_controller_input_message *message)
+{
+    const long type = message->get_event_type();
+    int step = 0;
+    if (type == _event_type_tab_left)
+        step = -1;
+    else if (type == _event_type_tab_right)
+        step = 1;
+    else if (type == _event_type_button_press && message->get_component() == 0) // A
+        step = 1;
+    int category, row;
+    if (!step || !pc_pane_focused_row(screen, &category, &row))
+        return false;
+    port_settings_row item;
+    if (port_settings_read(category, row, 0, 0, 0, &item) && item.id == PORT_ROW_RESET &&
+        type != _event_type_button_press)
+        return true; // Reset PC Defaults only on A
+    port_settings_change(category, row, step);
+    return true;
+}
+
+// Rows a list shows beyond its definition's in the Screen Settings and Game Controls panes (as the Mouse & Keyboard
+// pane does on the Game Controls screen: port/probe/extra/start_menu_pc_settings.cpp), the description moved under
+// them as far.
+enum { k_pc_pane_extra_rows = 4 };
+
+void pc_pane_move_description(c_start_menu_pane_screen_widget *screen)
+{
+    static c_gui_widget *s_moved;
+    static float s_moved_y0;
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_group_widget *group =
+        screen->m_current_display_group_widgets[c_start_menu_pane_screen_widget::_display_group_type_group];
+    if (!list || !group)
+        return;
+    c_gui_widget *help = gui_widget_find_child_by_name(group, _gui_text_widget);
+    if (!help)
+        return;
+    const real_rectangle2d *first = 0, *second = 0;
+    long count = 0;
+    for (c_gui_widget *item = list->get_children(); item; item = item->get_next())
+    {
+        if (item->get_type() != _gui_list_item_widget)
+            continue;
+        const real_rectangle2d *bounds = &item->get_core_definition()->authored_bounds;
+        if (count == 0)
+            first = bounds;
+        else if (count == 1)
+            second = bounds;
+        count++;
+    }
+    if (count <= k_pc_pane_extra_rows + 1 || !first || !second)
+        return;
+    const float step = second->y0 - first->y0;
+    // only a description under the tag's rows (where the extra rows go), not a group's other text
+    if (help->get_core_definition()->authored_bounds.y0 < first->y0 + step * (float)(count - k_pc_pane_extra_rows - 1))
+        return;
+    s_runtime_core_widget_definition *core = help->get_core_definition();
+    real_rectangle2d &bounds = core->authored_bounds;
+    if (step <= 0.0f || (help == s_moved && bounds.y0 == s_moved_y0))
+        return; // already moved
+    // a description already under the extra rows (moved for a screen that was since disposed) stays
+    const float list_bottom = first->y0 + step * (float)count;
+    if (bounds.y0 >= list_bottom)
+        return;
+    const float shift = step * (float)k_pc_pane_extra_rows;
+    bounds.y0 += shift;
+    bounds.y1 += shift;
+    s_moved = help;
+    s_moved_y0 = bounds.y0;
+    core->current_bounds = bounds;
+    scale_and_position_rectangle_for_display_resolution(_gui_text_widget, &core->current_bounds,
+        static_cast<e_widget_anchoring>(core->unknown));
+}
+
+void pc_pane_reload_with_extra_rows(c_gui_screen_widget *screen)
+{
+    g_port_list_extra_rows = k_pc_pane_extra_rows;
+    g_port_list_extra_rows_name = _start_menu_string_start_menu_items;
+    screen->c_gui_screen_widget::reload_assets();
+    g_port_list_extra_rows = 0;
+    g_port_list_extra_rows_name = -1;
+}
 #endif
 
 typedef bool (*t_magic_string_callback)(void *context, wchar_t *output, long capacity);
@@ -532,6 +804,8 @@ void c_settings_controls_sidebar_items_datasource::get_column_names(long *const 
 #if !defined(_XBOX) || defined(__clang__)
 static void pc_controls_add_scroll_indicators(c_gui_list_widget *list)
 {
+    if (list->get_more_items_preceeding_indicator() || list->get_more_items_following_indicator())
+        return;
     // The Emblem picker has Start Menu's vertical scroll arrow art and animations.
     const s_tag_block *groups = port_get_screen_widget_groups(_start_menu_string_start_menu_settings_appearance_emblem);
     if (!groups)
@@ -578,6 +852,14 @@ static void pc_controls_add_scroll_indicators(c_gui_list_widget *list)
             return;
         }
     }
+}
+
+// Scroll arrows for a pane whose start_menu_items list has more rows than it shows.
+void pc_pane_add_scroll_indicators(c_gui_screen_widget *screen)
+{
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    if (list && list->get_data() && list->get_data()->get_current_item_count() > list->get_item_count(false))
+        pc_controls_add_scroll_indicators(list);
 }
 #endif
 
@@ -660,9 +942,15 @@ bool c_start_menu_settings_controls::get_string_by_string_id(long id, c_static_w
     return c_gui_screen_widget::get_string_by_string_id(id, text);
 }
 
+void c_start_menu_settings_controls::reload_assets()
+{
+    pc_pane_reload_with_extra_rows(this);
+}
+
 void c_start_menu_settings_controls::update(unsigned long current_milliseconds)
 {
     c_start_menu_pane_screen_widget::update(current_milliseconds);
+    pc_pane_move_description(this);
     c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
     c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group];
     long hint = NONE;
@@ -755,6 +1043,10 @@ void c_settings_voice_sidebar_items_datasource::get_column_names(long *const col
 // @address 0x4bd600 ?get_string_id_value@c_settings_voice_sidebar_items_datasource@@UAA_NJJPAJ@Z
 bool c_settings_voice_sidebar_items_datasource::get_string_id_value(long element, long value_name, long *value)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (pc_pane_row_value(m_base_datasource, element, value_name, value))
+        return true;
+#endif
     bool result = false;
     if (element != -1 && (value_name == _string_id_value || value_name == _string_id_description))
     {
@@ -880,9 +1172,29 @@ void c_start_menu_settings_display::update_pending_value()
 
 // 0x4bed78
 // @address 0x4bed78 ?update@c_start_menu_settings_display@@UAAXK@Z
+#if !defined(_XBOX) || defined(__clang__)
+void c_start_menu_settings_display::reload_assets()
+{
+    pc_pane_reload_with_extra_rows(this);
+}
+
+bool c_start_menu_settings_display::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
+{
+    return pc_pane_row_string(id, text) || c_gui_screen_widget::get_string_by_string_id(id, text);
+}
+
+bool c_start_menu_settings_voice::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
+{
+    return pc_pane_row_string(id, text) || c_gui_screen_widget::get_string_by_string_id(id, text);
+}
+#endif
+
 void c_start_menu_settings_display::update(unsigned long current_milliseconds)
 {
     c_start_menu_pane_screen_widget::update(current_milliseconds);
+#if !defined(_XBOX) || defined(__clang__)
+    pc_pane_move_description(this);
+#endif
     if (!m_suppress_focus)
     {
         c_gui_widget *focused = m_focused_widget;
@@ -1057,6 +1369,9 @@ void c_start_menu_settings_film_autosave::initialize_datasource()
 void c_start_menu_settings_voice::initialize_datasource()
 {
     c_gui_screen_widget::initialize_datasource();
+#if !defined(_XBOX) || defined(__clang__)
+    pc_pane_add_rows(this, PORT_SETTINGS_CATEGORY_VOICE, true); // Microphone first
+#endif
     e_controller_index controller = get_any_responding_controller();
     if ((unsigned int)controller <= 3 && controller_get(controller)->in_use())
     {
@@ -1073,6 +1388,9 @@ void c_start_menu_settings_voice::initialize_datasource()
                 {
                     m_datasource[m_datasource_count] = datasource;
                     m_datasource_count++;
+#if !defined(_XBOX) || defined(__clang__)
+                    pc_pane_add_scroll_indicators(this);
+#endif
                     return;
                 }
                 datasource->~c_settings_voice_sidebar_items_datasource();
@@ -1121,6 +1439,10 @@ void c_start_menu_settings_film_autosave::submenu_invoked(c_gui_list_widget *lis
 // @address 0x4bdae8 ?handle_controller_input_message@c_start_menu_settings_voice@@UAA_NPBVc_controller_input_message@@@Z
 bool c_start_menu_settings_voice::handle_controller_input_message(const c_controller_input_message *message)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (pc_pane_row_input(this, message))
+        return true;
+#endif
     bool handled = false;
     c_gui_widget *focused;
     c_gui_list_widget *list;
@@ -1381,6 +1703,10 @@ static __forceinline void start_menu_settings_controls_apply_lock(long value)
 // @address 0x4bee58 ?handle_controller_input_message@c_start_menu_settings_display@@UAA_NPBVc_controller_input_message@@@Z
 bool c_start_menu_settings_display::handle_controller_input_message(const c_controller_input_message *message)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    if (pc_pane_row_input(this, message))
+        return true;
+#endif
     bool handled = false;
     c_gui_widget *focused;
     c_gui_list_widget *list;
