@@ -146,6 +146,7 @@ public:
     virtual void submenu_invoked(c_gui_list_widget *list_widget);
 #if !defined(_XBOX) || defined(__clang__)
     virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
+    virtual void update_render_state(unsigned long current_milliseconds);
 #endif
 
 protected:

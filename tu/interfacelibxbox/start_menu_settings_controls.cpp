@@ -417,6 +417,91 @@ bool pc_pane_row_input(c_gui_screen_widget *screen, const c_controller_input_mes
     return true;
 }
 
+// A PC row that cannot change now (a launch option set it; the shader pack with one pack installed) greyed as the Mouse &
+// Keyboard page greys one: its texts disabled. A list item is recycled as the list scrolls: one that greyed a PC row
+// and now shows a retail row is enabled again.
+static c_gui_widget *s_pc_dimmed_items[32];
+
+static bool pc_pane_forget_dimmed(c_gui_widget *item, bool remember)
+{
+    for (int i = 0; i < 32; ++i)
+        if (s_pc_dimmed_items[i] == item)
+        {
+            if (!remember)
+                s_pc_dimmed_items[i] = 0;
+            return true;
+        }
+    if (remember)
+        for (int i = 0; i < 32; ++i)
+            if (!s_pc_dimmed_items[i])
+            {
+                s_pc_dimmed_items[i] = item;
+                break;
+            }
+    return false;
+}
+
+void pc_pane_dim_rows(c_gui_screen_widget *screen)
+{
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_data *data = list ? list->get_data() : 0;
+    if (!data)
+        return;
+    for (c_gui_widget *child = list->get_children(); child; child = child->get_next())
+    {
+        if (child->get_type() != _gui_list_item_widget)
+            continue;
+        c_gui_list_item_widget *item = static_cast<c_gui_list_item_widget *>(child);
+        long name = NONE;
+        int category, row;
+        port_settings_row setting;
+        bool enabled;
+        if (data->get_string_id_value(item->get_element_handle(), _string_id_name, &name) &&
+            pc_pane_row_of(name, PORT_PANE_ROW_TITLE_ID, &category, &row) &&
+            port_settings_read(category, row, 0, 0, 0, &setting))
+        {
+            enabled = setting.enabled != 0;
+            pc_pane_forget_dimmed(item, !enabled);
+        }
+        else
+        {
+            if (!pc_pane_forget_dimmed(item, false))
+                continue; // a retail row this never greyed
+            enabled = true;
+        }
+        for (c_gui_widget *text = item->get_children(); text; text = text->get_next())
+            if (text->get_type() == _gui_text_widget && text->get_enabled() != enabled)
+                text->set_enabled(enabled);
+    }
+}
+
+// The skins give a disabled tint only to a row's name: its value takes the name's colour (as on Mouse & Keyboard).
+void pc_pane_tint_values(c_gui_screen_widget *screen)
+{
+    c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
+    if (!list)
+        return;
+    for (c_gui_widget *item = list->get_children(); item; item = item->get_next())
+    {
+        if (item->get_type() != _gui_list_item_widget)
+            continue;
+        c_gui_text_widget *label = 0, *value = 0;
+        for (c_gui_widget *child = item->get_children(); child; child = child->get_next())
+        {
+            if (child->get_type() != _gui_text_widget || child->get_enabled())
+                continue;
+            c_gui_text_widget *text = static_cast<c_gui_text_widget *>(child);
+            if (text->definition.string_list == _string_id_name ||
+                text->definition.string_list == _start_menu_string_display_name)
+                label = text;
+            else if (text->definition.string_list == _string_id_value)
+                value = text;
+        }
+        if (label && value)
+            value->get_animated_state()->color = label->get_animated_state()->color;
+    }
+}
+
 // Rows a list shows beyond its definition's in the Screen Settings and Game Controls panes (as the Mouse & Keyboard
 // pane does on the Game Controls screen: port/probe/extra/start_menu_pc_settings.cpp), the description moved under
 // them as far.
@@ -1191,6 +1276,9 @@ void c_start_menu_settings_voice::submenu_invoked(c_gui_list_widget *list_widget
 void c_start_menu_settings_voice::update(unsigned long current_milliseconds)
 {
     c_start_menu_pane_screen_widget::update(current_milliseconds);
+#if !defined(_XBOX) || defined(__clang__)
+    pc_pane_dim_rows(this);
+#endif
     c_player_profile_interface *profile = (c_player_profile_interface *)controller_get(
         get_any_responding_controller())
                                                         ->get_player_profile_interface();
@@ -1241,6 +1329,18 @@ bool c_start_menu_settings_voice::get_string_by_string_id(long id, c_static_wcha
 {
     return pc_pane_row_string(id, text) || c_gui_screen_widget::get_string_by_string_id(id, text);
 }
+
+void c_start_menu_settings_display::update_render_state(unsigned long current_milliseconds)
+{
+    c_start_menu_pane_screen_widget::update_render_state(current_milliseconds);
+    pc_pane_tint_values(this);
+}
+
+void c_start_menu_settings_voice::update_render_state(unsigned long current_milliseconds)
+{
+    c_start_menu_pane_screen_widget::update_render_state(current_milliseconds);
+    pc_pane_tint_values(this);
+}
 #endif
 
 void c_start_menu_settings_display::update(unsigned long current_milliseconds)
@@ -1248,6 +1348,7 @@ void c_start_menu_settings_display::update(unsigned long current_milliseconds)
     c_start_menu_pane_screen_widget::update(current_milliseconds);
 #if !defined(_XBOX) || defined(__clang__)
     pc_pane_move_description(this, true);
+    pc_pane_dim_rows(this);
     // The focused row's pictures (Brightness: the reference image) over the PC rows now under them: drawn after the
     // list (a bitmap's depth bias; the window manager sorts equal depths by it).
     if (c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group])
