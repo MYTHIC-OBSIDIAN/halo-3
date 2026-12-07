@@ -99,7 +99,7 @@ bool pc_pane_row_value(c_gui_data *base, long element, long value_name, long *va
 bool pc_pane_row_string(long id, c_static_wchar_string<1024> *text);
 bool pc_pane_row_input(c_gui_screen_widget *screen, const c_controller_input_message *message);
 void pc_pane_reload_with_extra_rows(c_gui_screen_widget *screen);
-void pc_pane_move_description(c_start_menu_pane_screen_widget *screen);
+void pc_pane_move_description(c_start_menu_pane_screen_widget *screen, bool from_among_rows);
 void pc_pane_add_scroll_indicators(c_gui_screen_widget *screen);
 #endif
 

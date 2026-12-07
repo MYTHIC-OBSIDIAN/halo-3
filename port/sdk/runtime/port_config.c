@@ -123,7 +123,7 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_audio, "microphone", "HALO3_MIC_DEVICE", k_kind_text, 1, 0, 0, 0, "off",
       "voice chat microphone: off (disabled), default (system default microphone), or a capture device name/ID" },
     { k_section_network, "lan", "HALO3_LAN", k_kind_flag, 0, 0, 0, 0, "1",
-      "System Link (LAN) play: 1 on, 0 off" },
+      "System Link (LAN) play: always on (this setting is no longer read)" },
     { k_section_network, "lan_port", "HALO3_LAN_PORT", k_kind_number, 0, 1, 65535, 0, "3074",
       "the first UDP port System Link uses" },
     { k_section_network, "lan_peer", "HALO3_LAN_PEER", k_kind_text, 0, 0, 0, 0, "",

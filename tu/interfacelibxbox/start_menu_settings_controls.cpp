@@ -422,7 +422,7 @@ bool pc_pane_row_input(c_gui_screen_widget *screen, const c_controller_input_mes
 // them as far.
 enum { k_pc_pane_extra_rows = 4 };
 
-void pc_pane_move_description(c_start_menu_pane_screen_widget *screen)
+void pc_pane_move_description(c_start_menu_pane_screen_widget *screen, bool from_among_rows)
 {
     static c_gui_widget *s_moved;
     static float s_moved_y0;
@@ -457,10 +457,14 @@ void pc_pane_move_description(c_start_menu_pane_screen_widget *screen)
     const float rows_bottom = first->y0 + step * (float)count;
     if (bounds.y0 >= rows_bottom)
         return; // under every row already
+    if (bounds.x0 >= first->x1 || bounds.x1 <= first->x0)
+        return; // beside the rows (a group's picture labels), not under them
     // a description under the tag's rows (Game Controls) keeps its gap under the extra rows, as Mouse & Keyboard's does;
     // one among them (Screen Settings: under its two retail rows) goes half a row under the last
-    const float shift = bounds.y0 >= first->y0 + step * (float)(count - k_pc_pane_extra_rows) ?
-        step * (float)k_pc_pane_extra_rows : rows_bottom + step * 0.5f - bounds.y0;
+    const bool under_tag_rows = bounds.y0 >= first->y0 + step * (float)(count - k_pc_pane_extra_rows);
+    if (!under_tag_rows && !from_among_rows)
+        return;
+    const float shift = under_tag_rows ? step * (float)k_pc_pane_extra_rows : rows_bottom + step * 0.5f - bounds.y0;
     bounds.y0 += shift;
     bounds.y1 += shift;
     s_moved = help;
@@ -1000,7 +1004,7 @@ void c_start_menu_settings_controls::reload_assets()
 void c_start_menu_settings_controls::update(unsigned long current_milliseconds)
 {
     c_start_menu_pane_screen_widget::update(current_milliseconds);
-    pc_pane_move_description(this);
+    pc_pane_move_description(this, false);
     c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
     c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group];
     long hint = NONE;
@@ -1243,7 +1247,7 @@ void c_start_menu_settings_display::update(unsigned long current_milliseconds)
 {
     c_start_menu_pane_screen_widget::update(current_milliseconds);
 #if !defined(_XBOX) || defined(__clang__)
-    pc_pane_move_description(this);
+    pc_pane_move_description(this, true);
     // The focused row's pictures (Brightness: the reference image) over the PC rows now under them: drawn after the
     // list (a bitmap's depth bias; the window manager sorts equal depths by it).
     if (c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group])
