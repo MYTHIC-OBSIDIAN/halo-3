@@ -38,7 +38,7 @@ PORT_MS_ABI const port_settings_category *port_settings_categories(int *count);
 #define PORT_CONTROLS_RUMBLE_ON_ID    0x72100002
 #define PORT_CONTROLS_RUMBLE_OFF_ID   0x72100003
 // A PC row in a retail settings pane (Screen Settings, Voice Communication): its name, current value and hint
-// (+ category * 0x10000 + row), resolved by that pane.
+// (+ category << 20 + row << 12, and a stamp of the text for a value or hint), resolved by that pane.
 #define PORT_PANE_ROW_TITLE_ID 0x74000000
 #define PORT_PANE_ROW_VALUE_ID 0x75000000
 #define PORT_PANE_ROW_HINT_ID  0x76000000

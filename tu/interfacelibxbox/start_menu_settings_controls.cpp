@@ -160,6 +160,8 @@ private:
 extern long g_port_list_extra_rows, g_port_list_extra_rows_name; // tu/interfacelibxbox/c_gui_widget.cpp
 static void pc_controls_add_scroll_indicators(c_gui_list_widget *list);
 
+static long pc_pane_row_id(long base, int category, int row);
+
 // A retail settings pane's list with a PC settings category's rows before (Voice Communication: Microphone) or after
 // (Screen Settings: display, graphics, HUD, Reset PC Defaults) the tag's rows. A PC row names itself, its current value
 // and hint by private string ids (PORT_PANE_ROW_*: category << 16 | row) the pane resolves (pc_pane_row_string); it opens
@@ -200,11 +202,10 @@ public:
             in_tag guard(this);
             return c_gui_tag_datasource::get_string_id_value(native(element), column, value);
         }
-        const long id = (long)(m_category << 16) + row;
         if (column == _string_id_name || column == _start_menu_string_display_name)
-            *value = PORT_PANE_ROW_TITLE_ID + id;
+            *value = pc_pane_row_id(PORT_PANE_ROW_TITLE_ID, m_category, (int)row);
         else if (column == _string_id_description)
-            *value = PORT_PANE_ROW_HINT_ID + id;
+            *value = pc_pane_row_id(PORT_PANE_ROW_HINT_ID, m_category, (int)row);
         else if (column == k_display_group_column && m_display_group != NONE)
             *value = m_display_group;
         else
@@ -297,13 +298,29 @@ void pc_pane_add_rows(c_gui_screen_widget *screen, int category, bool first)
     user_interface_free(tag);
 }
 
+// A PC row's string ids: base + category << 20 + row << 12, and for its value and hint a stamp of the text (12 bits
+// of its hash): a text widget re-reads a string id only when it changes, so a value's id changes with its text
 static bool pc_pane_row_of(long name, long base, int *category, int *row)
 {
     if (name < base || name >= base + 0x01000000)
         return false;
-    *category = (int)((name - base) >> 16);
-    *row = (int)((name - base) & 0xffff);
+    *category = (int)(((name - base) >> 20) & 0xf);
+    *row = (int)(((name - base) >> 12) & 0xff);
     return true;
+}
+
+static long pc_pane_row_id(long base, int category, int row)
+{
+    long stamp = 0;
+    port_settings_row item;
+    if (base != PORT_PANE_ROW_TITLE_ID && port_settings_read(category, row, 0, 0, 0, &item))
+    {
+        unsigned long hash = 2166136261u;
+        for (const char *c = base == PORT_PANE_ROW_VALUE_ID ? item.detail : item.hint; *c; ++c)
+            hash = (hash ^ (unsigned char)*c) * 16777619u;
+        stamp = (long)((hash ^ (hash >> 12) ^ (hash >> 24)) & 0xfff);
+    }
+    return base + ((long)category << 20) + ((long)row << 12) + stamp;
 }
 
 // The value / description the sidebar proxies answer for a PC row (by its name).
@@ -315,9 +332,9 @@ bool pc_pane_row_value(c_gui_data *base, long element, long value_name, long *va
         !pc_pane_row_of(name, PORT_PANE_ROW_TITLE_ID, &category, &row))
         return false;
     if (value_name == _string_id_value)
-        *value = PORT_PANE_ROW_VALUE_ID + (name - PORT_PANE_ROW_TITLE_ID);
+        *value = pc_pane_row_id(PORT_PANE_ROW_VALUE_ID, category, row);
     else if (value_name == _string_id_description)
-        *value = PORT_PANE_ROW_HINT_ID + (name - PORT_PANE_ROW_TITLE_ID);
+        *value = pc_pane_row_id(PORT_PANE_ROW_HINT_ID, category, row);
     else
         return false;
     return true;
