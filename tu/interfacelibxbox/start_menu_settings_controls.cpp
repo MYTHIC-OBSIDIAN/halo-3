@@ -507,56 +507,109 @@ void pc_pane_tint_values(c_gui_screen_widget *screen)
 // them as far.
 enum { k_pc_pane_extra_rows = 4 };
 
+// A widget's authored bounds are relative to its parent's: these are relative to the screen.
+static real_rectangle2d pc_pane_screen_bounds(c_gui_widget *widget)
+{
+    real_rectangle2d bounds = widget->get_core_definition()->authored_bounds;
+    for (c_gui_widget *parent = widget->get_parent(); parent; parent = parent->get_parent())
+    {
+        const real_rectangle2d &offset = parent->get_core_definition()->authored_bounds;
+        bounds.x0 += offset.x0; bounds.x1 += offset.x0;
+        bounds.y0 += offset.y0; bounds.y1 += offset.y0;
+    }
+    return bounds;
+}
+
+// A description moved once: the widget and where it went (a pane's widgets are made anew for each visit).
+static struct { c_gui_widget *widget; float y0; } s_pc_moved_text[16];
+
+static bool pc_pane_text_moved(c_gui_widget *widget)
+{
+    for (int i = 0; i < 16; ++i)
+        if (s_pc_moved_text[i].widget == widget &&
+            s_pc_moved_text[i].y0 == widget->get_core_definition()->authored_bounds.y0)
+            return true;
+    return false;
+}
+
+static void pc_pane_shift_text(c_gui_widget *widget, float shift)
+{
+    s_runtime_core_widget_definition *core = widget->get_core_definition();
+    real_rectangle2d &bounds = core->authored_bounds;
+    bounds.y0 += shift;
+    bounds.y1 += shift;
+    static int s_next;
+    s_pc_moved_text[s_next].widget = widget;
+    s_pc_moved_text[s_next].y0 = bounds.y0;
+    s_next = (s_next + 1) % 16;
+    core->current_bounds = bounds;
+    scale_and_position_rectangle_for_display_resolution(_gui_text_widget, &core->current_bounds,
+        static_cast<e_widget_anchoring>(core->unknown));
+}
+
+// Screen Settings: text among the rows (the description, authored under the retail pane's two rows) goes half a row
+// under the last row. Lists' own texts are not looked in.
+static void pc_pane_move_text_among_rows(c_gui_widget *parent, const real_rectangle2d &rows, float step)
+{
+    for (c_gui_widget *child = parent->get_children(); child; child = child->get_next())
+    {
+        const e_gui_widget_type type = child->get_type();
+        if (type == _gui_list_widget || type == _gui_list_item_widget)
+            continue;
+        if (type == _gui_text_widget)
+        {
+            if (pc_pane_text_moved(child))
+                continue;
+            const real_rectangle2d bounds = pc_pane_screen_bounds(child);
+            if (bounds.y0 >= rows.y0 + step * 0.5f && bounds.y0 < rows.y1 && bounds.x0 < rows.x1 && bounds.x1 > rows.x0)
+                pc_pane_shift_text(child, rows.y1 + step * 0.5f - bounds.y0);
+            continue;
+        }
+        pc_pane_move_text_among_rows(child, rows, step);
+    }
+}
+
 void pc_pane_move_description(c_start_menu_pane_screen_widget *screen, bool from_among_rows)
 {
-    static c_gui_widget *s_moved;
-    static float s_moved_y0;
     c_gui_list_widget *list = screen->get_child_list_widget(_start_menu_string_start_menu_items);
-    c_gui_group_widget *group =
-        screen->m_current_display_group_widgets[c_start_menu_pane_screen_widget::_display_group_type_group];
-    if (!list || !group)
+    if (!list)
         return;
-    c_gui_widget *help = gui_widget_find_child_by_name(group, _gui_text_widget);
-    if (!help)
-        return;
-    const real_rectangle2d *first = 0, *second = 0;
+    c_gui_widget *first = 0, *second = 0;
     long count = 0;
     for (c_gui_widget *item = list->get_children(); item; item = item->get_next())
     {
         if (item->get_type() != _gui_list_item_widget)
             continue;
-        const real_rectangle2d *bounds = &item->get_core_definition()->authored_bounds;
         if (count == 0)
-            first = bounds;
+            first = item;
         else if (count == 1)
-            second = bounds;
+            second = item;
         count++;
     }
     if (count <= k_pc_pane_extra_rows + 1 || !first || !second)
         return;
-    const float step = second->y0 - first->y0;
-    s_runtime_core_widget_definition *core = help->get_core_definition();
-    real_rectangle2d &bounds = core->authored_bounds;
-    if (step <= 0.0f || (help == s_moved && bounds.y0 == s_moved_y0))
-        return; // already moved
-    const float rows_bottom = first->y0 + step * (float)count;
-    if (bounds.y0 >= rows_bottom)
-        return; // under every row already
-    if (bounds.x0 >= first->x1 || bounds.x1 <= first->x0)
-        return; // beside the rows (a group's picture labels), not under them
-    // a description under the tag's rows (Game Controls) keeps its gap under the extra rows, as Mouse & Keyboard's does;
-    // one among them (Screen Settings: under its two retail rows) goes half a row under the last
-    const bool under_tag_rows = bounds.y0 >= first->y0 + step * (float)(count - k_pc_pane_extra_rows);
-    if (!under_tag_rows && !from_among_rows)
+    real_rectangle2d rows = pc_pane_screen_bounds(first);
+    const float step = pc_pane_screen_bounds(second).y0 - rows.y0;
+    if (step <= 0.0f)
         return;
-    const float shift = under_tag_rows ? step * (float)k_pc_pane_extra_rows : rows_bottom + step * 0.5f - bounds.y0;
-    bounds.y0 += shift;
-    bounds.y1 += shift;
-    s_moved = help;
-    s_moved_y0 = bounds.y0;
-    core->current_bounds = bounds;
-    scale_and_position_rectangle_for_display_resolution(_gui_text_widget, &core->current_bounds,
-        static_cast<e_widget_anchoring>(core->unknown));
+    rows.y1 = rows.y0 + step * (float)count; // the top of the row after the last
+    if (from_among_rows)
+    {
+        // the focused row's group and the screen's own texts (the description may be either's)
+        pc_pane_move_text_among_rows(screen, rows, step);
+        return;
+    }
+    // Game Controls: its description, under the tag's rows, keeps its gap under the extra rows (as Mouse & Keyboard's)
+    c_gui_group_widget *group =
+        screen->m_current_display_group_widgets[c_start_menu_pane_screen_widget::_display_group_type_group];
+    c_gui_widget *help = group ? gui_widget_find_child_by_name(group, _gui_text_widget) : 0;
+    if (!help || pc_pane_text_moved(help))
+        return;
+    const real_rectangle2d bounds = pc_pane_screen_bounds(help);
+    if (bounds.y0 >= rows.y1 || bounds.y0 < rows.y1 - step * (float)k_pc_pane_extra_rows ||
+        bounds.x0 >= rows.x1 || bounds.x1 <= rows.x0)
+        return; // under every row already, not under the tag's rows, or beside the rows
+    pc_pane_shift_text(help, step * (float)k_pc_pane_extra_rows);
 }
 
 void pc_pane_reload_with_extra_rows(c_gui_screen_widget *screen)
