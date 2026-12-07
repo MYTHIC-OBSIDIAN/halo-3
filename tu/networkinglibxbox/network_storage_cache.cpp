@@ -714,6 +714,10 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
             char path[256];
             const char *name = file_reference_get_name(operation->file, 13, path, 256);
 #if !defined(_XBOX) || defined(__clang__)
+            // The map's package is made ready first, as for its own picture: a map pack's (dlc) package is mounted
+            // by its map's picture being loaded, and an HD icon taken in its place must not skip that, or the map's
+            // file cannot be opened when the lobby loads it ("players failed to load content").
+            operation->mounted = content_catalogue_make_ready_for_path(name, true);
             void *hd_data = 0;
             unsigned int hd_size = 0;
             if (name && port_hd_map_icon_read(name, &hd_data, &hd_size)) {
@@ -728,8 +732,9 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
                 }
             }
             if (!complete) {
-#endif
+#else
             operation->mounted = content_catalogue_make_ready_for_path(name, true);
+#endif
             unsigned long error;
             if (file_open(operation->file, 1, &error)) {
                 if (file_get_size(operation->file, &operation->file_size) && operation->file_size < operation->capacity) {
