@@ -65,12 +65,14 @@ def insert_strings(unic_trees, lang, list_name, entries, new):
     return entries
 
 
-def add_names(donor, unic_trees, matg, sid_value, names, texts, note, renamed=()):
+def add_names(donor, unic_trees, matg, sid_value, names, texts, note, renamed=(), overrides=None):
     """Rebuilds the donor's locale section with `names` appended to the sandbox strings of every language.
     unic_trees: {name: tree} of the map's unicode string lists (their OffsetCounts shift); matg: the map's globals
     tree (its language packs are rewritten). renamed: [(list name, new string id, string id of the text to copy,
     (old word or words, new word))]: a string made from another of the list's in each language, with a word replaced (Farm's
-    Kodiak prompts, from the Warthog's and Scorpion's). Returns the new locale section bytes."""
+    Kodiak prompts, from the Warthog's and Scorpion's). overrides: {name: [utf8 text per language or None]}: sandbox
+    strings the donor has, given this text instead (the Forge tabs' numbers when a map has one more). Returns the new
+    locale section bytes."""
     loff, laddr, _, packs = locale(donor)
     sandbox = unic_trees[SANDBOX]['OffsetCounts'] if SANDBOX in unic_trees else None
     out = bytearray()
@@ -81,6 +83,15 @@ def add_names(donor, unic_trees, matg, sid_value, names, texts, note, renamed=()
         if entries and sandbox is not None:
             start, count = sandbox[2 * lang], sandbox[2 * lang + 1]
             have = {sid for sid, _ in entries[start:start + count]}
+            if overrides:
+                by_sid = {sid_value(n): t for n, t in overrides.items()}
+                changed = 0
+                for k in range(start, start + count):
+                    t = by_sid.get(entries[k][0])
+                    t = t[lang] if t and lang < len(t) else None
+                    if t is not None and t != entries[k][1]:
+                        entries[k] = (entries[k][0], t); changed += 1
+                if lang == 0 and changed: note('sandbox strings given other text', changed)
             for n in names:
                 sid = sid_value(n)
                 if sid in have: continue

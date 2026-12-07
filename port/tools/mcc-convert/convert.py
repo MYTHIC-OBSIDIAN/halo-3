@@ -133,12 +133,23 @@ class Converter:
             import tagfile, tfconv
             self.tf = tagfile.TagFiles(os.environ['MCC_TAG_FILES'])
             self.tfc = tfconv.TagFileConverter(self, note)
-        self.ho = self.ho_scenario = None
+        self.ho = self.ho_scenario = self.ho_resources = None
+        self.ho_alias = {}         # converted ref -> the Halo Online tag it is made from (the Anvil Chopper)
+        self.ho_forced = set()     # refs made from Halo Online's tags whatever the 360 or MCC have of the name
+        self.extra_forge_texts = {}   # Forge strings made here: name -> utf8 text per language
+        self.forge_text_overrides = {}  # sandbox strings the donor has, with other text: name -> utf8 per language
         if os.environ.get('MCC_HO_TAGS'):
             # Halo Online's own tags (ElDewrito's tags.dat): the map's effect scenery is taken from them (ho_effects)
-            import hocache
+            import hocache, hores, tfconv
+            # MCC_HO_PAK=<unpacked mod package folder> (scratch/pakinfo.py: tags_0.dat, names_0.json, resources.dat):
+            # its tags over the base's, and its own resources (models and textures) read and built (tfconv)
+            pak = os.environ.get('MCC_HO_PAK')
             self.ho = hocache.HoCache(os.environ['MCC_HO_TAGS'], os.environ['MCC_HO_NAMES'],
-                                      os.environ.get('MCC_HO_STRINGS'))
+                                      os.environ.get('MCC_HO_STRINGS'),
+                                      overlay=os.path.join(pak, 'tags_0.dat') if pak else None,
+                                      overlay_names=os.path.join(pak, 'names_0.json') if pak else None)
+            self.ho_resources = hores.ResourceCache(os.path.join(pak, 'resources.dat')) if pak else None
+            if getattr(self, 'tfc', None) is None: self.tfc = tfconv.TagFileConverter(self, note)
             scen = [k for k in self.mcc.index if k[0] == 'scnr'][0]
             if scen in self.ho.index:
                 self.ho_scenario = self.ho.read_tag(self.ho.index[scen])
@@ -169,6 +180,7 @@ class Converter:
     def want(self, ref, from_origin):
         """the (possibly substituted) reference to keep for `ref` seen in a tag of `from_origin`"""
         if ref is None: return None
+        if ref in self.ho_forced: return ref      # the Forge palette's Halo Online objects, kept by their own name
         if ref[0] in ('chdt', 'chgd') and self.tf is not None and os.environ.get('MCC_ALPHA_HUD') \
                 and (ref[0] == 'chdt' or os.environ.get('MCC_ALPHA_HUD_GLOBALS')) \
                 and not ref[1].startswith('digsite\\'):
@@ -184,11 +196,24 @@ class Converter:
             return ref
         g, n = ref
         if from_origin == 'ho':
+            if g not in self.w.group_index:
+                note('Halo Online tag of a group the 360 has not (reference dropped)', ref); return None
             if g in ('rmt2', 'pixl', 'vtsh'):
                 return self.shaders.template_for(ref)
+            if g in self.HO_VARIANT_SUBSTITUTED and ref not in self.S.where and ref in self.ho.index \
+                    and (g == 'chdt' or not self.ho_own_resource(ref)):
+                base = self.ho_variant_base(ref)
+                if base is not None:
+                    if ref not in self.origin: note('Halo Online variant tag as its base weapon\'s (360)', (ref[1], base[1]))
+                    ref = base; g, n = ref
             if g in ('snd!', 'lsnd') and ref not in self.S.where:
                 note('Halo Online sound not converted (reference dropped)', ref); return None
-            if g == 'bitm' and ref not in self.S.where and ref not in self.mcc.index:
+            if g in ('mode', 'jmad') and ref not in self.S.where and ref in self.ho.index \
+                    and self.ho_resources is not None and (g == 'jmad' or not self.ho_own_resource(ref)):
+                # a Halo Online model whose geometry only Halo Online's own files have (a variant's Elite first-person
+                # model and its low-detail model): left out (a weapon's first person takes its other model, ho_tag)
+                note('Halo Online model or animations only Halo Online has (reference dropped)', ref); return None
+            if g == 'bitm' and ref not in self.S.where and ref not in self.mcc.index and not self.ho_own_resource(ref):
                 note('Halo Online bitmap only Halo Online has (reference dropped)', ref); return None
         if from_origin == 'mcc':
             if g == 'rmhg' and ref in self.mcc.index:
@@ -328,8 +353,11 @@ class Converter:
                     n = e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
                     if n and n not in names: names.append(n)
             paths = [p for p in self.S.order if not os.path.basename(p)[0].isdigit()]
-            texts = forgetext.source_texts(paths)
-            self.w.locale = forgetext.add_names(self.donor, unic, matg, self.w.sids.value, names, texts, note, renamed)
+            texts = dict(forgetext.source_texts(paths))
+            texts.update(self.extra_forge_texts)
+            names += [n for n in self.extra_forge_texts if n not in names]
+            self.w.locale = forgetext.add_names(self.donor, unic, matg, self.w.sids.value, names, texts, note, renamed,
+                                                overrides=self.forge_text_overrides)
             return
         c = self.donor
         laddr = struct.unpack_from('>I', c.m, 0x47c + 24)[0]
@@ -452,6 +480,8 @@ class Converter:
             self.rb.remap_tree(self.source(path), tree)
             if ref == self.scenario and os.environ.get('MCC_PLAYGROUND'):
                 self.playground_scenario(tree, os.environ['MCC_PLAYGROUND'])
+            if ref in self.HO_VARIANT_MENUS and self.ho_variants_wanted():
+                self.ho_variant_menu(ref, tree)
             if g == 'bitm':
                 for k, hwt in enumerate(tree.get('HardwareTextures', [])):
                     if hwt['Gen3ResourceID'][0] in getattr(self.rb, 'unsplit', ()) and k < len(tree['Images']):
@@ -603,9 +633,18 @@ class Converter:
         field name: the effects, particles and light volumes of Halo Online's effect scenery (ho_effects). Its render
         methods convert as MCC's do when the 360 lacks their template; references go to the 360's tag of the name,
         else MCC's, else Halo Online's."""
-        tree = self.ho.read_tag(self.ho.index[ref])
+        src = self.ho_alias.get(ref, ref)
+        tree = self.ho.read_tag(self.ho.index[src])
         if tree is None:
             note('Halo Online group without layout', ref[0]); return None
+        i = self.ho.index[src]
+        if ref[0] == 'mode' and self.ho_resources is not None:
+            if not self.tfc.ho_geometry(ref, tree['Geometry'], self.ho.data(i), self.ho_resources):
+                note('Halo Online model without its resource (left empty)', ref[1])
+        if ref[0] == 'bitm':
+            if not self.ho_bitmap_pixels(ref, tree, self.ho.data(i)):
+                note('Halo Online bitmap without its resource (placeholder)', ref[1])
+            tree = self.tfc.bitm(ref, tree)
         self.clear_undefined_blocks(ref, tree)
         self.ho_object_types(tree)
         for rm in shaders.render_methods_in(tree):
@@ -613,8 +652,232 @@ class Converter:
                    for pp in rm['ShaderProperties']):
                 self.shaders.convert(ref, rm, origin='ho')
         map_refs(tree, lambda r: self.want(r, 'ho'))
+        if ref[0] == 'weap' and tree.get('FirstPerson'):
+            self.ho_first_person(ref, tree)
         note('Halo Online tag', ref)
         return tree
+
+    # Halo Online tags of these groups whose resources only Halo Online's own files have (a weapon variant's model,
+    # sounds, animations, its firing and impact effects with their sounds): its base weapon's 360 tag instead
+    HO_VARIANT_SUBSTITUTED = ('mode', 'snd!', 'lsnd', 'effe', 'bitm', 'jmad', 'hlmt', 'coll', 'phmo', 'chdt')
+    HO_VARIANT_SUFFIXES = ('_accuracy', '_ammo', '_damage', '_power', '_range', '_rof')
+
+    def ho_variant_base(self, ref):
+        """the 360 tag of a Halo Online variant tag's base weapon (objects\\weapons\\pistol\\excavator_power\\
+        excavator_power -> ...\\excavator\\excavator), or None"""
+        import re
+        n = ref[1]
+        base = re.sub(r'(_(accuracy|ammo|damage|power|range|rof))(?=\\|$)', '', n)
+        base = re.sub(r'_v\d+(?=\\|$)', '', base)
+        cand = (ref[0], base)
+        if cand not in self.S.where and ref[0] == 'chdt':
+            cand = (ref[0], base.replace('covenant_carbine', 'carbine'))     # the 360's carbine HUD's name
+        return cand if base != n and cand in self.S.where else None
+
+    def ho_bitmap_pixels(self, ref, tree, tagdata):
+        """a Halo Online bitmap's pixels (each image's resource: its whole mip chain, as a tag file's processed pixel
+        data holds them) from the mod package's resources; False when they are not there"""
+        import hores
+        if self.ho_resources is None: return False
+        pix, ok = bytearray(), True
+        for k, img in enumerate(tree['Images']):
+            hw = tree['HardwareTextures'][k] if k < len(tree.get('HardwareTextures', [])) else {}
+            ptr = hw.get('HaloOnlinePageableResource')
+            data = None
+            if ptr:
+                page, _ = hores.pageable(tagdata, ptr)
+                if hores.location(page) == 'mods':
+                    data = self.ho_resources.get(page['Index'], page['UncompressedSize'])
+            if data is None: ok = False; data = b''
+            img['PixelDataOffset'], img['PixelDataSize'] = len(pix), len(data)
+            pix += data
+        tree['ProcessedPixelData'] = bytes(pix)
+        return ok
+
+    # ------------------------------------------------------------ Halo Online weapon variants (asked for, 2026-12-06)
+    # The seven Halo Online maps' Forge palettes gain a Weapon Variants tab: Halo Online's variants of the weapons
+    # Halo 3 has, under their Halo Online names (its sandbox strings), with the mod package's coloured models
+    # (MCC_HO_PAK) and the base weapon's HUD; the Mauler's from Halo Online's tags with the 360's model. The palette
+    # entry's first spare word marks a variant (the game's sandbox menu, gui_screen_sandbox_menu.cpp). Vehicles: the
+    # AA Wraith and the Anvil Chopper (Halo Online's Chopper, its own tag beside the 360's) on maps whose palette has
+    # the Wraith or the Chopper.
+    HO_VARIANT_MAPS = {'s3d_turf', 's3d_reactor', 's3d_edge', 's3d_avalanche', 's3d_waterfall', 's3d_sky_bridgenew',
+                       's3d_lockout'}
+    HO_WEAPON_VARIANTS = [   # (Halo Online weapon, base weapon's palette name, Halo Online string id, its text)
+        ('objects\\weapons\\rifle\\assault_rifle_damage\\assault_rifle_damage', 'assault_rifle', 'assault_rifle_v2', 'Assault Rifle DMG'),
+        ('objects\\weapons\\rifle\\assault_rifle_rof\\assault_rifle_rof', 'assault_rifle', 'assault_rifle_v3', 'Assault Rifle ROF'),
+        ('objects\\weapons\\rifle\\assault_rifle_accuracy\\assault_rifle_accuracy', 'assault_rifle', 'assault_rifle_v5', 'Assault Rifle ACC'),
+        ('objects\\weapons\\rifle\\assault_rifle_power\\assault_rifle_power', 'assault_rifle', 'assault_rifle_v6', 'Assault Rifle PWR'),
+        ('objects\\weapons\\rifle\\battle_rifle_rof\\battle_rifle_rof', 'battle_rifle', 'battle_rifle_v1', 'Battle Rifle ROF'),
+        ('objects\\weapons\\rifle\\battle_rifle_accuracy\\battle_rifle_accuracy', 'battle_rifle', 'battle_rifle_v2', 'Battle Rifle ACC'),
+        ('objects\\weapons\\rifle\\battle_rifle_ammo\\battle_rifle_ammo', 'battle_rifle', 'battle_rifle_v3', 'Battle Rifle MAG'),
+        ('objects\\weapons\\rifle\\battle_rifle_damage\\battle_rifle_damage', 'battle_rifle', 'battle_rifle_v4', 'Battle Rifle DMG'),
+        ('objects\\weapons\\rifle\\battle_rifle_range\\battle_rifle_range', 'battle_rifle', 'battle_rifle_v5', 'Battle Rifle RNG'),
+        ('objects\\weapons\\rifle\\battle_rifle_power\\battle_rifle_power', 'battle_rifle', 'battle_rifle_v6', 'Battle Rifle PWR'),
+        ('objects\\weapons\\rifle\\smg\\smg_rof', 'smg', 'smg_v1', 'SMG ROF'),
+        ('objects\\weapons\\rifle\\smg\\smg_accuracy', 'smg', 'smg_v2', 'SMG ACC'),
+        ('objects\\weapons\\rifle\\smg\\smg_damage', 'smg', 'smg_v4', 'SMG DMG'),
+        ('objects\\weapons\\rifle\\smg\\smg_power', 'smg', 'smg_v6', 'SMG PWR'),
+        ('objects\\weapons\\pistol\\magnum\\magnum_damage', 'magnum', 'magnum_v2', 'Magnum DMG'),
+        ('objects\\weapons\\pistol\\magnum\\magnum_power', 'magnum', 'magnum_v3', 'Magnum PWR'),
+        ('objects\\weapons\\rifle\\covenant_carbine_rof\\covenant_carbine_rof', 'covenant_carbine', 'covenant_carbine_v1', 'Covenant Carbine ROF'),
+        ('objects\\weapons\\rifle\\covenant_carbine_ammo\\covenant_carbine_ammo', 'covenant_carbine', 'covenant_carbine_v2', 'Covenant Carbine MAG'),
+        ('objects\\weapons\\rifle\\covenant_carbine_range\\covenant_carbine_range', 'covenant_carbine', 'covenant_carbine_v3', 'Covenant Carbine RNG'),
+        ('objects\\weapons\\rifle\\covenant_carbine_damage\\covenant_carbine_damage', 'covenant_carbine', 'covenant_carbine_v4', 'Covenant Carbine DMG'),
+        ('objects\\weapons\\rifle\\covenant_carbine_accuracy\\covenant_carbine_accuracy', 'covenant_carbine', 'covenant_carbine_v5', 'Covenant Carbine ACC'),
+        ('objects\\weapons\\pistol\\excavator_power\\excavator_power', 'excavator', 'excavator_v3', 'Mauler PWR'),
+    ]
+    HO_VEHICLES = [   # (Halo Online vehicle, the tag made, base vehicle's palette name, string id, text)
+        ('objects\\vehicles\\wraith\\wraith_anti_air', 'objects\\vehicles\\wraith\\wraith_anti_air', 'wraith',
+         'aa_wraith', 'AA Wraith'),
+        ('objects\\vehicles\\brute_chopper\\brute_chopper', 'objects\\vehicles\\brute_chopper\\brute_chopper_anvil',
+         'brute_chopper', 'anvil_chopper', 'Anvil Chopper'),
+    ]
+    HO_VARIANT_CATEGORY = 'category_weapon_variants'
+    HO_VARIANT_MENUS = {('dsrc', 'ui\\halox\\sandbox_ui\\categories'),
+                        ('scn3', 'ui\\halox\\sandbox_ui\\sandbox_object_creation_menu'),
+                        ('scn3', 'ui\\halox\\sandbox_ui\\sandbox_object_creation_menu_splitscreen')}
+
+    def ho_first_person(self, ref, tree):
+        """a weapon variant's first person: an entry left without a model (Halo Online's own Elite model) takes the
+        first's (the mod package's, as the 360's weapons give both the same model); animations Halo Online alone has
+        are the base weapon's (360)"""
+        fps = tree['FirstPerson']
+        first = next((f['FirstPersonModel'] for f in fps if f.get('FirstPersonModel')), None)
+        base = self.ho_variant_base(ref)
+        bfp = []
+        if base is not None:
+            c = self.S.cache(self.S.where[base])
+            bfp = (c.read_tag(c.index[base]) or {}).get('FirstPerson', [])
+        for k, f in enumerate(fps):
+            if not f.get('FirstPersonModel') and first:
+                f['FirstPersonModel'] = first; note('weapon variant first-person model as its first', (ref[1], k))
+            if not f.get('FirstPersonAnimations') and k < len(bfp) and bfp[k].get('FirstPersonAnimations'):
+                f['FirstPersonAnimations'] = self.want(tuple(bfp[k]['FirstPersonAnimations']), '360:' + self.S.where[base])
+                note('weapon variant first-person animations as its base weapon\'s', (ref[1], k))
+
+    def ho_own_resource(self, ref):
+        """whether a Halo Online tag comes from the mod package with what it needs: a model or bitmap its resource in
+        the package's own resources, any other tag the package's"""
+        i = self.ho.index.get(ref)
+        if i is None or self.ho_resources is None or not getattr(self.ho.tags[i], 'overlaid', False): return False
+        if ref[0] not in ('mode', 'bitm'): return True
+        if not hasattr(self, '_ho_own'): self._ho_own = {}
+        if ref not in self._ho_own:
+            import hores
+            tree, ok = self.ho.read_tag(i), True
+            ptrs = ([tree['Geometry'].get('Resource', {}).get('HaloOnlinePageableResource')] if ref[0] == 'mode' else
+                    [h.get('HaloOnlinePageableResource') for h in tree.get('HardwareTextures', [])])
+            data = self.ho.data(i)
+            for p in ptrs:
+                if not p or hores.location(hores.pageable(data, p)[0]) != 'mods': ok = False
+            self._ho_own[ref] = ok and bool(ptrs)
+        return self._ho_own[ref]
+
+    def ho_variants_wanted(self):
+        return (self.ho is not None and self.ho_resources is not None
+                and self.scenario[1].rpartition('\\')[2] in self.HO_VARIANT_MAPS)
+
+    def ho_variant_palettes(self, t):
+        """the weapon variants appended to the sandbox weapons (marked), the two vehicles after their base vehicle"""
+        weapons = t.setdefault('SandboxWeapons', [])
+        name = lambda e: e['Name'] if isinstance(e['Name'], str) else self.mcc.sid_str(e['Name'])
+        for tag, base, sid, text in self.HO_WEAPON_VARIANTS:
+            ref = ('weap', tag)
+            if ref not in self.ho.index:
+                note('Halo Online weapon variant not in its tags (left out)', tag); continue
+            like = next((e for e in weapons if name(e) == base), None) or (weapons[0] if weapons else
+                                                                           {'MaxAllowed': 16, 'Cost': 2.0})
+            e = {k: v for k, v in like.items() if k not in ('Object', 'Name')}
+            e.update({'Object': ref, 'Name': sid, 'Unknown': 1})
+            weapons.append(e)
+            self.extra_forge_texts[sid] = [text.encode('utf8')] * forgetext.LANGS
+            if ref not in self.origin: self.add(ref, 'ho')
+            self.ho_forced.add(ref)
+        note('Forge weapon variants added', sum(1 for e in weapons if e.get('Unknown') == 1))
+        vehicles = t.setdefault('SandboxVehicles', [])
+        for src, tag, base, sid, text in self.HO_VEHICLES:
+            at = next((k for k, e in enumerate(vehicles) if name(e) == base), None)
+            if at is None or ('vehi', src) not in self.ho.index: continue
+            ref = ('vehi', tag)
+            if tag != src: self.ho_alias[ref] = ('vehi', src)
+            e = {k: v for k, v in vehicles[at].items() if k not in ('Object', 'Name')}
+            e.update({'Object': ref, 'Name': sid})
+            vehicles.insert(at + 1, e)
+            self.extra_forge_texts[sid] = [text.encode('utf8')] * forgetext.LANGS
+            if ref not in self.origin: self.add(ref, 'ho')
+            self.ho_forced.add(ref)
+            note('Forge vehicle added (Halo Online)', (text, tag))
+        if any(e.get('Unknown') == 1 for e in weapons):
+            self.ho_variant_category_texts()
+        if os.environ.get('MCC_TEST_PLACE_VARIANTS'):
+            # TEST ONLY (MCC_TEST_PLACE_VARIANTS=x,y,z,yaw): the variants in two rows ahead of there, the vehicles beyond
+            cx, cy, cz, yaw = (float(v) for v in os.environ['MCC_TEST_PLACE_VARIANTS'].split(','))
+            fx, fy = math.cos(yaw), math.sin(yaw)
+            objs = [('weap', w[0]) for w in self.HO_WEAPON_VARIANTS] + [e['Object'] for e in vehicles
+                                                                        if e['Object'] in self.ho_forced]
+            for k, ref in enumerate(objs):
+                block, pal = ('Weapons', 'WeaponPalette') if ref[0] == 'weap' else ('Vehicles', 'VehiclePalette')
+                if not t.get(block): continue
+                palette = t[pal]; palette.append(dict(palette[0], Object=ref))
+                if ref[0] == 'weap':
+                    fwd, lat = 2.2 + 1.3 * (k // 11), -2.25 + 0.45 * (k % 11)
+                else:
+                    fwd, lat = 13.0, -5.0 + 10.0 * (k - len(self.HO_WEAPON_VARIANTS))
+                e = copy.deepcopy(t[block][0])
+                e.update(PaletteIndex=len(palette) - 1, NameIndex=-1,
+                         Position=(cx + fwd * fx + lat * fy, cy + fwd * fy - lat * fx, cz),
+                         Rotation=(yaw + math.pi / 2, 0.0, 0.0), UniqueHandle=(0x7e570000 + k,))
+                t[block].append(e)
+            note('TEST: variants placed', len(objs))
+
+    def ho_variant_category_texts(self):
+        """the new tab's title, and the tabs' numbers (n of 7 -> n of 8) in each language: Weapon Variants is the
+        second, after Weapons"""
+        import re
+        texts = forgetext.source_texts([p for p in self.S.order if not os.path.basename(p)[0].isdigit()])
+        order = ['category_weapons', self.HO_VARIANT_CATEGORY, 'category_vehicles', 'category_equipment',
+                 'category_scenery', 'category_teleporters', 'category_spawners', 'category_goals']
+        renumber = lambda t, k: re.sub(rb'\(\d+(\D*?)7\)', lambda m: b'(%d%s8)' % (k, m.group(1)), t, count=1)
+        weapons = texts.get('category_weapons') or [None] * forgetext.LANGS
+        for k, n in enumerate(order, 1):
+            if n == self.HO_VARIANT_CATEGORY:
+                new = []
+                for t in weapons:
+                    t = t or b'WEAPONS <color argb=#55ffffff>(1 of 7)</color>'
+                    title, sep, rest = t.partition(b' <color')
+                    new.append(renumber(b'WEAPON VARIANTS' + sep + rest, k))
+                self.extra_forge_texts[n] = new
+            elif texts.get(n):
+                self.forge_text_overrides[n] = [None if t is None else renumber(t, k) for t in texts[n]]
+
+    def ho_variant_menu(self, ref, tree):
+        """the Forge menu's Weapon Variants tab: the categories datasource's element after Weapons, and the creation
+        menus' group for it (a copy of the Weapons group, its list reading the new category)"""
+        cat = self.HO_VARIANT_CATEGORY
+        if ref[0] == 'dsrc':
+            els = tree['Elements']
+            val = lambda e: next((v['Value'] for v in e['StringidValues'] if v['Name'] == 'name'), None)
+            if any(val(e) == cat for e in els): return
+            at = next((k for k, e in enumerate(els) if val(e) == 'category_weapons'), len(els) - 1)
+            e = copy.deepcopy(els[at])
+            for v in e['StringidValues']:
+                if v['Name'] == 'name': v['Value'] = cat
+            els.insert(at + 1, e)
+            note('Forge menu: Weapon Variants category', ref[1]); return
+        groups = tree['GroupWidgets']
+        gname = lambda g: g['Definition']['GuiRenderBlock']['Name']
+        src = next((g for g in groups if gname(g) == 'category_weapons'), None)
+        if src is None or any(gname(g) == cat for g in groups):
+            note('Forge menu without a Weapons group (no Weapon Variants group)', ref[1]); return
+        g = copy.deepcopy(src)
+        g['Definition']['GuiRenderBlock']['Name'] = cat
+        for lw in g['Definition'].get('ListWidgets', []):
+            d = lw['Definition']
+            if d['GuiRenderBlock']['Name'] == 'category_weapons': d['GuiRenderBlock']['Name'] = cat
+            if d.get('DataSourceName') == 'category_weapons': d['DataSourceName'] = cat
+        groups.insert(groups.index(src) + 1, g)
+        note('Forge menu: Weapon Variants group', ref[1])
 
     @staticmethod
     def ho_object_types(tree):
@@ -1717,7 +1980,8 @@ class Converter:
     def mcc_scnr(self, ref, t):
         self.campaign_respawn_points(t)
         self.placement_flags(t)
-        if self.ho_scenario is not None:
+        if self.ho_scenario is not None and os.environ.get('MCC_HO_EFFECTS'):
+            # Halo Online's effect scenery in place of MCC's (MCC_HO_EFFECTS=1; MCC's is the reference, the default)
             self.ho_effects(t)
         for pal in ('EffectSceneryPalette', 'MachinePalette', 'SceneryPalette', 'CratePalette', 'ControlPalette'):
             for e in t.get(pal, []):
@@ -1816,6 +2080,8 @@ class Converter:
                 continue
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
         self.forge_palette_360_only(t)
+        if self.ho_variants_wanted():
+            self.ho_variant_palettes(t)
         if not t.get('SandboxBudget'):
             # Skybridge's MCC scenario has a Forge budget of 0 (nothing could be placed); it takes Reactor's, whose
             # palette it shares entry for entry

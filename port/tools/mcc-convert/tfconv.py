@@ -133,6 +133,45 @@ class TagFileConverter:
                                                              io, root, seg),)
         self.note('tag file geometry built', (ref[1], len(vbs), len(ibs)))
 
+    def ho_geometry(self, ref, geo, tagdata, resources):
+        """a Halo Online render geometry whose resource is in `resources` (hores.ResourceCache: a mod package's):
+        its vertex buffers (MS23: world, rigid and skinned vertices of floats, positions and texture coordinates in the
+        compressed space, node indices and weights as bytes) read into raw vertices and built as a tag file's are.
+        Returns False when the resource is not there (base Halo Online resources are not read)"""
+        import hores
+        ptr = (geo.get('Resource') or {}).get('HaloOnlinePageableResource')
+        if not ptr: return False
+        page, data = hores.pageable(tagdata, ptr)
+        if hores.location(page) != 'mods' or resources is None: return False
+        pd = resources.get(page['Index'], page['UncompressedSize'])
+        if pd is None: return False
+        vbs, ibs = hores.geometry_buffers(pd, data)
+        raws = []
+        for me in geo['Meshes']:
+            vi = me['VertexBufferIndices'][0] if me.get('VertexBufferIndices') else -1
+            ii = me['IndexBufferIndices'][0] if me.get('IndexBufferIndices') else -1
+            if vi < 0 or vi >= len(vbs) or ii < 0 or ii >= len(ibs):
+                raws.append({'RawVertices': [], 'RawIndices': []}); continue
+            count, fmt, size, b = vbs[vi]
+            vs = []
+            for j in range(count):
+                o = j * size
+                p, uv, n, tg, bn = (struct.unpack_from('<3f', b, o), struct.unpack_from('<2f', b, o + 12),
+                                    struct.unpack_from('<3f', b, o + 20), struct.unpack_from('<3f', b, o + 32),
+                                    struct.unpack_from('<3f', b, o + 44))
+                v = {'Position': p, 'Texcoord': uv, 'Normal': n, 'Tangent': tg, 'Binormal': bn}
+                if fmt == 3:
+                    v['NodeIndices'] = tuple(b[o + 56:o + 60])
+                    v['NodeWeights'] = tuple(x / 255.0 for x in b[o + 60:o + 64])
+                vs.append(v)
+            _, ib = ibs[ii]
+            raws.append({'RawVertices': vs,
+                         'RawIndices': [{'Word': w} for w in struct.unpack('<%dH' % (len(ib) // 2), ib)]})
+        geo['GeometryTagResources'] = raws
+        self.geometry(ref, geo)
+        self.note('Halo Online geometry from the mod package', (ref[1], len(vbs), len(ibs)))
+        return True
+
     def mode(self, ref, t):
         self.geometry(ref, t['Geometry'])
         t['Geometry']['RuntimeFlags'] = t['Geometry'].get('RuntimeFlags', 0) | 1     # as MCC's builds (4 -> 5)

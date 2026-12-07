@@ -7,16 +7,19 @@ import json, os, pickle, struct, subprocess, sys
 
 sys.path.insert(0, '/home/claude/mcc/tt')
 from caches import PRIMFMT, RAWFMT
+# ElDewrito's index buffer indices are 32-bit (TagTool: IndexBufferIndex is an int for HaloOnlineED, as for Reach on):
+# read as 16-bit, a mesh part's first index and count came out 0 and every field after them one off
+RAWFMT = dict(RAWFMT, IndexBufferIndex='I')
 
 BASE = 0x40000000
-HO_LAYOUT_CACHE = '/tmp/ho_layout.pkl'
+HO_LAYOUT_CACHE = '/tmp/ho_layout_ed.pkl'
 
 
 def ho_layouts():
     """TagTool's layouts for CacheVersion.HaloOnlineED (layout.py's TARGET is module-global: built in a subprocess)"""
     if not os.path.exists(HO_LAYOUT_CACHE):
         code = ("import sys, pickle; sys.path.insert(0, '/home/claude/mcc/tt'); import layout; "
-                "layout.TARGET = layout.VIDX['HaloOnlineED']; "
+                "layout.TARGET = layout.VIDX['HaloOnlineED']; layout.RAW['IndexBufferIndex'] = 4; "
                 "pickle.dump(layout.layouts('Original'), open(%r, 'wb'))" % HO_LAYOUT_CACHE)
         subprocess.check_call([sys.executable, '-I', '-c', code])
     return pickle.load(open(HO_LAYOUT_CACHE, 'rb'))
@@ -54,23 +57,30 @@ class Tag:
 
 
 class HoCache:
-    def __init__(self, tags_path, names_path, string_ids_path):
+    def __init__(self, tags_path, names_path, string_ids_path, overlay=None, overlay_names=None):
+        """overlay: a mod package's tag cache (hores / pakinfo: the package's tags.dat), its tags in place of the
+        base's and past them (a package's new tags), with overlay_names its full name list"""
         self.path = tags_path
         self.f = open(tags_path, 'rb')
-        _, tbl, count, _, _, _, _ = struct.unpack('<iIiiqii', self.f.read(0x20))
-        self.f.seek(tbl)
-        offs = struct.unpack('<%dI' % count, self.f.read(4 * count))
-        names = {int(k): v for k, v in json.load(open(names_path)).items()}
+        names = {int(k): v for k, v in json.load(open(overlay_names or names_path)).items()}
         self.tags, self.index = [], {}
-        for i, o in enumerate(offs):
-            if not o:
-                self.tags.append(None); continue
-            self.f.seek(o)
-            _, total, nd, nf, nr, nt, defoff, g, _, _, _ = struct.unpack('<IIHHHHI4s4s4sI', self.f.read(0x24))
-            t = Tag()
-            t.offset, t.size, t.defoff, t.group = o, total, defoff, g[::-1].decode('latin-1')
-            self.tags.append(t)
-            if i in names and total > 0x30:
+        for path in [tags_path] + ([overlay] if overlay else []):
+            f = open(path, 'rb')
+            _, tbl, count, _, _, _, _ = struct.unpack('<iIiiqii', f.read(0x20))
+            f.seek(tbl)
+            offs = struct.unpack('<%dI' % count, f.read(4 * count))
+            while len(self.tags) < count: self.tags.append(None)
+            for i, o in enumerate(offs):
+                if not o: continue
+                f.seek(o)
+                _, total, nd, nf, nr, nt, defoff, g, _, _, _ = struct.unpack('<IIHHHHI4s4s4sI', f.read(0x24))
+                if path is not tags_path and total <= 0x30: continue      # an overlay's unchanged tag
+                t = Tag()
+                t.offset, t.size, t.defoff, t.group, t.f = o, total, defoff, g[::-1].decode('latin-1'), f
+                t.overlaid = path is not tags_path
+                self.tags[i] = t
+        for i, t in enumerate(self.tags):
+            if t is not None and i in names and t.size > 0x30:
                 self.index[(t.group, names[i])] = i
         self.names = names
         self.sids = StringIds(string_ids_path) if string_ids_path else None
@@ -93,8 +103,9 @@ class HoCache:
     def data(self, i):
         if i not in self._data:
             t = self.tags[i]
-            self.f.seek(t.offset)
-            self._data[i] = self.f.read(t.size)
+            f = getattr(t, 'f', self.f)
+            f.seek(t.offset)
+            self._data[i] = f.read(t.size)
             if len(self._data) > 64: self._data.pop(next(iter(self._data)))
         return self._data[i]
 

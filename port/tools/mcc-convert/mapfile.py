@@ -123,6 +123,8 @@ class MapWriter:
             for i in by_range[r]:
                 g, name, tree = self.tags[i]
                 addrs[i] = heap.write_tag(g, tree)
+                self.tags[i] = [g, name, None]     # written: its tree let go (Waterfall's write ran out of memory)
+                del tree
         heap.alloc(0, 0x10000)
         total = len(heap.buf)
         base = TAG_MEMORY_END - total
@@ -130,7 +132,7 @@ class MapWriter:
         ranges = [(base + s0, e - s0) for s0, e in zip(starts, ends)]
         self.relocate(heap, base)
         self.fill_tables(heap, tags_header_off, base, addrs)
-        tags = bytes(heap.buf)
+        tags = heap.buf                   # no copies of the tag and page sections (Waterfall's write ran out of memory)
 
         # ---- debug section
         sid_idx, sid_buf = self.sids.blobs()
@@ -150,7 +152,8 @@ class MapWriter:
         hdr = bytearray(self.donor.m[:0x3000])
         debug_off = 0x3000
         res_off = debug_off + len(debug)
-        pages = bytes(self.pages) + b'\0' * (align(len(self.pages), 0x1000) - len(self.pages))
+        self.pages.extend(b'\0' * (align(len(self.pages), 0x1000) - len(self.pages)))
+        pages = self.pages
         tags_off = res_off + len(pages)
         locale = self.locale + b'\0' * (align(len(self.locale), 0x1000) - len(self.locale))
         locale_off = tags_off + len(tags)
