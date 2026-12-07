@@ -85,8 +85,17 @@ int live_host_tcp_open(int nonblocking, live_host_socket *sock_out)
     *sock_out = LIVE_HOST_NO_SOCKET;
     if (!g_lh.resolved && live_host_startup() != 0)
         return LIVE_HOST_FAILED;
+#ifdef __APPLE__
+    int s = g_lh.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s >= 0 && (fcntl(s, F_SETFD, FD_CLOEXEC) < 0 ||
+        (nonblocking && fcntl(s, F_SETFL, O_NONBLOCK) < 0))) {
+        g_lh.close(s);
+        s = -1;
+    }
+#else
     int flags = SOCK_STREAM | SOCK_CLOEXEC | (nonblocking ? SOCK_NONBLOCK : 0);
     int s = g_lh.socket(AF_INET, flags, IPPROTO_TCP);
+#endif
     if (s < 0)
         return LIVE_HOST_FAILED;
     int on = 1;
@@ -227,6 +236,7 @@ void live_host_tcp_close(live_host_socket sock)
         g_lh.close((int)sock);
 }
 
+#ifndef __ANDROID__ // Android supplies live_host_tls_* in live_android.c.
 // Public OpenSSL 1.1/3 ABI. The release build needs neither OpenSSL headers nor link libraries.
 typedef struct ssl_st SSL;
 typedef struct ssl_ctx_st SSL_CTX;
@@ -450,6 +460,8 @@ void live_host_tls_close(live_host_tls *tls)
     lan_host_pages_free(tls, sizeof(*tls));
 }
 
+#endif
+
 static pthread_cond_t g_live_condition;
 static pthread_once_t g_live_condition_once = PTHREAD_ONCE_INIT;
 
@@ -457,7 +469,9 @@ static void live_condition_create(void)
 {
     pthread_condattr_t attributes;
     pthread_condattr_init(&attributes);
+#ifndef __APPLE__
     pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
     pthread_cond_init(&g_live_condition, &attributes);
     pthread_condattr_destroy(&attributes);
 }
@@ -477,7 +491,11 @@ void live_host_wait(unsigned int timeout_ms)
         return;
     }
     struct timespec until;
+#ifdef __APPLE__
+    clock_gettime(CLOCK_REALTIME, &until);
+#else
     clock_gettime(CLOCK_MONOTONIC, &until);
+#endif
     until.tv_sec += timeout_ms / 1000u;
     until.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
     if (until.tv_nsec >= 1000000000L) {

@@ -28,6 +28,7 @@ void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *block, size_t size);
 int memcmp(const void *a, const void *b, size_t size);
+size_t strlen(const char *s);
 void free(void *block);
 char *getenv(const char *name);
 /* Whole-file reads (msvcrt's stdio; the FILE structure is never looked into). */

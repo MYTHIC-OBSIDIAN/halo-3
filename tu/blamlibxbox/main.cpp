@@ -700,19 +700,25 @@ static __forceinline bool main_rasterizer_thread_owns_device()
 void render_interpolation_apply();
 // PC (port/sdk/d3d/null_device.cpp): whether frames between ticks are drawn (HALO3_FPS above 30).
 extern "C" unsigned long port_d3d_frames_between_ticks(void);
+extern "C" volatile int g_port_film_fast_seek = 0;
 #endif
 
 // @address 0x1a8480 ?process_published_game_state@@YAX_N@Z
 void process_published_game_state(bool value)
 {
     g_main_render_timing_data->accum(g_main_gamestate_timing_data);
-    if (value && main_rasterizer_thread_owns_device()) {
 #if !defined(_XBOX) || defined(__clang__)
+    if (value && main_rasterizer_thread_owns_device() && !g_port_film_fast_seek) {
         render_interpolation_apply();
-#endif
         main_render();
         return;
     }
+#else
+    if (value && main_rasterizer_thread_owns_device()) {
+        main_render();
+        return;
+    }
+#endif
     main_render_process_messages();
 }
 
@@ -2797,7 +2803,11 @@ void main_loop_body()
         float world_seconds_elapsed = 0.0f;
         float game_seconds_elapsed = 0.0f;
         long game_ticks_elapsed = 0;
+#if !defined(_XBOX) || defined(__clang__)
+        seconds_elapsed = g_port_film_fast_seek ? (1.0f / 30.0f) : main_time_update();
+#else
         seconds_elapsed = main_time_update();
+#endif
         overlapped_update();
         c_tag_resources_game_lock lock;
         // match: 0x1a8ed8: March calls main_time_halted() twice here (ternary, then set(6)); one cached call keeps
@@ -2896,9 +2906,15 @@ void main_loop_body()
     float elapsed = timing->maximum;
     if (!(elapsed < 0.06666667f))
         timing->flags.set(11, true);
+#if !defined(_XBOX) || defined(__clang__)
+    else if (!port_d3d_frames_between_ticks() && simulation_starting_up() && game_is_cooperative() && elapsed > 0.0f && elapsed < 0.025f && !timing->flags.test(8) &&
+        !timing->flags.test(9) && !timing->flags.test(0))
+        timing->flags.clear();
+#else
     else if (simulation_starting_up() && game_is_cooperative() && elapsed > 0.0f && elapsed < 0.025f && !timing->flags.test(8) &&
         !timing->flags.test(9) && !timing->flags.test(0))
         timing->flags.clear();
+#endif
     timing->flags.set(8, !main_time_is_throttled());
     main_demand_update();
     main_exception_handle_crash();
@@ -3749,7 +3765,11 @@ extern "C" void main_halt_and_spin_forever(void)
     if (!g_main_halt_exit_spin_disabled)
     {
         for (;;)
+#if defined(HALO3_64BIT) && defined(__aarch64__)
+            __asm__ volatile("nop");
+#else
             __asm nop;
+#endif
     }
     abort();
     main_set_idle_recursion(false);

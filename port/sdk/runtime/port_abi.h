@@ -7,9 +7,20 @@
 #if defined(__x86_64__) && !defined(_WIN32)
 #define PORT_MS_ABI __attribute__((ms_abi))
 #define PORT_SYSV_ABI __attribute__((sysv_abi))
+#elif (defined(__ANDROID__) || defined(__APPLE__)) && defined(__aarch64__)
+// AAPCS64 and Windows ARM64 differ at variadic and aggregate call sites.
+#define PORT_MS_ABI __attribute__((ms_abi))
+#define PORT_SYSV_ABI
 #else
 #define PORT_MS_ABI
 #define PORT_SYSV_ABI
+#endif
+
+// Explicit assembler labels bypass the C front end's Mach-O underscore.
+#ifdef __APPLE__
+#define PORT_ASM_NAME(name) "_" name
+#else
+#define PORT_ASM_NAME(name) name
 #endif
 
 #endif

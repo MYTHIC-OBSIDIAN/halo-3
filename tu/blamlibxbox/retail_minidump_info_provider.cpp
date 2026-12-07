@@ -46,7 +46,11 @@ struct s_module_section
 static __forceinline bool address_is_user_memory(unsigned long address)
 {
     bool result = false;
+#ifdef HALO3_64BIT
+    if (address != 0)
+#else
     if (address < 0x7FFFFFFF)
+#endif
         result = true;
     return result;
 }
@@ -191,7 +195,11 @@ void c_retail_minidump_info_provider::get_loaded_module(unsigned long index, _MI
     s_xenon_minidump_module_info info = {0};
     if (module && xenon_minidump_get_module_info(index, &info) != 0) {
         module->module_name_rva = 0;
+#ifdef HALO3_64BIT
+        module->base_of_image = info.image_base;
+#else
         module->base_of_image = (__int64)(int)info.image_base;
+#endif
         module->size_of_image = info.image_size;
         module->checksum = info.checksum;
         module->time_date_stamp = info.timestamp;

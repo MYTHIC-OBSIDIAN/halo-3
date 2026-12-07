@@ -247,7 +247,11 @@ void (__emit)(unsigned int opcode);
 
 #if defined(_SLIST_HEADER_)
 #define InitializeSListHead(ListHead) ((ListHead)->Alignment = 0)
+#if defined(HALO3_64BIT)
+XWINBASEAPI USHORT WINAPI QueryDepthSList(PSLIST_HEADER ListHead);
+#else
 #define QueryDepthSList(ListHead) ((USHORT)(ListHead)->Depth)
+#endif
 XWINBASEAPI PSLIST_ENTRY WINAPI InterlockedPopEntrySList(PSLIST_HEADER ListHead);
 XWINBASEAPI PSLIST_ENTRY WINAPI InterlockedPushEntrySList(PSLIST_HEADER ListHead, PSLIST_ENTRY ListEntry);
 XWINBASEAPI PSLIST_ENTRY WINAPI InterlockedFlushSList(PSLIST_HEADER ListHead);

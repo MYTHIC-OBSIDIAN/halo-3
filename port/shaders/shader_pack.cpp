@@ -11,7 +11,7 @@
 #define HALO3_64BIT 1
 #endif
 
-#if defined(__x86_64__) && !defined(_WIN32)
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
 // z_inflate* live in halo3_sdk (Win64 ms_abi, LLP64 where uLong is 32-bit); match its z_stream layout and ABI.
 extern "C" {
 #define ZLIB_VERSION "1.1.4"
@@ -54,6 +54,7 @@ int PORT_MS_ABI z_inflateEnd(z_streamp strm);
 
 struct s_shader_pack {
     uint8_t *data;
+    char *path;
     size_t size;
     const s_shader_pack_file_header *header;
     const s_shader_pack_file_module *modules;
@@ -364,9 +365,13 @@ bool validate(s_shader_pack *pack)
     for (uint32_t i = 0; i < h->shader_count; ++i) {
         const s_shader_pack_file_shader &s = pack->shaders[i];
         const uint64_t records = (uint64_t)s.parameter_count + s.binding_count + s.input_count;
+        const bool valid_stage = s.kind == k_shader_pack_kind_water_patch
+            ? s.stage == k_shader_pack_stage_vertex || s.stage == k_shader_pack_stage_hull ||
+              s.stage == k_shader_pack_stage_domain
+            : s.stage <= k_shader_pack_stage_compute;
         if (s.module_index >= h->module_count || s.name_offset >= h->string_size ||
-            (uint64_t)s.first_record + records > h->record_count || s.stage > k_shader_pack_stage_compute ||
-            s.kind > k_shader_pack_kind_function)
+            (uint64_t)s.first_record + records > h->record_count || !valid_stage ||
+            s.kind > k_shader_pack_kind_water_patch)
             return fail("shader pack: bad shader entry");
     }
     for (uint32_t i = 0; i < h->record_count; ++i) {
@@ -641,8 +646,20 @@ s_shader_pack *shader_pack_open(const char *path)
     for (int i = 0; i < 4 && candidates[i]; ++i) {
         size_t size = 0;
         uint8_t *data = read_file(candidates[i], &size);
-        if (data)
-            return open_owned(data, size);
+        if (data) {
+            s_shader_pack *pack = open_owned(data, size);
+            if (!pack)
+                return NULL;
+            const size_t path_size = strlen(candidates[i]) + 1;
+            pack->path = (char *)malloc(path_size);
+            if (!pack->path) {
+                shader_pack_close(pack);
+                fail("shader pack: out of memory");
+                return NULL;
+            }
+            memcpy(pack->path, candidates[i], path_size);
+            return pack;
+        }
     }
     fail("shader pack: file not found (HALO3_SHADER_PACK, "
 #ifdef HALO3_64BIT
@@ -673,11 +690,20 @@ void shader_pack_close(s_shader_pack *pack)
     free(pack->module_code);
     free(pack->microcode_slots);
     free(pack->xenos_slots);
+    free(pack->path);
     free(pack->data);
     free(pack);
 }
 
+const char *shader_pack_path(const s_shader_pack *pack) { return pack ? pack->path : NULL; }
+
 uint32_t shader_pack_module_count(const s_shader_pack *pack) { return pack ? pack->header->module_count : 0; }
+uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index)
+{
+    if (index >= shader_pack_module_count(pack)) return 0;
+    const s_shader_pack_file_module &m = pack->modules[index];
+    return (uint64_t(m.hash_hi) << 32) | m.hash_lo;
+}
 uint32_t shader_pack_shader_count(const s_shader_pack *pack) { return pack ? pack->header->shader_count : 0; }
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack) { return pack ? pack->header->explicit_count : 0; }
 
@@ -751,6 +777,22 @@ uint32_t shader_pack_find_template(const s_shader_pack *pack, const char *templa
                                    uint32_t stage, uint32_t vertex_type)
 {
     return shader_pack_find(pack, k_shader_pack_kind_template, template_path, entry_point, stage, vertex_type);
+}
+
+int shader_pack_find_water_patch(const s_shader_pack *pack, const s_shader_pack_shader_info *surface,
+                                uint32_t out_shaders[3])
+{
+    if (!surface || surface->kind != k_shader_pack_kind_template || surface->stage != k_shader_pack_stage_vertex ||
+        surface->vertex_type != k_shader_pack_vertex_water)
+        return 0;
+    const uint32_t stages[] = { k_shader_pack_stage_vertex, k_shader_pack_stage_hull, k_shader_pack_stage_domain };
+    for (uint32_t i = 0; i < 3; i++) {
+        out_shaders[i] = shader_pack_find(pack, k_shader_pack_kind_water_patch, surface->name, surface->entry_point,
+                                         stages[i], surface->vertex_type);
+        if (out_shaders[i] == SHADER_PACK_NOT_FOUND)
+            return 0;
+    }
+    return 1;
 }
 
 uint32_t shader_pack_find_explicit_by_name(const s_shader_pack *pack, const char *name, uint32_t stage)

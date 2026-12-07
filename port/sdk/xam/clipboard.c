@@ -1,5 +1,6 @@
 // port/sdk/xam (both hosts): the clipboard (clipboard.h): the port's own copy, and the host's clipboard when there is
 // one.
+#include "../runtime/port_cpu.h"
 #include "clipboard.h"
 
 static struct {
@@ -11,7 +12,7 @@ static struct {
 static void clipboard_lock(void)
 {
     while (__atomic_test_and_set(&g_clipboard.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void clipboard_unlock(void) { __atomic_clear(&g_clipboard.busy, __ATOMIC_RELEASE); }
 

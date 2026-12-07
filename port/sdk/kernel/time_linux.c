@@ -1,8 +1,13 @@
 // port/sdk/kernel (Linux host): time. The performance counter runs at the Xbox 360's time-base rate, 50 MHz, so
 // the counter, its frequency and __mftb agree with each other and with the console.
 #include <errno.h>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#else
 #include <sys/prctl.h>
+#endif
 #include <time.h>
+#include "../runtime/port_cpu.h"
 
 #define PORT_TIME_BASE_HZ 50000000ull
 #define PORT_SPIN_TICKS (PORT_TIME_BASE_HZ * 150ull / 1000000ull)
@@ -83,6 +88,12 @@ void PORT_MS_ABI port_sleep_until_counter(long long counter)
     unsigned long long now = port_time_base();
     static __thread int slack_set;
     if (now < deadline && deadline - now > PORT_SPIN_TICKS) {
+#ifdef __APPLE__
+        mach_timebase_info_data_t scale;
+        mach_timebase_info(&scale);
+        uint64_t wait_ns = (deadline - now - PORT_SPIN_TICKS) * (1000000000ull / PORT_TIME_BASE_HZ);
+        mach_wait_until(mach_absolute_time() + wait_ns * scale.denom / scale.numer);
+#else
         if (!slack_set) {
             prctl(PR_SET_TIMERSLACK, 1000ul, 0ul, 0ul, 0ul);
             slack_set = 1;
@@ -93,10 +104,11 @@ void PORT_MS_ABI port_sleep_until_counter(long long counter)
         };
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &when, 0) == EINTR) {
         }
+#endif
         now = port_time_base();
     }
     while (now < deadline) {
-        __builtin_ia32_pause();
+        port_cpu_relax();
         now = port_time_base();
     }
 }

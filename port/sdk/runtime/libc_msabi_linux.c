@@ -2,12 +2,14 @@
 // Game/SDK objects are compiled with --target=x86_64-pc-windows-msvc-elf (Win64 ms_abi, 32-bit long).
 // Their undefined libc/libm references are renamed foo -> __ms_foo at link time via llvm-objcopy so that
 // host runtime/data/gpu objects and glibc/libm continue to call native SysV libc/libm directly.
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__)
 
 #include "port_abi.h"
 
 #include <ctype.h>
+#if defined(__x86_64__)
 #include <emmintrin.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -102,15 +104,26 @@ PORT_MS_ABI int __ms_fseek(FILE *f, int32_t offset, int whence) { return fseek(f
 PORT_MS_ABI int32_t __ms_ftell(FILE *f) { return (int32_t)ftell(f); }
 PORT_MS_ABI int __ms_fscanf(FILE *f, const char *fmt, ...)
 {
-    // Minimal bridge for up to 4 pointer arguments if ever reached (rare/unused in retail).
     __builtin_ms_va_list ap;
     __builtin_ms_va_start(ap, fmt);
+#if defined(__APPLE__)
+    // Every scanf destination is a pointer. Both ABIs traverse a contiguous
+    // sequence of eight-byte slots after ms_va_start saves the MS registers.
+    int result = vfscanf(f, fmt, ap);
+#else
+    // The game's campaign-script scanner only makes suppressed conversions.
+    if (strcmp(fmt, "%*s\n%*s\n") == 0) {
+        __builtin_ms_va_end(ap);
+        return fscanf(f, "%*s\n%*s\n");
+    }
     void *a0 = __builtin_va_arg(ap, void *);
     void *a1 = __builtin_va_arg(ap, void *);
     void *a2 = __builtin_va_arg(ap, void *);
     void *a3 = __builtin_va_arg(ap, void *);
+    int result = fscanf(f, fmt, a0, a1, a2, a3);
+#endif
     __builtin_ms_va_end(ap);
-    return fscanf(f, fmt, a0, a1, a2, a3);
+    return result;
 }
 
 // ---- ctype / wctype ----
@@ -191,7 +204,11 @@ PORT_MS_ABI double __ms_sqrt(double x)
     __builtin_memcpy(&bits, &x, sizeof(bits));
     if (bits > UINT64_C(0x8000000000000000))
         return sqrt(x); // preserve the host's domain error handling
+#if defined(__aarch64__)
+    return __builtin_elementwise_sqrt(x);
+#else
     return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
+#endif
 }
 PORT_MS_ABI double __ms_tan(double x) { return tan(x); }
 PORT_MS_ABI float __ms_acosf(float x) { return acosf(x); }
@@ -214,14 +231,18 @@ PORT_MS_ABI float __ms_sqrtf(float x)
     __builtin_memcpy(&bits, &x, sizeof(bits));
     if (bits > 0x80000000u)
         return sqrtf(x);
+#if defined(__aarch64__)
+    return __builtin_elementwise_sqrt(x);
+#else
     return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#endif
 }
 PORT_MS_ABI float __ms_tanf(float x) { return tanf(x); }
 
 /* Clang emits libatomic calls when -fmax-type-align=4 makes 8-byte atomic
  * accesses appear potentially under-aligned. Implement them in ms_abi. */
 PORT_MS_ABI void port_ms_atomic_exchange(size_t size, void *ptr, const void *val, void *ret, int memorder)
-    __asm__("__atomic_exchange");
+    __asm__(PORT_ASM_NAME("__atomic_exchange"));
 PORT_MS_ABI void port_ms_atomic_exchange(size_t size, void *ptr, const void *val, void *ret, int memorder)
 {
     (void)memorder;
@@ -235,7 +256,7 @@ PORT_MS_ABI void port_ms_atomic_exchange(size_t size, void *ptr, const void *val
 }
 
 PORT_MS_ABI void port_ms_atomic_store(size_t size, void *ptr, const void *val, int memorder)
-    __asm__("__atomic_store");
+    __asm__(PORT_ASM_NAME("__atomic_store"));
 PORT_MS_ABI void port_ms_atomic_store(size_t size, void *ptr, const void *val, int memorder)
 {
     (void)memorder;
@@ -249,7 +270,7 @@ PORT_MS_ABI void port_ms_atomic_store(size_t size, void *ptr, const void *val, i
 }
 
 PORT_MS_ABI void port_ms_atomic_load(size_t size, const void *ptr, void *ret, int memorder)
-    __asm__("__atomic_load");
+    __asm__(PORT_ASM_NAME("__atomic_load"));
 PORT_MS_ABI void port_ms_atomic_load(size_t size, const void *ptr, void *ret, int memorder)
 {
     (void)memorder;

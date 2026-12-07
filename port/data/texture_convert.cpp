@@ -1,5 +1,6 @@
 // port/data: Xbox 360 (Xenos) texture untiling, endian conversion and format transcoding (see texture_convert.h).
 #include "texture_convert.h"
+#include "bc_decode.h"
 
 #include "data_crt.h"
 
@@ -71,15 +72,11 @@ static inline uint32_t max_u32(uint32_t a, uint32_t b) { return a > b ? a : b; }
 static inline uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
 static inline uint32_t log2_ceil(uint32_t v) {
-    uint32_t r = 0;
-    while ((1u << r) < v) ++r;
-    return r;
+    return v > 1u ? (32u - (uint32_t)__builtin_clz(v - 1u)) : 0u;
 }
 
 static inline uint32_t log2_floor(uint32_t v) {
-    uint32_t r = 0;
-    while (v >>= 1) ++r;
-    return r;
+    return v > 1u ? (31u - (uint32_t)__builtin_clz(v)) : 0u;
 }
 
 static inline uint32_t next_pow2(uint32_t v) { return 1u << log2_ceil(v); }
@@ -788,24 +785,6 @@ static void decode_dxt3a_1111(const uint8_t *block, uint8_t texels[16 * 4]) {
     }
 }
 
-// BC4 (DXT5A, one half of DXN; PC layout once endian-swapped): two 8-bit endpoints, then 3-bit codes, texel i at
-// bit 16 + 3i. e0 > e1: eight levels, else six and 0 / 255. Interpolated levels round to nearest.
-static void decode_bc4(const uint8_t *block, uint8_t *texels, uint32_t stride) {
-    const uint32_t e0 = block[0], e1 = block[1];
-    uint32_t levels[8] = { e0, e1, 0, 0, 0, 0, 0, 255 };
-    if (e0 > e1) {
-        for (uint32_t k = 1; k < 7; ++k) levels[k + 1] = ((7u - k) * e0 + k * e1 + 3u) / 7u;
-    } else {
-        for (uint32_t k = 1; k < 5; ++k) levels[k + 1] = ((5u - k) * e0 + k * e1 + 2u) / 5u;
-        levels[6] = 0;
-    }
-    for (uint32_t half = 0; half < 2; ++half) { // eight 3-bit codes in each 24-bit half
-        const uint8_t *b = block + 2 + 3 * half;
-        const uint32_t codes = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16);
-        for (uint32_t i = 0; i < 8; ++i) texels[(half * 8 + i) * stride] = (uint8_t)levels[(codes >> (3u * i)) & 7u];
-    }
-}
-
 // Xenos GPUSIGN_GAMMA fetch: the texture unit's piecewise-linear degamma (xenia xenos.cc PWLGammaToLinear: codes
 // 0-63 slope 1/4, 64-95 slope 1/2, 96-191 slope 1, 192-255 slope 2, in 10-bit units), as 16-bit UNORM.
 static uint16_t pwl_unit_to_linear16(float gamma) {
@@ -842,8 +821,8 @@ static uint32_t decode_8bit_texels(uint32_t transcode, const uint8_t *block, uin
     case k_transcode_dxt3a: decode_dxt3a(block, texels); return 4;
     case k_transcode_dxt3a_1111: decode_dxt3a_1111(block, texels); return 4;
     case k_transcode_ctx1: decode_ctx1(block, texels); return 4;
-    case k_transcode_bc4: decode_bc4(block, texels, 1); return 4;
-    case k_transcode_bc5: decode_bc4(block, texels, 2); decode_bc4(block + 8, texels + 1, 2); return 4;
+    case k_transcode_bc4: bc::decode_channel(block, texels, 1); return 4;
+    case k_transcode_bc5: bc::decode_channel(block, texels, 2); bc::decode_channel(block + 8, texels + 1, 2); return 4;
     default: memcpy(texels, block, channels); return 1;
     }
 }

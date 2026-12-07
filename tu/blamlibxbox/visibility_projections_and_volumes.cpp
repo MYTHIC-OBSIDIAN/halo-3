@@ -96,6 +96,9 @@ static __forceinline float visibility_projections_and_volumes_point_dot(const re
 }
 static __forceinline __vector4 visibility_projections_and_volumes_vector_set(float x, float y, float z, float w)
 {
+#ifdef HALO3_64BIT
+    return port_vmx_set_f32(x, y, z, w);
+#else
     __vector4 xyzw = __lvlx(&x, 0);
     __vector4 y_vector = __lvlx(&y, 0);
     __vector4 zw = __lvlx(&z, 0);
@@ -103,6 +106,7 @@ static __forceinline __vector4 visibility_projections_and_volumes_vector_set(flo
     xyzw = __vrlimi(xyzw, y_vector, 4, 3);
     zw = __vrlimi(zw, w_vector, 4, 3);
     return __vrlimi(xyzw, zw, 3, 2);
+#endif
 }
 static __forceinline __vector4 visibility_projections_and_volumes_pack(const real_plane3d *plane)
 {

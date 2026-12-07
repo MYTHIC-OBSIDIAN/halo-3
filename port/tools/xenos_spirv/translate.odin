@@ -76,6 +76,8 @@ T :: struct {
 	v_ea:         u32,
 	v_em:         u32,
 	v_em_mask:    u32,
+	v_compute_chunks: u32,
+	v_compute_bool0:  u32,
 	// uniforms
 	u_sys, u_float, u_bl, u_fetch, u_vf: u32,
 	u_push:       u32,
@@ -328,7 +330,7 @@ translate :: proc(c: ^Container, p: ^Program, allocator := context.allocator, ab
 			emit(&b.exec_modes, .ExecutionMode, t.main_fn, 7) // OriginUpperLeft
 			if t.meta.depth_output {emit(&b.exec_modes, .ExecutionMode, t.main_fn, 12)} // DepthReplacing
 		case .Compute:
-			emit(&b.exec_modes, .ExecutionMode, t.main_fn, 17, 64, 1, 1) // LocalSize
+			emit(&b.exec_modes, .ExecutionMode, t.main_fn, 17, t.abi6 ? 32 : 64, 1, 1) // LocalSize
 		case .Tess_Eval:
 			emit(&b.exec_modes, .ExecutionMode, t.main_fn, 22) // Triangles
 			emit(&b.exec_modes, .ExecutionMode, t.main_fn, 2) // SpacingFractionalEven (Xenia: continuous / adaptive)
@@ -483,7 +485,7 @@ load_float_row :: proc(t: ^T, reg: u32) -> u32 {
 	chunk := op1(b, .ShiftRightLogical, u, reg, const_u32(b, 2))
 	word_index := op1(b, .ShiftRightLogical, u, chunk, const_u32(b, 1))
 	word_offset := op1(b, .ShiftLeftLogical, u, word_index, const_u32(b, 2))
-	table_offset := stage_table_offset(t, .VS_Chunk_Table)
+	table_offset := t.v_compute_chunks != 0 ? load(b, u, t.v_compute_chunks) : stage_table_offset(t, .VS_Chunk_Table)
 	word := arena_load(t, op1(b, .IAdd, u, table_offset, word_offset), u, t.t_word_ptr, 4)
 	half := op1(b, .BitwiseAnd, u, chunk, const_u32(b, 1))
 	shift := op1(b, .ShiftLeftLogical, u, half, const_u32(b, 4))
@@ -627,7 +629,7 @@ demote :: proc(t: ^T, cond: u32) {
 bool_constant :: proc(t: ^T, index: u32) -> u32 {
 	b := &t.b
 	if t.abi6 {t.meta.module_meta.bool_mask[index >> 5] |= 1 << (index & 31)}
-	w := ubo_dword(t, t.u_bl, 0, index >> 5)
+	w := (t.v_compute_bool0 != 0 && index < 32) ? load(b, t.t_u, t.v_compute_bool0) : ubo_dword(t, t.u_bl, 0, index >> 5)
 	bit := op1(b, .BitwiseAnd, t.t_u, w, const_u32(b, 1 << (index & 31)))
 	return op1(b, .INotEqual, t.t_b, bit, const_u32(b, 0))
 }

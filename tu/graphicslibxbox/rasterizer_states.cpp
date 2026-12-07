@@ -53,6 +53,9 @@ long c_rasterizer::x_last_sampler_textures[26] = {
 
 extern "C" {
 // @address 0x81daac g_rasterizer_stencil_mode
+#ifdef HALO3_MACHO
+extern
+#endif
 c_rasterizer::e_stencil_mode g_rasterizer_stencil_mode;
 }
 

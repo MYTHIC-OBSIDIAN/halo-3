@@ -38,15 +38,17 @@ extern "C" {
 // The settings: [section] key, variable, values.
 enum port_setting {
     PORT_SETTING_WINDOW_MODE,   // [display] window_mode    HALO3_WINDOW_MODE    windowed | borderless | fullscreen  (live)
-    PORT_SETTING_RESOLUTION,    // [display] resolution     HALO3_RESOLUTION     display | native | WxH (1920x1080, ...)
+    PORT_SETTING_ASPECT_RATIO,  // [display] aspect_ratio   HALO3_ASPECT_RATIO   auto | 16:9 | 16:10 | 21:9          (live)
+    PORT_SETTING_RESOLUTION,    // [display] resolution     HALO3_RESOLUTION     native | WxH (1920x1080, 3440x1440, ...)
     PORT_SETTING_RES_SCALE,     // [display] res_scale      HALO3_RES_SCALE      1 | 2 | 3
     PORT_SETTING_FPS_CAP,       // [display] fps_cap        HALO3_FPS            0 (uncapped) | 30..1000          (live)
     PORT_SETTING_VSYNC,         // [display] vsync          HALO3_VSYNC          1 | 0 | auto (default 1)         (live)
-    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan | d3d12
+    PORT_SETTING_RENDERER,      // [display] renderer       HALO3_RENDERER       auto | vulkan (| metal on macOS)
     PORT_SETTING_HD_TEXT,       // [display] hd_text        HALO3_HD_TEXT        0 | 1                            (live)
     PORT_SETTING_HD_ASSETS,     // [display] hd_assets      HALO3_HD_ASSETS      0 | 1                            (live)
     PORT_SETTING_DRAW_DISTANCE, // [display] draw_distance  HALO3_DRAW_DISTANCE  1 | 2 | 4                        (live)
     PORT_SETTING_ANISOTROPY,    // [display] anisotropy     HALO3_ANISOTROPY     0 | 4 | 8 | 16                   (live)
+    PORT_SETTING_ANTIALIASING,  // [display] antialiasing   HALO3_AA             off | fxaa | smaa                (live)
     PORT_SETTING_SHADOW_RES,    // [display] shadow_resolution HALO3_SHADOW_RES  512 | 1024 | 2048
     PORT_SETTING_SPLITSCREEN_QUALITY, // [display] splitscreen_quality HALO3_SPLITSCREEN_QUALITY 0 | 1            (live)
     PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, // [display] splitscreen_symmetric_hud HALO3_SPLITSCREEN_SYMMETRIC_HUD (live)
@@ -58,7 +60,6 @@ enum port_setting {
     PORT_SETTING_COOP_4P,       // [network] coop_4p        HALO3_COOP_4P        1 | 0                            (live)
     PORT_SETTING_MAPS_DIR,      // [paths]   maps_dir       HALO3_DISC           the maps' folder, or the game folder
     PORT_SETTING_SHADERS_PACK,  // [paths]   shaders_pack   HALO3_SHADER_PACK    the shader pack file
-    PORT_SETTING_SHADERS_PACK_DXIL, // [paths] shaders_pack_dxil HALO3_SHADER_PACK_DXIL the Direct3D 12 renderer's pack
     PORT_SETTING_USERDATA_DIR,  // [paths]   userdata_dir   HALO3_DATA           profiles, saves, caches
     PORT_SETTING_RAW_MOUSE,     // [input]   raw_mouse      HALO3_RAW_MOUSE      1 | 0                            (live)
     PORT_SETTING_MOUSE_SENSITIVITY, // [input] mouse_sensitivity HALO3_MOUSE_SENS 0.1 .. 10.0                     (live)
@@ -68,6 +69,7 @@ enum port_setting {
     PORT_SETTING_INVERT_MOUSE_Y, // [input]  invert_mouse_y HALO3_INVERT_MOUSE_Y 0 | 1                            (live)
     PORT_SETTING_CROUCH_HOLD,   // [input]   crouch_hold    HALO3_CROUCH_HOLD    1 (hold) | 0 (toggle)            (live)
     PORT_SETTING_KBM_PRESET,    // [input]   kbm_preset     HALO3_KBM_PRESET     modern | classic                 (live)
+    PORT_SETTING_CONTROLLER_RUMBLE, // [input] controller_rumble HALO3_CONTROLLER_RUMBLE 1 | 0                    (live)
     // [bindings] <action> = <inputs>: one per keyboard and mouse action (kbm_bindings.h's PORT_KBM_ACTIONS, in its
     // order: PORT_SETTING_BINDING_FIRST + port_kbm_action), "space", "1, wheel", "none"; no variable (live)
     PORT_SETTING_BINDING_FIRST,
@@ -133,6 +135,7 @@ PORT_MS_ABI int port_config_hd_text(void);     // 0 original fonts, 1 HD fonts
 PORT_MS_ABI int port_config_hd_assets(void);   // 0 original weapon and vehicle textures, 1 the HD pack's
 PORT_MS_ABI float port_config_draw_distance(void); // 1 original, 2 high, 4 ultra
 PORT_MS_ABI unsigned int port_config_anisotropy(void); // 0 original, 4, 8, 16
+PORT_MS_ABI unsigned int port_config_antialiasing(void); // 0 off, 1 fxaa, 2 smaa
 PORT_MS_ABI unsigned int port_config_shadow_resolution(void); // 512 original, 1024 high, 2048 ultra (restart)
 PORT_MS_ABI int port_config_splitscreen_full_quality(void); // 0 original console reductions, 1 full quality
 PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void); // 0 retail TV overscan, 1 symmetric per viewport
@@ -148,6 +151,7 @@ float port_config_mouse_vehicle_sensitivity(void); // 0.1 .. 3.0
 int port_config_invert_mouse_y(void);            // 1: moving the mouse forward looks down
 int port_config_crouch_hold(void);          // 1 hold to crouch, 0 a press toggles it
 int port_config_kbm_preset(void);           // port_kbm_preset: what the bindings started from
+int port_config_controller_rumble(void);    // 1 controller rumble enabled, 0 disabled for all controllers
 // [bindings]: every action's inputs as they are now (a binding halo3.ini leaves out has kbm_preset's).
 void port_config_kbm_bindings(port_kbm_bindings *out);
 // Sets the bindings that differ from `bindings` (the menu's capture: port_kbm_assign on port_config_kbm_bindings).

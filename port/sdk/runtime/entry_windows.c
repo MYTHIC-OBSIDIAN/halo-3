@@ -5,6 +5,8 @@
 #include "port_config.h"
 #include "port_runtime.h"
 
+int port_desktop_prewarm(void);
+
 typedef int(__cdecl *port_c_init)(void);
 typedef void(__cdecl *port_cpp_init)(void);
 
@@ -61,6 +63,11 @@ void __cdecl port_entry(void)
 {
     // PORT_TRACE_INIT=1 reports each static constructor before it runs. The settings (halo3.ini) set the HALO3_*
     // variables the launch left unset before any initializer or subsystem reads them.
+    const char *prewarm = getenv("HALO3_PREWARM_ONLY");
+    if (prewarm && prewarm[0] == '1' && !prewarm[1]) {
+        port_config_init();
+        _exit(port_desktop_prewarm());
+    }
     port_install_crash_handler();
     port_protect_poisoned_data();
     port_config_init();

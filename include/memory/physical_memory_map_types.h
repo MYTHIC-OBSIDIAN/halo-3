@@ -44,8 +44,12 @@ static __forceinline c_basic_buffer<void> physical_memory_current_stage_buffer()
 {
     physical_stage *stage = &g_physical_memory_globals.stages[g_physical_memory_globals.current_stage];
     char *begin = static_cast<char *>(physical_memory_map_physical_address(stage->begin));
+#ifdef HALO3_64BIT
+    return c_basic_buffer<void>(begin, stage->end - stage->begin);
+#else
     char *end = static_cast<char *>(physical_memory_map_physical_address(stage->end));
     return c_basic_buffer<void>(begin, end - begin);
+#endif
 }
 
 #endif

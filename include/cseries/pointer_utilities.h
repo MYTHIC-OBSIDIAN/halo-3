@@ -2,15 +2,26 @@
 #define CSERIES_POINTER_UTILITIES_H
 
 #include <stdlib.h>
+#ifdef HALO3_64BIT
+#include "port_tag_address.h"
+#endif
 
 static __forceinline unsigned int address_from_pointer(const void *pointer)
 {
+#ifdef HALO3_64BIT
+    return port_tag_encode(pointer);
+#else
     return static_cast<unsigned int>(reinterpret_cast<uintptr_t>(pointer));
+#endif
 }
 
 static __forceinline void *pointer_from_address(unsigned int address)
 {
+#ifdef HALO3_64BIT
+    return port_tag_decode(address);
+#else
     return reinterpret_cast<void *>(static_cast<uintptr_t>(address));
+#endif
 }
 
 static __forceinline unsigned int align_address(unsigned int address, long alignment_bits)

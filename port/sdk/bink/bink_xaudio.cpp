@@ -272,7 +272,7 @@ int Open(BINKSND *sound, unsigned int frequency, int bits, int channels, unsigne
     void *voice = bink_xaudio_voice_create(frequency, (unsigned)channels, (unsigned)bits);
     if (voice == 0)
         return 0;
-    channel->voice.handle = (unsigned int)(size_t)voice;
+    channel->voice.handle = (decltype(channel->voice.handle))(size_t)voice;
     ring_rate(channel) = frequency;
     entry->latency = 0;
     const unsigned bytes_per_second = (unsigned)(bits >> 3) * (unsigned)channels * frequency;
@@ -287,7 +287,7 @@ int Open(BINKSND *sound, unsigned int frequency, int bits, int channels, unsigne
                            movie->frame_rate);
     channel->buffer = (unsigned char *)radmalloc((int)channel->buffer_size, 0, 0, 0, 0, 0);
     if (channel->buffer == 0) {
-        XAudioVoice_Release((int)channel->voice.handle);
+        XAudioVoice_Release(channel->voice.handle);
         channel->voice.handle = 0;
         return 0;
     }

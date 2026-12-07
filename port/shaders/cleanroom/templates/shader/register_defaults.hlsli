@@ -1,0 +1,220 @@
+// XDK input wrappers may bind any subset of these material resources per entry.
+#ifndef PARAM_REGISTER_albedo_color
+#define PARAM_REGISTER_albedo_color
+#endif
+#ifndef PARAM_REGISTER_albedo_color2
+#define PARAM_REGISTER_albedo_color2
+#endif
+#ifndef PARAM_REGISTER_albedo_color3
+#define PARAM_REGISTER_albedo_color3
+#endif
+#ifndef PARAM_REGISTER_base_map
+#define PARAM_REGISTER_base_map
+#endif
+#ifndef PARAM_REGISTER_base_map_xform
+#define PARAM_REGISTER_base_map_xform
+#endif
+#ifndef PARAM_REGISTER_detail_map
+#define PARAM_REGISTER_detail_map
+#endif
+#ifndef PARAM_REGISTER_detail_map_xform
+#define PARAM_REGISTER_detail_map_xform
+#endif
+#ifndef PARAM_REGISTER_detail_map2
+#define PARAM_REGISTER_detail_map2
+#endif
+#ifndef PARAM_REGISTER_detail_map2_xform
+#define PARAM_REGISTER_detail_map2_xform
+#endif
+#ifndef PARAM_REGISTER_detail_map3
+#define PARAM_REGISTER_detail_map3
+#endif
+#ifndef PARAM_REGISTER_detail_map3_xform
+#define PARAM_REGISTER_detail_map3_xform
+#endif
+#ifndef PARAM_REGISTER_change_color_map
+#define PARAM_REGISTER_change_color_map
+#endif
+#ifndef PARAM_REGISTER_change_color_map_xform
+#define PARAM_REGISTER_change_color_map_xform
+#endif
+#ifndef PARAM_REGISTER_primary_change_color
+#define PARAM_REGISTER_primary_change_color
+#endif
+#ifndef PARAM_REGISTER_secondary_change_color
+#define PARAM_REGISTER_secondary_change_color
+#endif
+#ifndef PARAM_REGISTER_tertiary_change_color
+#define PARAM_REGISTER_tertiary_change_color
+#endif
+#ifndef PARAM_REGISTER_quaternary_change_color
+#define PARAM_REGISTER_quaternary_change_color
+#endif
+#ifndef PARAM_REGISTER_detail_map_overlay
+#define PARAM_REGISTER_detail_map_overlay
+#endif
+#ifndef PARAM_REGISTER_detail_map_overlay_xform
+#define PARAM_REGISTER_detail_map_overlay_xform
+#endif
+#ifndef PARAM_REGISTER_color_mask_map
+#define PARAM_REGISTER_color_mask_map
+#endif
+#ifndef PARAM_REGISTER_color_mask_map_xform
+#define PARAM_REGISTER_color_mask_map_xform
+#endif
+#ifndef PARAM_REGISTER_neutral_gray
+#define PARAM_REGISTER_neutral_gray
+#endif
+#ifndef PARAM_REGISTER_height_scale
+#define PARAM_REGISTER_height_scale
+#endif
+#ifndef PARAM_REGISTER_height_map
+#define PARAM_REGISTER_height_map
+#endif
+#ifndef PARAM_REGISTER_height_map_xform
+#define PARAM_REGISTER_height_map_xform
+#endif
+#ifndef PARAM_REGISTER_height_scale_map
+#define PARAM_REGISTER_height_scale_map
+#endif
+#ifndef PARAM_REGISTER_height_scale_map_xform
+#define PARAM_REGISTER_height_scale_map_xform
+#endif
+#ifndef PARAM_REGISTER_bump_map
+#define PARAM_REGISTER_bump_map
+#endif
+#ifndef PARAM_REGISTER_bump_map_xform
+#define PARAM_REGISTER_bump_map_xform
+#endif
+#ifndef PARAM_REGISTER_bump_detail_map
+#define PARAM_REGISTER_bump_detail_map
+#endif
+#ifndef PARAM_REGISTER_bump_detail_map_xform
+#define PARAM_REGISTER_bump_detail_map_xform
+#endif
+#ifndef PARAM_REGISTER_self_illum_intensity
+#define PARAM_REGISTER_self_illum_intensity
+#endif
+#ifndef PARAM_REGISTER_self_illum_map
+#define PARAM_REGISTER_self_illum_map
+#endif
+#ifndef PARAM_REGISTER_self_illum_map_xform
+#define PARAM_REGISTER_self_illum_map_xform
+#endif
+#ifndef PARAM_REGISTER_self_illum_color
+#define PARAM_REGISTER_self_illum_color
+#endif
+#ifndef PARAM_REGISTER_alpha_mask_map
+#define PARAM_REGISTER_alpha_mask_map
+#endif
+#ifndef PARAM_REGISTER_noise_map_a
+#define PARAM_REGISTER_noise_map_a
+#endif
+#ifndef PARAM_REGISTER_noise_map_b
+#define PARAM_REGISTER_noise_map_b
+#endif
+#ifndef PARAM_REGISTER_alpha_mask_map_xform
+#define PARAM_REGISTER_alpha_mask_map_xform
+#endif
+#ifndef PARAM_REGISTER_noise_map_a_xform
+#define PARAM_REGISTER_noise_map_a_xform
+#endif
+#ifndef PARAM_REGISTER_noise_map_b_xform
+#define PARAM_REGISTER_noise_map_b_xform
+#endif
+#ifndef PARAM_REGISTER_color_medium
+#define PARAM_REGISTER_color_medium
+#endif
+#ifndef PARAM_REGISTER_color_sharp
+#define PARAM_REGISTER_color_sharp
+#endif
+#ifndef PARAM_REGISTER_color_wide
+#define PARAM_REGISTER_color_wide
+#endif
+#ifndef PARAM_REGISTER_thinness_medium
+#define PARAM_REGISTER_thinness_medium
+#endif
+#ifndef PARAM_REGISTER_thinness_sharp
+#define PARAM_REGISTER_thinness_sharp
+#endif
+#ifndef PARAM_REGISTER_thinness_wide
+#define PARAM_REGISTER_thinness_wide
+#endif
+#ifndef PARAM_REGISTER_channel_a
+#define PARAM_REGISTER_channel_a
+#endif
+#ifndef PARAM_REGISTER_channel_b
+#define PARAM_REGISTER_channel_b
+#endif
+#ifndef PARAM_REGISTER_channel_c
+#define PARAM_REGISTER_channel_c
+#endif
+#ifndef PARAM_REGISTER_self_illum_detail_map
+#define PARAM_REGISTER_self_illum_detail_map
+#endif
+#ifndef PARAM_REGISTER_self_illum_detail_map_xform
+#define PARAM_REGISTER_self_illum_detail_map_xform
+#endif
+#ifndef PARAM_REGISTER_meter_map
+#define PARAM_REGISTER_meter_map
+#endif
+#ifndef PARAM_REGISTER_meter_map_xform
+#define PARAM_REGISTER_meter_map_xform
+#endif
+#ifndef PARAM_REGISTER_meter_color_off
+#define PARAM_REGISTER_meter_color_off
+#endif
+#ifndef PARAM_REGISTER_meter_color_on
+#define PARAM_REGISTER_meter_color_on
+#endif
+#ifndef PARAM_REGISTER_meter_value
+#define PARAM_REGISTER_meter_value
+#endif
+#ifndef PARAM_REGISTER_primary_change_color_blend
+#define PARAM_REGISTER_primary_change_color_blend
+#endif
+#ifndef PARAM_REGISTER_env_tint_color
+#define PARAM_REGISTER_env_tint_color
+#endif
+#ifndef PARAM_REGISTER_environment_map
+#define PARAM_REGISTER_environment_map : register(s1)
+#endif
+#ifndef PARAM_REGISTER_env_roughness_scale
+#define PARAM_REGISTER_env_roughness_scale
+#endif
+#ifndef PARAM_REGISTER_dynamic_environment_map_0
+#define PARAM_REGISTER_dynamic_environment_map_0 : register(s1)
+#endif
+#ifndef PARAM_REGISTER_dynamic_environment_map_1
+#define PARAM_REGISTER_dynamic_environment_map_1 : register(s2)
+#endif
+#ifndef PARAM_REGISTER_flat_environment_map
+#define PARAM_REGISTER_flat_environment_map
+#endif
+#ifndef PARAM_REGISTER_flat_envmap_matrix_x
+#define PARAM_REGISTER_flat_envmap_matrix_x
+#endif
+#ifndef PARAM_REGISTER_flat_envmap_matrix_y
+#define PARAM_REGISTER_flat_envmap_matrix_y
+#endif
+#ifndef PARAM_REGISTER_flat_envmap_matrix_z
+#define PARAM_REGISTER_flat_envmap_matrix_z
+#endif
+#ifndef PARAM_REGISTER_hemisphere_percentage
+#define PARAM_REGISTER_hemisphere_percentage
+#endif
+#ifndef PARAM_REGISTER_env_bloom_override
+#define PARAM_REGISTER_env_bloom_override
+#endif
+#ifndef PARAM_REGISTER_env_bloom_override_intensity
+#define PARAM_REGISTER_env_bloom_override_intensity
+#endif
+#ifndef PARAM_REGISTER_env_bloom_override_output
+#define PARAM_REGISTER_env_bloom_override_output
+#endif
+#ifndef PARAM_REGISTER_alpha_test_map
+#define PARAM_REGISTER_alpha_test_map
+#endif
+#ifndef PARAM_REGISTER_alpha_test_map_xform
+#define PARAM_REGISTER_alpha_test_map_xform
+#endif

@@ -176,6 +176,9 @@ public:
         return result;
     }
 private:
+#if !defined(_XBOX) || defined(__clang__)
+    friend class c_gui_screen_alpha_motd;
+#endif
     __forceinline void clear_display_groups()
     {
         for (long group_index = 0; group_index < 2; group_index++)

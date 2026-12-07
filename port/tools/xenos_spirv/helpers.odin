@@ -136,16 +136,15 @@ helper_rect_gs :: proc(locations: u32, allocator := context.allocator) -> []u32 
 	f := b.t_float
 	i := b.t_int
 	interface := make([dynamic]u32, context.temp_allocator)
-	in_pos := global_var(&b, .Input, type_array(&b, v4, 3))
-	decorate(&b, in_pos, .BuiltIn, u32(BuiltIn.Position))
+	// Group per-vertex built-ins as gl_PerVertex. The outer input array selects the triangle vertex.
 	cd_t := type_array(&b, f, SYS_CLIP_PLANES)
-	in_cd := global_var(&b, .Input, type_array(&b, cd_t, 3))
-	decorate(&b, in_cd, .BuiltIn, 3) // ClipDistance
-	out_pos := global_var(&b, .Output, v4)
-	decorate(&b, out_pos, .BuiltIn, u32(BuiltIn.Position))
-	out_cd := global_var(&b, .Output, cd_t)
-	decorate(&b, out_cd, .BuiltIn, 3)
-	append(&interface, in_pos, in_cd, out_pos, out_cd)
+	per_vertex := type_struct(&b, v4, cd_t)
+	decorate(&b, per_vertex, .Block)
+	member_decorate(&b, per_vertex, 0, .BuiltIn, u32(BuiltIn.Position))
+	member_decorate(&b, per_vertex, 1, .BuiltIn, 3) // ClipDistance
+	in_vertex := global_var(&b, .Input, type_array(&b, per_vertex, 3))
+	out_vertex := global_var(&b, .Output, per_vertex)
+	append(&interface, in_vertex, out_vertex)
 	ins, outs: [32]u32
 	for l in u32(0) ..< 32 {
 		if locations & (1 << l) == 0 {continue}
@@ -163,11 +162,13 @@ helper_rect_gs :: proc(locations: u32, allocator := context.allocator) -> []u32 
 	picd := type_ptr(&b, .Input, cd_t)
 	pin_v4 := piv4
 	ci :: proc(b: ^Builder, v: i32) -> u32 {return const_i32(b, v)}
+	out_pos := access(&b, type_ptr(&b, .Output, v4), out_vertex, ci(&b, 0))
+	out_cd := access(&b, type_ptr(&b, .Output, cd_t), out_vertex, ci(&b, 1))
 	// squared edge lengths: [0] 12, [1] 20, [2] 01
 	edge: [3]u32
 	for k in 0 ..< 3 {
-		p0 := load(&b, v4, access(&b, piv4, in_pos, ci(&b, i32((1 + k) % 3))))
-		p1 := load(&b, v4, access(&b, piv4, in_pos, ci(&b, i32((2 + k) % 3))))
+		p0 := load(&b, v4, access(&b, piv4, in_vertex, ci(&b, i32((1 + k) % 3)), ci(&b, 0)))
+		p1 := load(&b, v4, access(&b, piv4, in_vertex, ci(&b, i32((2 + k) % 3)), ci(&b, 0)))
 		dx := arith(&b, .FSub, f, extract(&b, f, p1, 0), extract(&b, f, p0, 0))
 		dy := arith(&b, .FSub, f, extract(&b, f, p1, 1), extract(&b, f, p0, 1))
 		edge[k] = arith(&b, .FAdd, f, arith(&b, .FMul, f, dx, dx), arith(&b, .FMul, f, dy, dy))
@@ -186,8 +187,8 @@ helper_rect_gs :: proc(locations: u32, allocator := context.allocator) -> []u32 
 			if ins[l] == 0 {continue}
 			store(&b, outs[l], load(&b, v4, access(&b, pin_v4, ins[l], vi[k])))
 		}
-		store(&b, out_pos, load(&b, v4, access(&b, piv4, in_pos, vi[k])))
-		store(&b, out_cd, load(&b, cd_t, access(&b, picd, in_cd, vi[k])))
+		store(&b, out_pos, load(&b, v4, access(&b, piv4, in_vertex, vi[k], ci(&b, 0))))
+		store(&b, out_cd, load(&b, cd_t, access(&b, picd, in_vertex, vi[k], ci(&b, 1))))
 		op0(&b, .EmitVertex)
 	}
 	mirror :: proc(b: ^Builder, ty: u32, a, c, d: u32) -> u32 {
@@ -202,16 +203,16 @@ helper_rect_gs :: proc(locations: u32, allocator := context.allocator) -> []u32 
 		store(&b, outs[l], mirror(&b, v4, a, c, d))
 	}
 	{
-		a := load(&b, v4, access(&b, piv4, in_pos, vi[0]))
-		c := load(&b, v4, access(&b, piv4, in_pos, vi[1]))
-		d := load(&b, v4, access(&b, piv4, in_pos, vi[2]))
+		a := load(&b, v4, access(&b, piv4, in_vertex, vi[0], ci(&b, 0)))
+		c := load(&b, v4, access(&b, piv4, in_vertex, vi[1], ci(&b, 0)))
+		d := load(&b, v4, access(&b, piv4, in_vertex, vi[2], ci(&b, 0)))
 		store(&b, out_pos, mirror(&b, v4, a, c, d))
 		pf := type_ptr(&b, .Input, f)
 		po := type_ptr(&b, .Output, f)
 		for k in u32(0) ..< SYS_CLIP_PLANES {
-			ca := load(&b, f, access(&b, pf, in_cd, vi[0], const_u32(&b, k)))
-			cc := load(&b, f, access(&b, pf, in_cd, vi[1], const_u32(&b, k)))
-			cdd := load(&b, f, access(&b, pf, in_cd, vi[2], const_u32(&b, k)))
+			ca := load(&b, f, access(&b, pf, in_vertex, vi[0], ci(&b, 1), const_u32(&b, k)))
+			cc := load(&b, f, access(&b, pf, in_vertex, vi[1], ci(&b, 1), const_u32(&b, k)))
+			cdd := load(&b, f, access(&b, pf, in_vertex, vi[2], ci(&b, 1), const_u32(&b, k)))
 			store(&b, access(&b, po, out_cd, const_u32(&b, k)), mirror(&b, f, ca, cc, cdd))
 		}
 	}

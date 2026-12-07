@@ -34,6 +34,7 @@
 // Resources (textures, surfaces, vertex/index buffers, shaders, vertex declarations, queries, command buffers) are
 // backed by real host allocations with populated Xenon headers (xgraphics.cpp) so the rasterizer's initialization,
 // surface-alias calculations, and CPU-side buffer locks succeed without a GPU.
+#include "../include/port_tag_address.h"
 #include <xtl.h>
 #include <xgraphics.h>
 #include <stdlib.h>
@@ -149,6 +150,7 @@ struct s_port_device
     s_port_vk_draw draw;
     uint64_t dirty_mask;
     uint32_t resource_touch_epoch;
+    uint32_t resource_map_seq;
     const s_vertex_shader_binding *cached_binding;
     uint32_t vs_chunk_gen[64];
     uint32_t ps_chunk_gen[64];
@@ -306,6 +308,23 @@ bool live(const s_port_device *pd) { return pd->hal && pd->recording == 0 && gpu
 // a 4-byte one. The per-draw paths below (state for each draw, its 26 samplers, constants, replayed command buffers)
 // therefore copy and clear with the compiler's builtins, which expand fixed sizes inline, as port/sdk/vmx does.
 // memcmp has no such builtin (__builtin_memcmp is still the library call): fixed-size compares are written out.
+template <typename T>
+static __forceinline bool raw_equal(const T &a, const T &b)
+{
+    static_assert((sizeof(T) % 4u) == 0u, "raw_equal requires 4-byte multiple size");
+    constexpr size_t n8 = sizeof(T) / 8u;
+    const uint64_t *pa = (const uint64_t *)&a;
+    const uint64_t *pb = (const uint64_t *)&b;
+    uint64_t diff = 0;
+    for (size_t i = 0; i < n8; ++i)
+        diff |= pa[i] ^ pb[i];
+    if constexpr ((sizeof(T) & 4u) != 0u) {
+        const uint32_t *pa4 = (const uint32_t *)(pa + n8);
+        const uint32_t *pb4 = (const uint32_t *)(pb + n8);
+        diff |= *pa4 ^ *pb4;
+    }
+    return diff == 0;
+}
 DWORD swap32(DWORD v) { return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24); }
 DWORD float_bits(float f) { DWORD d; __builtin_memcpy(&d, &f, 4); return d; }
 float bits_float(DWORD d) { float f; __builtin_memcpy(&f, &d, 4); return f; }
@@ -770,9 +789,19 @@ bool texture_info(D3DBaseTexture *texture, s_port_vk_texture *out)
     return port_d3d_texture_get_source(texture, &out->source) != 0;
 }
 
+inline uint32_t current_tag_map_seq()
+{
+#ifdef HALO3_64BIT
+    return __atomic_load_n(&port_tag_map_seq, __ATOMIC_ACQUIRE);
+#else
+    return 0u;
+#endif
+}
+
 // Header words used to derive a bound texture's description. The description itself lives in the HAL packet.
 struct s_texture_header {
     const D3DBaseTexture *texture;
+    uint32_t map_seq;
     DWORD common, identifier;
     DWORD format[6];
 };
@@ -780,7 +809,9 @@ s_texture_header g_texture_headers[PORT_VK_SAMPLER_COUNT];
 
 bool texture_header_unchanged(const s_texture_header &header, const D3DBaseTexture *texture)
 {
-    return header.texture == texture && header.common == texture->Common && header.identifier == texture->Identifier &&
+    const uint32_t seq = current_tag_map_seq();
+    return (seq & 1u) == 0u && header.map_seq == seq &&
+           header.texture == texture && header.common == texture->Common && header.identifier == texture->Identifier &&
            __builtin_memcmp(header.format, texture->Format.dword, sizeof(header.format)) == 0;
 }
 
@@ -931,27 +962,90 @@ void publish_window(s_port_device *pd)
     next_gen(d.vp_gen);
 }
 
+struct s_stream_info_cache_entry {
+    const D3DVertexBuffer *vb;
+    uint32_t touch_epoch;
+    uint32_t map_seq;
+    DWORD common, identifier;
+    DWORD base_addr, fmt_size;
+    const void *data;
+    const void *key;
+    uint32_t size;
+    uint32_t big_endian;
+};
+constexpr uint32_t k_stream_info_cache_size = 256;
+s_stream_info_cache_entry g_stream_info_cache[k_stream_info_cache_size];
+
 bool publish_stream(s_port_device *pd, DWORD index)
 {
     const s_stream_binding &binding = pd->state.streams[index];
     D3DVertexBuffer *vb = binding.buffer;
-    s_port_vk_stream stream = {};
-    if (vb) {
-        // CPU-created buffers may be persistently mapped and rewritten without another Lock.
-        stream.data = (const void *)((size_t)(DWORD)vb->Format.BaseAddress << 2);
-        stream.key = ((vb->Common & D3DCOMMON_D3DCREATED) || port_vk_buffer_was_mapped(vb, stream.data)) ? 0 : vb;
-        stream.size = vb->Format.Size * 4u;
-        stream.offset = binding.offset;
-        stream.stride = binding.stride ? binding.stride : pd->cached_binding ? pd->cached_binding->strides[index] : 0u;
-        stream.big_endian = xenos_order(vb);
-    }
     s_port_vk_draw &d = pd->draw;
     const uint32_t bit = 1u << index;
-    if (((d.stream_mask & bit) != 0) == (vb != 0) &&
-        __builtin_memcmp(&d.streams[index], &stream, sizeof(stream)) == 0)
+    if (!vb) {
+        if ((d.stream_mask & bit) == 0 && d.streams[index].data == 0 && d.streams[index].key == 0 &&
+            d.streams[index].offset == 0 && d.streams[index].size == 0 && d.streams[index].stride == 0 &&
+            d.streams[index].big_endian == 0)
+            return false;
+        d.streams[index] = {};
+        d.stream_mask &= ~bit;
+        pd->dirty_mask |= PORT_VK_DIRTY_STREAMS;
+        next_gen(d.stream_gen);
+        return true;
+    }
+    s_port_vk_stream stream;
+    const DWORD common = vb->Common;
+    const DWORD base_addr = (DWORD)vb->Format.BaseAddress;
+    const DWORD fmt_size = (DWORD)vb->Format.Size;
+    if (__builtin_expect((common & D3DCOMMON_D3DCREATED) == 0, 1)) {
+        const uint32_t cur_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
+        const uint32_t cur_seq = current_tag_map_seq();
+        const DWORD identifier = vb->Identifier;
+        const uint64_t sh = (uintptr_t)vb * 11400714819323198485ull;
+        auto &sc = g_stream_info_cache[(uint32_t)(sh >> 56) & (k_stream_info_cache_size - 1u)];
+        if (__builtin_expect(sc.vb == vb && sc.touch_epoch == cur_epoch &&
+                             (cur_seq & 1u) == 0u && sc.map_seq == cur_seq &&
+                             sc.common == common && sc.identifier == identifier &&
+                             sc.base_addr == base_addr && sc.fmt_size == fmt_size, 1)) {
+            stream.data = sc.data;
+            stream.key = sc.key;
+            stream.size = sc.size;
+            stream.big_endian = sc.big_endian;
+        } else {
+            stream.data = (const void *)port_tag_decode(base_addr << 2);
+            stream.key = port_vk_buffer_was_mapped(vb, stream.data) ? 0 : vb;
+            stream.size = fmt_size * 4u;
+            stream.big_endian = xenos_order(vb);
+            if ((cur_seq & 1u) == 0u && current_tag_map_seq() == cur_seq) {
+                sc.vb = vb;
+                sc.touch_epoch = cur_epoch;
+                sc.map_seq = cur_seq;
+                sc.common = common;
+                sc.identifier = identifier;
+                sc.base_addr = base_addr;
+                sc.fmt_size = fmt_size;
+                sc.data = stream.data;
+                sc.key = stream.key;
+                sc.size = stream.size;
+                sc.big_endian = stream.big_endian;
+            }
+        }
+    } else {
+        // CPU-created buffers may be persistently mapped and rewritten without another Lock.
+        stream.data = (const void *)port_tag_decode(base_addr << 2);
+        stream.key = 0;
+        stream.size = fmt_size * 4u;
+        stream.big_endian = xenos_order(vb);
+    }
+    stream.offset = binding.offset;
+    stream.stride = binding.stride ? binding.stride : pd->cached_binding ? pd->cached_binding->strides[index] : 0u;
+    if ((d.stream_mask & bit) != 0 &&
+        d.streams[index].key == stream.key && d.streams[index].data == stream.data &&
+        d.streams[index].offset == stream.offset && d.streams[index].size == stream.size &&
+        d.streams[index].stride == stream.stride && d.streams[index].big_endian == stream.big_endian)
         return false;
     d.streams[index] = stream;
-    d.stream_mask = (d.stream_mask & ~bit) | (vb ? bit : 0u);
+    d.stream_mask |= bit;
     pd->dirty_mask |= PORT_VK_DIRTY_STREAMS;
     next_gen(d.stream_gen);
     return true;
@@ -961,7 +1055,7 @@ void publish_declaration(s_port_device *pd)
 {
     const s_vertex_shader_binding *binding;
     D3DVertexDeclaration *declaration = draw_declaration(pd->state, &binding);
-    const void *elements = declaration ? (const void *)(size_t)((s_null_object *)declaration)->payload[0] : 0;
+    const void *elements = declaration ? (const void *)port_tag_decode(((s_null_object *)declaration)->payload[0]) : 0;
     if (pd->draw.declaration != elements) {
         pd->draw.declaration = elements;
         pd->dirty_mask |= PORT_VK_DIRTY_VDECL;
@@ -1017,13 +1111,13 @@ void apply_indices(s_port_device *pd, D3DIndexBuffer *buffer)
         return;
     s_port_vk_indices indices = {};
     if (buffer) {
-        indices.data = (const void *)(size_t)buffer->Address;
+        indices.data = (const void *)port_tag_decode(buffer->Address);
         indices.key = ((buffer->Common & D3DCOMMON_D3DCREATED) || port_vk_buffer_was_mapped(buffer, indices.data)) ? 0 : buffer;
         indices.size = buffer->Size;
         indices.index_size = (buffer->Common & D3DINDEXBUFFER_INDEX32) ? 4u : 2u;
         indices.big_endian = xenos_order(buffer);
     }
-    if (__builtin_memcmp(&pd->draw.indices, &indices, sizeof(indices)) != 0) {
+    if (!raw_equal(pd->draw.indices, indices)) {
         pd->draw.indices = indices;
         pd->dirty_mask |= PORT_VK_DIRTY_IB;
     }
@@ -1055,6 +1149,18 @@ void dirty_sampler(s_port_device *pd, DWORD slot, uint64_t bits)
     next_gen(pd->draw.samplers_any_gen);
 }
 
+struct s_texture_info_cache_entry {
+    const D3DBaseTexture *texture;
+    uint32_t touch_epoch;
+    uint32_t map_seq;
+    DWORD common, identifier;
+    DWORD format[6];
+    bool bound;
+    s_port_vk_texture info;
+};
+constexpr uint32_t k_texture_info_cache_size = 512;
+s_texture_info_cache_entry g_texture_info_cache[k_texture_info_cache_size];
+
 void publish_texture(s_port_device *pd, DWORD slot)
 {
     if (slot >= PORT_VK_SAMPLER_COUNT)
@@ -1069,15 +1175,41 @@ void publish_texture(s_port_device *pd, DWORD slot)
     bool bound = false;
     header.texture = texture;
     if (texture) {
+        const uint32_t cur_seq = current_tag_map_seq();
+        header.map_seq = cur_seq;
         header.common = texture->Common;
         header.identifier = texture->Identifier;
         __builtin_memcpy(header.format, texture->Format.dword, sizeof(header.format));
-        bound = texture_info(texture, &info);
+        const uint32_t cur_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
+        const uint64_t th = (uintptr_t)texture * 11400714819323198485ull;
+        auto &tc = g_texture_info_cache[(uint32_t)(th >> 55) & (k_texture_info_cache_size - 1u)];
+        if (tc.texture == texture && tc.touch_epoch == cur_epoch &&
+            (cur_seq & 1u) == 0u && tc.map_seq == cur_seq &&
+            tc.common == header.common && tc.identifier == header.identifier &&
+            __builtin_memcmp(tc.format, header.format, sizeof(header.format)) == 0) {
+            bound = tc.bound;
+            info = tc.info;
+        } else {
+            bound = texture_info(texture, &info);
+            const uint32_t after_seq = current_tag_map_seq();
+            if ((cur_seq & 1u) == 0u && after_seq == cur_seq) {
+                tc.texture = texture;
+                tc.touch_epoch = cur_epoch;
+                tc.map_seq = cur_seq;
+                tc.common = header.common;
+                tc.identifier = header.identifier;
+                __builtin_memcpy(tc.format, header.format, sizeof(header.format));
+                tc.bound = bound;
+                tc.info = info;
+            } else {
+                header.map_seq = 1u; // writer overlapped decode; force re-check next time
+            }
+        }
     } else if (st.unbound_valid[slot]) {
         bound = true;
         info = st.unbound[slot];
     }
-    if (s.bound != bound || __builtin_memcmp(&s.texture, &info, sizeof(info)) != 0) {
+    if (s.bound != bound || !raw_equal(s.texture, info)) {
         s.bound = bound;
         s.texture = info;
         dirty_sampler(pd, slot, PORT_VK_DIRTY_TEXTURE(slot));
@@ -1090,7 +1222,7 @@ void publish_sampler(s_port_device *pd, DWORD slot)
         return;
     s_port_vk_sampler_state state;
     sampler_state_for_host(pd, slot, &state);
-    if (__builtin_memcmp(&pd->draw.samplers[slot].state, &state, sizeof(state)) != 0) {
+    if (!raw_equal(pd->draw.samplers[slot].state, state)) {
         pd->draw.samplers[slot].state = state;
         dirty_sampler(pd, slot, PORT_VK_DIRTY_SAMPLER(slot));
     }
@@ -1144,11 +1276,13 @@ void publish_draw(s_port_device *pd)
 void refresh_placed_resources(s_port_device *pd)
 {
     const uint32_t epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
-    if (pd->resource_touch_epoch == epoch)
+    const uint32_t seq = current_tag_map_seq();
+    if (pd->resource_touch_epoch == epoch && (seq & 1u) == 0u && pd->resource_map_seq == seq)
         return;
     if (epoch < pd->resource_touch_epoch)
         port_vk_invalidate_draw_caches();
     pd->resource_touch_epoch = epoch;
+    pd->resource_map_seq = (seq & 1u) == 0u ? seq : 1u;
     for (DWORD i = 0; i < PORT_VK_SAMPLER_COUNT; i++)
         if (pd->state.textures[i])
             publish_texture(pd, i);
@@ -1237,9 +1371,9 @@ void register_tag_object(const void *object, uint32_t stage)
     const DWORD *words = (const DWORD *)((const char *)object + container);
     const DWORD identifier = ((const D3DResource *)object)->Identifier;
     if ((words[0] & 0xffffff00u) == k_container_magic)
-        register_shader(object, stage, words, (const void *)(size_t)identifier, true);
+        register_shader(object, stage, words, (const void *)port_tag_decode(identifier), true);
     else if ((swap32(words[0]) & 0xffffff00u) == k_container_magic)
-        register_shader(object, stage, words, (const void *)(size_t)swap32(identifier), false);
+        register_shader(object, stage, words, (const void *)port_tag_decode(swap32(identifier)), false);
 }
 
 void forward_render_target(DWORD index, D3DSurface *surface)
@@ -1405,7 +1539,7 @@ void record_sampler(s_port_device *pd, DWORD sampler)
     if (!a)
         return;
     a[0] = sampler;
-    a[1] = (DWORD)(size_t)pd->state.textures[sampler];
+    a[1] = port_tag_encode(pd->state.textures[sampler]);
     __builtin_memcpy(a + 2, fetch_of(pd, sampler), 24);
     for (int i = 0; i < k_row_state_count; i++)
         a[8 + i] = pd->state.sampler_states[sampler][k_row_states[i] / 4];
@@ -1421,12 +1555,12 @@ void capture_pending(s_port_device *pd)
     D3D::CDevice *d = pd->device;
     if (r->force_vertex_shader) {
         if (DWORD *a = record(r, k_op_vertex_shader, 1))
-            a[0] = (DWORD)(size_t)pd->state.vertex_shader;
+            a[0] = port_tag_encode(pd->state.vertex_shader);
         r->force_vertex_shader = false;
     }
     if (r->force_pixel_shader) {
         if (DWORD *a = record(r, k_op_pixel_shader, 1))
-            a[0] = (DWORD)(size_t)pd->state.pixel_shader;
+            a[0] = port_tag_encode(pd->state.pixel_shader);
         r->force_pixel_shader = false;
     }
     for (DWORD i = 0; i < 4; i++) {
@@ -1864,7 +1998,7 @@ void apply_op(s_port_device *pd, DWORD op, const DWORD *a, DWORD args, DWORD sel
         const DWORD sampler = a[0];
         if (sampler >= (DWORD)k_fetch_count)
             break;
-        apply_texture(pd, sampler, (D3DBaseTexture *)(size_t)a[1]);
+        apply_texture(pd, sampler, (D3DBaseTexture *)port_tag_decode(a[1]));
         __builtin_memcpy(fetch_of(pd, sampler), a + 2, 24);
         for (int i = 0; i < k_row_state_count; i++)
             st.sampler_states[sampler][k_row_states[i] / 4] = a[8 + i];
@@ -1889,14 +2023,14 @@ void apply_op(s_port_device *pd, DWORD op, const DWORD *a, DWORD args, DWORD sel
             change_flow(pd);
         }
         break;
-    case k_op_vertex_shader: apply_vertex_shader(pd, (D3DVertexShader *)(size_t)a[0]); break;
-    case k_op_pixel_shader: apply_pixel_shader(pd, (D3DPixelShader *)(size_t)a[0]); break;
-    case k_op_declaration: apply_declaration(pd, (D3DVertexDeclaration *)(size_t)a[0]); break;
+    case k_op_vertex_shader: apply_vertex_shader(pd, (D3DVertexShader *)port_tag_decode(a[0])); break;
+    case k_op_pixel_shader: apply_pixel_shader(pd, (D3DPixelShader *)port_tag_decode(a[0])); break;
+    case k_op_declaration: apply_declaration(pd, (D3DVertexDeclaration *)port_tag_decode(a[0])); break;
     case k_op_stream:
         if (a[0] < (DWORD)k_stream_count)
-            apply_stream(pd, a[0], (D3DVertexBuffer *)(size_t)a[1], a[2], a[3]);
+            apply_stream(pd, a[0], (D3DVertexBuffer *)port_tag_decode(a[1]), a[2], a[3]);
         break;
-    case k_op_indices: apply_indices(pd, (D3DIndexBuffer *)(size_t)a[0]); break;
+    case k_op_indices: apply_indices(pd, (D3DIndexBuffer *)port_tag_decode(a[0])); break;
     case k_op_viewport: {
         float viewport[6];
         for (int i = 0; i < 6; i++)
@@ -1909,8 +2043,8 @@ void apply_op(s_port_device *pd, DWORD op, const DWORD *a, DWORD args, DWORD sel
         apply_scissor(pd, scissor);
         break;
     }
-    case k_op_render_target: apply_render_target(pd, a[0], (D3DSurface *)(size_t)a[1]); break;
-    case k_op_depth_stencil: apply_depth_stencil(pd, (D3DSurface *)(size_t)a[0]); break;
+    case k_op_render_target: apply_render_target(pd, a[0], (D3DSurface *)port_tag_decode(a[1])); break;
+    case k_op_depth_stencil: apply_depth_stencil(pd, (D3DSurface *)port_tag_decode(a[0])); break;
     case k_op_blend_state:
         if (a[0] < 4)
             write_blend_control(pd, a[0], a[1]);
@@ -1948,20 +2082,20 @@ void apply_op(s_port_device *pd, DWORD op, const DWORD *a, DWORD args, DWORD sel
     case k_op_resolve: {
         float color[4];
         __builtin_memcpy(color, a + 12, 16);
-        apply_resolve(pd, a[0], a[1] ? (const int *)(a + 2) : 0, (D3DBaseTexture *)(size_t)a[6],
+        apply_resolve(pd, a[0], a[1] ? (const int *)(a + 2) : 0, (D3DBaseTexture *)port_tag_decode(a[6]),
                       a[7] ? (const int *)(a + 8) : 0, a[10], a[11], color, bits_float(a[16]), a[17]);
         break;
     }
-    case k_op_query: apply_query(pd, (D3DQuery *)(size_t)a[0], a[1]); break;
+    case k_op_query: apply_query(pd, (D3DQuery *)port_tag_decode(a[0]), a[1]); break;
     case k_op_tiling_surfaces: {
         D3DSurface *render_targets[4];
         for (DWORD i = 0; i < 4; i++)
-            render_targets[i] = (D3DSurface *)(size_t)a[i];
-        apply_tiling_surfaces(pd, render_targets, (D3DSurface *)(size_t)a[4]);
+            render_targets[i] = (D3DSurface *)port_tag_decode(a[i]);
+        apply_tiling_surfaces(pd, render_targets, (D3DSurface *)port_tag_decode(a[4]));
         break;
     }
     case k_op_run_command_buffer: {
-        s_port_command_buffer *cb = port_command_buffer((D3DCommandBuffer *)(size_t)a[0]);
+        s_port_command_buffer *cb = port_command_buffer((D3DCommandBuffer *)port_tag_decode(a[0]));
         if (cb)
             run_command_buffer(pd, cb, select & a[1]);
         break;
@@ -2071,7 +2205,7 @@ bool shell_setup_quad(const s_shell_plan &p, DWORD op, const DWORD *a)
     }
     if (!decl) return false;
     const auto *object = (const s_null_object *)decl;
-    const auto *e = (const D3DVERTEXELEMENT9 *)(size_t)object->payload[0];
+    const auto *e = (const D3DVERTEXELEMENT9 *)port_tag_decode(object->payload[0]);
     for (unsigned i = 0; e && i < object->payload[1]; ++i)
         if (e[i].Usage == D3DDECLUSAGE_POSITION && !e[i].UsageIndex)
             return !e[i].Stream && !e[i].Offset && e[i].Type == D3DDECLTYPE_FLOAT2;
@@ -2157,7 +2291,7 @@ bool shell_registers(s_shell_plan &p, DWORD op, const DWORD *a, DWORD n, bool fi
 {
     if (op == k_op_sampler) {
         if (n != 8 + k_row_state_count || a[0] >= k_fetch_count) return false;
-        const auto *tex = (const D3DBaseTexture *)(size_t)a[1];
+        const auto *tex = (const D3DBaseTexture *)port_tag_decode(a[1]);
         const DWORD bit = 1u << a[0];
         if (tex) {
             p.sampler_pages[a[0]] = tex->Format.BaseAddress;
@@ -2233,12 +2367,13 @@ bool shell_group(s_shell_cursor &c, s_shell_plan &p, bool constants)
                 if ((v->role == 14 && !(p.cleared_roles & (1u << 14))) ||
                     (v->role == 19 && !(p.cleared_roles & (1u << 19))))
                     return false;
+                const auto *texture = (const D3DBaseTexture *)port_tag_decode(a[6]);
                 bool destination = false;
                 for (unsigned i = 0; i < g_shell.count; ++i)
-                    destination |= g_shell.views[i].role == v->role && (size_t)g_shell.views[i].resolve == a[6];
-                if (!destination || !shell_frame_texture(((D3DBaseTexture *)(size_t)a[6])->Format, p))
+                    destination |= g_shell.views[i].role == v->role && g_shell.views[i].resolve == texture;
+                if (!destination || !texture || !shell_frame_texture(texture->Format, p))
                     return false;
-                const DWORD page = ((D3DBaseTexture *)(size_t)a[6])->Format.BaseAddress;
+                const DWORD page = texture->Format.BaseAddress;
                 const unsigned family = v->role == 3 ? 0u : v->role == 14 ? 2u : v->role == 19 ? 3u : 1u;
                 for (unsigned i = 0; i < 4; ++i)
                     if (p.resolve_pages[i] && (p.resolve_pages[i] == page) != (i == family)) return false;
@@ -2271,7 +2406,7 @@ bool shell_stream(s_shell_cursor c, s_shell_plan &p, bool child)
         case k_op_run_command_buffer: {
             if (child || n != 2)
                 return false;
-            auto *cb = port_command_buffer((D3DCommandBuffer *)(size_t)a[0]);
+            auto *cb = port_command_buffer((D3DCommandBuffer *)port_tag_decode(a[0]));
             if (!cb || !cb->payload || cb->payload_size < 16 || cb->payload[0] != k_payload_magic ||
                 cb->payload[1] != k_payload_version || cb->payload[2] > cb->payload_size / 4 - 4)
                 return false;
@@ -2285,19 +2420,19 @@ bool shell_stream(s_shell_cursor c, s_shell_plan &p, bool child)
         case k_op_tiling_surfaces:
             if (child || n != 5) return false;
             for (int i = 0; i < 5; ++i)
-                p.registered[i] = (D3DSurface *)(size_t)a[i];
+                p.registered[i] = (D3DSurface *)port_tag_decode(a[i]);
             break;
         case k_op_render_target:
             if (n != 2 || a[0] >= 4) return false;
-            p.bound[a[0]] = (D3DSurface *)(size_t)a[1];
+            p.bound[a[0]] = (D3DSurface *)port_tag_decode(a[1]);
             break;
         case k_op_depth_stencil:
             if (n != 1) return false;
-            p.bound[4] = (D3DSurface *)(size_t)a[0];
+            p.bound[4] = (D3DSurface *)port_tag_decode(a[0]);
             break;
         case k_op_vertex_shader: case k_op_pixel_shader:
             if (n != 1) return false;
-            (op == k_op_vertex_shader ? p.vs : p.ps) = (const void *)(size_t)a[0];
+            (op == k_op_vertex_shader ? p.vs : p.ps) = (const void *)port_tag_decode(a[0]);
             break;
         case k_op_viewport:
             if (n != 6) return false;
@@ -2325,7 +2460,7 @@ bool shell_stream(s_shell_cursor c, s_shell_plan &p, bool child)
                 const auto *v = shell_view(p.bound[4]);
                 if (child || n != 18 || roles[4] != 2 || !p.shadow_pending || a[0] != 0x14 ||
                     !a[1] || a[2] || a[3] || a[4] != p.shadow_size || a[5] != p.shadow_size ||
-                    a[6] != (size_t)v->resolve || a[8] || a[9] || a[10] || a[11])
+                    port_tag_decode(a[6]) != v->resolve || a[8] || a[9] || a[10] || a[11])
                     return false;
                 p.shadow_pending = false;
                 p.shadow_ready = true;
@@ -2374,7 +2509,7 @@ bool shell_stream(s_shell_cursor c, s_shell_plan &p, bool child)
         }
         case k_op_declaration:
             if (n != 1) return false;
-            p.declaration = (D3DVertexDeclaration *)(size_t)a[0];
+            p.declaration = (D3DVertexDeclaration *)port_tag_decode(a[0]);
             break;
         case k_op_indices: if (n != 1) return false; break;
         case k_op_blend_state: if (n != 2) return false; break;
@@ -2421,7 +2556,7 @@ bool shell_preflight(s_shell_plan &p, const s_recording &r)
     p.stencil_on = s.render_states[D3DRS_STENCILENABLE / 4] != 0;
     for (unsigned i = 0; i < k_fetch_count; ++i) {
         p.sampler_pages[i] = s.textures[i] ? s.textures[i]->Format.BaseAddress :
-            s.unbound_valid[i] ? (DWORD)((size_t)s.unbound[i].source.base >> 12) : 0;
+            s.unbound_valid[i] ? (port_tag_encode(s.unbound[i].source.base) >> 12) : 0;
         const auto &desc = s.unbound[i].source.desc;
         if (s.textures[i] ? shell_frame_texture(s.textures[i]->Format, p) :
             (s.unbound_valid[i] && desc.dimension == k_xenos_dimension_2d && desc.levels == 1 &&
@@ -2537,7 +2672,7 @@ DWORD WINAPI vblank_thread(LPVOID)
     const bool fast_sim = !gpu() && fast_env != 0 && fast_env[0] != '\0' && fast_env[0] != '0';
     for (;;) {
         // the rate as it is now: the frame rate cap changes live (Start Menu > Settings, port_vk_frame_rate)
-        const LONGLONG rate = fast_sim ? 600ll : (LONGLONG)port_vk_vertical_blank_rate();
+        const LONGLONG rate = fast_sim ? 600ll : (LONGLONG)port_vk_vertical_blank_rate(1);
         if (rate >= 500ll) {
             Sleep(1); // high-rate callbacks can use a coarse wait without spinning
             QueryPerformanceCounter(&next); // anchor precise pacing here if the cap is enabled again
@@ -2780,12 +2915,12 @@ static void wait_resource_storage(D3DResource *resource)
     switch (resource->Common & D3DCOMMON_TYPE_MASK) {
     case D3DCOMMON_TYPE_VERTEXBUFFER: {
         const auto *vb = (D3DVertexBuffer *)resource;
-        port_vk_record_resource_idle(0, (const void *)((size_t)vb->Format.BaseAddress << 2), vb->Format.Size * 4u);
+        port_vk_record_resource_idle(0, (const void *)port_tag_decode((DWORD)vb->Format.BaseAddress << 2), vb->Format.Size * 4u);
         break;
     }
     case D3DCOMMON_TYPE_INDEXBUFFER: {
         const auto *ib = (D3DIndexBuffer *)resource;
-        port_vk_record_resource_idle(0, (const void *)(size_t)ib->Address, ib->Size);
+        port_vk_record_resource_idle(0, (const void *)port_tag_decode(ib->Address), ib->Size);
         break;
     }
     case D3DCOMMON_TYPE_TEXTURE:
@@ -2919,7 +3054,7 @@ D3DVertexDeclaration *WINAPI D3DDevice_CreateVertexDeclaration(CONST D3DVERTEXEL
         memcpy(elements, pVertexElements, (count + 1) * sizeof(D3DVERTEXELEMENT9));
         elements[count].Stream = 0xff;
     }
-    decl->payload[0] = (DWORD)(size_t)elements;
+    decl->payload[0] = port_tag_encode(elements);
     decl->payload[1] = count;
     decl->Common = D3DCOMMON_TYPE_VERTEXDECLARATION | D3DCOMMON_D3DCREATED;
     decl->ReferenceCount = 1;
@@ -2967,7 +3102,7 @@ D3DConstantBuffer *WINAPI D3DDevice_CreateConstantBuffer(UINT VectorCount, DWORD
     if (!cb)
         return 0;
     void *mem = XPhysicalAlloc(VectorCount ? VectorCount * 16u : 16u, ~0ul, 4096u, PAGE_READWRITE);
-    XGSetConstantBufferHeader(VectorCount, Usage, (UINT)(size_t)mem, cb);
+    XGSetConstantBufferHeader(VectorCount, Usage, port_tag_encode(mem), cb);
     return cb;
 }
 
@@ -3043,7 +3178,7 @@ void WINAPI D3DDevice_SetRenderTarget_External(D3DDevice *pDevice, DWORD RenderT
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_render_target, 2)) {
             a[0] = RenderTargetIndex;
-            a[1] = (DWORD)(size_t)pRenderTarget;
+            a[1] = port_tag_encode(pRenderTarget);
         }
     }
     // A new render target 0 (or depth-stencil when RT0 is NULL) resets the viewport and the scissor rectangle to the
@@ -3084,7 +3219,7 @@ void WINAPI D3DDevice_SetDepthStencilSurface(D3DDevice *pDevice, D3DSurface *pZS
     apply_depth_stencil(pd, pZStencilSurface);
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_depth_stencil, 1))
-            a[0] = (DWORD)(size_t)pZStencilSurface;
+            a[0] = port_tag_encode(pZStencilSurface);
     }
     if (pd->state.render_targets[0] == 0 && pZStencilSurface) {
         s_port_vk_surface info;
@@ -3124,8 +3259,8 @@ void WINAPI D3DDevice_SetSurfaces(D3DDevice *pDevice, CONST D3DSURFACES *pSurfac
         if (pd->recording == &g_tiling.recording) {
             if (DWORD *a = record(pd->recording, k_op_tiling_surfaces, 5)) {
                 for (DWORD i = 0; i < 4; i++)
-                    a[i] = (DWORD)(size_t)pSurfaces->pRenderTarget[i];
-                a[4] = (DWORD)(size_t)pSurfaces->pDepthStencilSurface;
+                    a[i] = port_tag_encode(pSurfaces->pRenderTarget[i]);
+                a[4] = port_tag_encode(pSurfaces->pDepthStencilSurface);
             }
         }
     }
@@ -3211,7 +3346,7 @@ void *WINAPI D3DVertexBuffer_Lock(D3DVertexBuffer *pThis, UINT OffsetToLock, UIN
 {
     if (!pThis)
         return 0;
-    char *base = (char *)((size_t)pThis->Format.BaseAddress << 2);
+    char *base = (char *)port_tag_decode((DWORD)pThis->Format.BaseAddress << 2);
     if (gpu())
         buffer_lock_gpu(pThis, base, OffsetToLock, lock_size(pThis->Format.Size * 4u, OffsetToLock, SizeToLock), Flags);
     return base + OffsetToLock;
@@ -3221,7 +3356,7 @@ void *WINAPI D3DIndexBuffer_Lock(D3DIndexBuffer *pThis, UINT OffsetToLock, UINT 
 {
     if (!pThis)
         return 0;
-    char *base = (char *)(size_t)pThis->Address;
+    char *base = (char *)port_tag_decode(pThis->Address);
     if (gpu())
         buffer_lock_gpu(pThis, base, OffsetToLock, lock_size(pThis->Size, OffsetToLock, SizeToLock), Flags);
     return base + OffsetToLock;
@@ -3243,7 +3378,7 @@ void WINAPI D3DTexture_LockRect(D3DTexture *pThis, UINT Level, D3DLOCKED_RECT *p
         ? (pThis->Format.MipAddress << 12)
         : (pThis->Format.BaseAddress << 12);
     pLockedRect->Pitch = (INT)desc.RowPitch;
-    pLockedRect->pBits = (char *)(size_t)base + XGGetMipLevelOffset(pThis, 0, Level);
+    pLockedRect->pBits = (char *)port_tag_decode(base) + XGGetMipLevelOffset(pThis, 0, Level);
 }
 
 void WINAPI D3DCubeTexture_LockRect(D3DCubeTexture *pThis, D3DCUBEMAP_FACES FaceType, UINT Level,
@@ -3263,7 +3398,7 @@ void WINAPI D3DCubeTexture_LockRect(D3DCubeTexture *pThis, D3DCUBEMAP_FACES Face
         ? (pThis->Format.MipAddress << 12)
         : (pThis->Format.BaseAddress << 12);
     pLockedRect->Pitch = (INT)desc.RowPitch;
-    pLockedRect->pBits = (char *)(size_t)base + XGGetMipLevelOffset(pThis, (UINT)FaceType, Level);
+    pLockedRect->pBits = (char *)port_tag_decode(base) + XGGetMipLevelOffset(pThis, (UINT)FaceType, Level);
 }
 
 void WINAPI D3DArrayTexture_LockRect(D3DArrayTexture *pThis, UINT ArrayIndex, UINT Level,
@@ -3283,7 +3418,7 @@ void WINAPI D3DArrayTexture_LockRect(D3DArrayTexture *pThis, UINT ArrayIndex, UI
         ? (pThis->Format.MipAddress << 12)
         : (pThis->Format.BaseAddress << 12);
     pLockedRect->Pitch = (INT)desc.RowPitch;
-    pLockedRect->pBits = (char *)(size_t)base + XGGetMipLevelOffset(pThis, ArrayIndex, Level);
+    pLockedRect->pBits = (char *)port_tag_decode(base) + XGGetMipLevelOffset(pThis, ArrayIndex, Level);
 }
 
 void WINAPI D3DVolumeTexture_LockBox(D3DVolumeTexture *pThis, UINT Level, D3DLOCKED_BOX *pLockedVolume,
@@ -3304,7 +3439,7 @@ void WINAPI D3DVolumeTexture_LockBox(D3DVolumeTexture *pThis, UINT Level, D3DLOC
         : (pThis->Format.BaseAddress << 12);
     pLockedVolume->RowPitch = (INT)desc.RowPitch;
     pLockedVolume->SlicePitch = (INT)desc.SlicePitch;
-    pLockedVolume->pBits = (char *)(size_t)base + XGGetMipLevelOffset(pThis, 0, Level);
+    pLockedVolume->pBits = (char *)port_tag_decode(base) + XGGetMipLevelOffset(pThis, 0, Level);
 }
 
 void WINAPI D3DSurface_LockRect(D3DSurface *pThis, D3DLOCKED_RECT *pLockedRect, CONST RECT *pRect, DWORD Flags)
@@ -3401,7 +3536,7 @@ void WINAPI D3DQuery_Issue(D3DQuery *pThis, DWORD IssueFlags)
     s_port_device *pd = &g_hal;
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_query, 2)) {
-            a[0] = (DWORD)(size_t)pThis;
+            a[0] = port_tag_encode(pThis);
             a[1] = IssueFlags;
         }
         return;
@@ -3527,7 +3662,7 @@ void WINAPI D3DDevice_Swap(D3DDevice *pDevice, D3DBaseTexture *pFrontBuffer, CON
 // calls it only in its PC build (port/GAME-CHANGES.md section M).
 extern "C" unsigned long port_d3d_vertical_blank_rate(void)
 {
-    return port_vk_vertical_blank_rate();
+    return port_vk_vertical_blank_rate(0);
 }
 
 // Whether the game draws frames between two ticks (HALO3_FPS above 30): main_loop_body then publishes every frame in
@@ -3837,7 +3972,7 @@ void WINAPI D3DDevice_Resolve(D3DDevice *pDevice, DWORD Flags, CONST D3DRECT *pS
             a[0] = Flags;
             a[1] = pSourceRect ? 1u : 0u;
             __builtin_memcpy(a + 2, rect, 16);
-            a[6] = (DWORD)(size_t)pDestTexture;
+            a[6] = port_tag_encode(pDestTexture);
             a[7] = pDestPoint ? 1u : 0u;
             a[8] = (DWORD)point[0];
             a[9] = (DWORD)point[1];
@@ -3991,7 +4126,7 @@ void WINAPI D3DDevice_BeginExport(D3DDevice *pDevice, DWORD Index, D3DResource *
         // one 32-bit float an edge into the index buffer the tessellated draw then reads. The Vulkan layer computes
         // them on the CPU (vulkan_device.cpp water_tessellation_factors).
         const D3DIndexBuffer *ib = (const D3DIndexBuffer *)pResource;
-        port_vk_begin_export(Index, (const void *)(size_t)ib->Address, ib->Size, 4u);
+        port_vk_begin_export(Index, (const void *)port_tag_decode(ib->Address), ib->Size, 4u);
         return;
     }
     if ((pResource->Common & D3DCOMMON_TYPE_MASK) == D3DCOMMON_TYPE_TEXTURE) {
@@ -4009,7 +4144,7 @@ void WINAPI D3DDevice_BeginExport(D3DDevice *pDevice, DWORD Index, D3DResource *
     for (int i = 0; i < k_stream_count && stride == 0; i++)
         if (pd->state.streams[i].buffer == vb)
             stride = pd->state.streams[i].stride ? pd->state.streams[i].stride : binding ? binding->strides[i] : 0u;
-    port_vk_begin_export(Index, (const void *)((size_t)(DWORD)vb->Format.BaseAddress << 2), vb->Format.Size * 4u, stride);
+    port_vk_begin_export(Index, (const void *)port_tag_decode((DWORD)vb->Format.BaseAddress << 2), vb->Format.Size * 4u, stride);
 }
 
 void WINAPI D3DDevice_EndExport(D3DDevice *pDevice, DWORD Index, D3DResource *pResource, DWORD Flags)
@@ -4340,7 +4475,7 @@ void WINAPI D3DCommandBuffer_GetClone(D3DCommandBuffer *pThis, DWORD Flags, D3DC
         memset(clone, 0, sizeof(*clone));
         clone->header.Common = D3DCOMMON_TYPE_COMMANDBUFFER;
         clone->header.ReferenceCount = 1;
-        clone->header.Identifier = (DWORD)(size_t)pPhysicalPart;
+        clone->header.Identifier = port_tag_encode(pPhysicalPart);
         clone->header.m_Inherited = source->header.m_Inherited;
         clone->header.m_Persisted = source->header.m_Persisted;
         clone->magic = k_command_buffer_magic;
@@ -4362,7 +4497,7 @@ void WINAPI D3DDevice_RunCommandBuffer(D3DDevice *pDevice, D3DCommandBuffer *pD3
     }
     if (recording_command(pd)) {
         if (DWORD *a = record(pd->recording, k_op_run_command_buffer, 2)) {
-            a[0] = (DWORD)(size_t)cb;
+            a[0] = port_tag_encode(cb);
             a[1] = PredicationSelect;
         }
         if (pd->hal && g_tiling.active)
@@ -4393,7 +4528,7 @@ void WINAPI D3DVertexShader_Bind(D3DVertexShader *pThis, DWORD Flags, D3DVertexD
     b->declaration = pVertexDeclaration;
     if (pVertexDeclaration && pStreamStrides) {
         const s_null_object *decl = (const s_null_object *)pVertexDeclaration;
-        const D3DVERTEXELEMENT9 *elements = (const D3DVERTEXELEMENT9 *)(size_t)decl->payload[0];
+        const D3DVERTEXELEMENT9 *elements = (const D3DVERTEXELEMENT9 *)port_tag_decode(decl->payload[0]);
         DWORD streams = 0;
         for (DWORD e = 0; elements && e < decl->payload[1]; e++)
             if (elements[e].Stream < k_stream_count && elements[e].Stream + 1u > streams)
@@ -4578,7 +4713,7 @@ void WINAPI D3DDevice_SetVertexShader(D3DDevice *pDevice, D3DVertexShader *pShad
     if (pd->recording) {
         pd->recording->force_vertex_shader = false;
         if (DWORD *a = record(pd->recording, k_op_vertex_shader, 1))
-            a[0] = (DWORD)(size_t)pShader;
+            a[0] = port_tag_encode(pShader);
     }
 }
 
@@ -4601,7 +4736,7 @@ void WINAPI D3DDevice_SetPixelShader(D3DDevice *pDevice, D3DPixelShader *pShader
     if (pd->recording) {
         pd->recording->force_pixel_shader = false;
         if (DWORD *a = record(pd->recording, k_op_pixel_shader, 1))
-            a[0] = (DWORD)(size_t)pShader;
+            a[0] = port_tag_encode(pShader);
     }
 }
 
@@ -4611,7 +4746,7 @@ void WINAPI D3DDevice_SetVertexDeclaration(D3DDevice *pDevice, D3DVertexDeclarat
     apply_declaration(pd, pDecl);
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_declaration, 1))
-            a[0] = (DWORD)(size_t)pDecl;
+            a[0] = port_tag_encode(pDecl);
     }
 }
 
@@ -4627,7 +4762,7 @@ void WINAPI D3DDevice_SetStreamSource(D3DDevice *pDevice, UINT StreamNumber, D3D
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_stream, 4)) {
             a[0] = StreamNumber;
-            a[1] = (DWORD)(size_t)pStreamData;
+            a[1] = port_tag_encode(pStreamData);
             a[2] = OffsetInBytes;
             a[3] = Stride;
         }
@@ -4640,7 +4775,7 @@ void WINAPI D3DDevice_SetIndices(D3DDevice *pDevice, D3DIndexBuffer *pIndexData)
     apply_indices(pd, pIndexData);
     if (pd->recording) {
         if (DWORD *a = record(pd->recording, k_op_indices, 1))
-            a[0] = (DWORD)(size_t)pIndexData;
+            a[0] = port_tag_encode(pIndexData);
     }
 }
 
@@ -4718,6 +4853,16 @@ void WINAPI D3DDevice_GetViewport(D3DDevice *pDevice, D3DVIEWPORT9 *pViewport)
     pViewport->Height = (DWORD)v[3];
     pViewport->MinZ = v[4];
     pViewport->MaxZ = v[5];
+}
+
+bool port_d3d_get_scissor(D3DDevice *device, rectangle2d *rect)
+{
+    const s_device_state &state = port_of(device)->state;
+    rect->x0 = (short)state.scissor.left;
+    rect->y0 = (short)state.scissor.top;
+    rect->x1 = (short)state.scissor.right;
+    rect->y1 = (short)state.scissor.bottom;
+    return state.render_states[D3DRS_SCISSORTESTENABLE / 4] != 0;
 }
 
 void WINAPI D3DDevice_SetScissorRect(D3DDevice *pDevice, CONST RECT *pRect)
@@ -4954,6 +5099,9 @@ void rasterizer_device_prepare_thread_release(D3DDevice *device)
 //   3..6 anisotropic: min anisotropic, mag / mip linear, max anisotropy anisotropy_mode - 2 (1..4);
 //   7: bilinear with point Z filters (separate Z filtering on, MagFilterZ / MinFilterZ point; volume textures).
 // Other values leave the sampler alone (the caller checks <= 7).
+#ifdef HALO3_MACHO
+void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler, long anisotropy_mode, long filter_mode); // rasterizer_states.cpp
+#else
 void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler, long anisotropy_mode, long filter_mode)
 {
     const DWORD s = (DWORD)sampler;
@@ -4994,6 +5142,7 @@ void rasterizer_device_set_sampler_filter_modes(D3DDevice *device, long sampler,
         break;
     }
 }
+#endif
 
 // The same function under the name render_objects.cpp gives it (rasterizer_device_states.h).
 void rasterizer_device_set_sampler_filter(D3DDevice *device, long sampler, long value, long mode)

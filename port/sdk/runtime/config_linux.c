@@ -6,6 +6,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __ANDROID__
+#include "platform_android.h"
+#include "port_window.h"
+#endif
+
 const char *port_config_host_getenv(const char *name)
 {
     return getenv(name);
@@ -18,6 +23,13 @@ int port_config_host_setenv(const char *name, const char *value)
 
 int port_config_host_config_directory(char *path, unsigned long size)
 {
+#ifdef __ANDROID__
+    const char *files = port_android_files_directory();
+    int written = files ? snprintf(path, size, "%s", files) : -1;
+#elif defined(__APPLE__)
+    const char *home = getenv("HOME");
+    int written = home ? snprintf(path, size, "%s/Library/Application Support/Halo3", home) : -1;
+#else
     const char *xdg = getenv("XDG_CONFIG_HOME");
     int written = -1;
     if (xdg != 0 && xdg[0] == '/') { // the XDG base directory specification: a relative value is ignored
@@ -27,6 +39,7 @@ int port_config_host_config_directory(char *path, unsigned long size)
         if (home != 0 && home[0] != 0)
             written = snprintf(path, size, "%s/.config/halo3", home);
     }
+#endif
     return written > 0 && (unsigned long)written < size;
 }
 
@@ -37,12 +50,19 @@ int port_config_host_current_directory(char *path, unsigned long size)
 
 int port_config_host_display(void)
 {
+#ifdef __ANDROID__
+    return port_window_pump();
+#elif defined(__APPLE__)
+    return 1;
+#else
     const char *wayland = getenv("WAYLAND_DISPLAY");
     if (wayland != 0 && wayland[0] != 0)
         return 1;
     const char *display = getenv("DISPLAY");
     return display != 0 && display[0] != 0;
+#endif
 }
+
 
 int port_config_host_file_exists(const char *path)
 {

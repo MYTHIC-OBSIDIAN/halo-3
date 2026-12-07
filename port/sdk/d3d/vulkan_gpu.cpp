@@ -2,6 +2,7 @@
 // the same name with the seam's neutral types translated: e_gpu_* enums to Vulkan's, opaque objects and 64-bit handles
 // cast to the backend's own. Host code (halo3_gpu); see vulkan_backend.h for what each Vulkan function does.
 #include "vulkan_internal.h"
+#include "vulkan_profile.h"
 #include "../../shaders/shader_pack.h"
 #include "../../shaders/xenos_spirv_abi.h"
 
@@ -497,7 +498,6 @@ gpu_view op_image_swizzled_view(s_gpu_backend *gpu, s_gpu_image *image, uint32_t
 gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *image, const s_gpu_image_region *regions, uint32_t region_count,
                            const void *data, uint32_t size)
 {
-    static_assert(sizeof(s_gpu_image_region) == sizeof(s_vulkan_image_region), "the same nine fields");
     s_vulkan_image_region local[64];
     s_vulkan_image_region *r = region_count <= 64 ? local : (s_vulkan_image_region *)malloc(region_count * sizeof(*r));
     if (r == 0)
@@ -505,7 +505,7 @@ gpu_result op_image_upload(s_gpu_backend *gpu, s_gpu_image *image, const s_gpu_i
     for (uint32_t i = 0; i < region_count; i++) {
         const s_gpu_image_region &g = regions[i];
         r[i] = s_vulkan_image_region{ g.mip_level, g.base_layer, g.layer_count, g.width, g.height,
-                                      g.depth, g.offset, g.row_pitch, g.slice_pitch };
+                                      g.depth, g.offset, g.row_pitch, g.slice_pitch, 0, 0, 0 };
     }
     const VkResult result = vulkan_image_upload(vk(gpu), vk_image(image), r, region_count, data, size);
     if (r != local)
@@ -581,13 +581,12 @@ int op_xenos_layout(s_gpu_backend *gpu, s_shader_pack *pack, s_gpu_xenos_layout 
     const uint32_t samplers = 6u * XE_SAMPLER_VARIANT_STRIDE, images = XE_BINDING_SAMPLER;
     if (abi6 && !vulkan_backend_supports_xenos_abi6(v))
         return 0;
-    if (!abi6 && (limits.maxPerStageDescriptorSamplers < samplers || limits.maxDescriptorSetSamplers < samplers ||
-        limits.maxPerStageDescriptorSampledImages < images || limits.maxDescriptorSetSampledImages < images ||
-        limits.maxPerStageDescriptorUniformBuffers < blocks || limits.maxDescriptorSetUniformBuffersDynamic < blocks ||
-        limits.maxBoundDescriptorSets < 2)) {
-        vulkan_log(v, "vulkan: the device's descriptor limits are below the Xenos pipeline layout's (192 samplers, 128 "
-                      "sampled images, 6 dynamic uniform buffers): the Xenos shader pack cannot be used");
-        return 0;
+    if (!abi6) {
+        const char *missing = vulkan_profile::abi5_requirement(limits);
+        if (missing) {
+            vulkan_log(v, "vulkan: the device lacks %s", missing);
+            return 0;
+        }
     }
     const uint32_t all = VK_SHADER_STAGE_ALL;
     s_vulkan_layout_binding constants[XE_BINDING_VERTEX_FETCH + 1];
@@ -822,7 +821,9 @@ const void *op_render_target_read(s_gpu_backend *gpu, s_gpu_render_target *targe
 
 void vk_clear(const s_gpu_clear &in, s_vulkan_clear *out)
 {
-    out->flags = ((in.flags & k_gpu_discard_color) ? (uint32_t)k_vulkan_discard_color : 0u) |
+    out->flags = ((in.flags & k_gpu_untouched_depth) ? (uint32_t)k_vulkan_untouched_depth : 0u) |
+                 ((in.flags & k_gpu_untouched_stencil) ? (uint32_t)k_vulkan_untouched_stencil : 0u) |
+                 ((in.flags & k_gpu_discard_color) ? (uint32_t)k_vulkan_discard_color : 0u) |
                  ((in.flags & k_gpu_clear_color) != 0 ? (uint32_t)k_vulkan_clear_color : 0u) |
                  ((in.flags & k_gpu_clear_depth) != 0 ? (uint32_t)k_vulkan_clear_depth : 0u) |
                  ((in.flags & k_gpu_clear_stencil) != 0 ? (uint32_t)k_vulkan_clear_stencil : 0u);
@@ -1024,6 +1025,8 @@ gpu_result op_surface_create(s_gpu_backend *gpu, uint32_t window_system, void *d
         return gpu_result_of(vulkan_surface_create_xcb(vk(gpu), display, (uint32_t)window));
     case k_gpu_window_system_wayland:
         return gpu_result_of(vulkan_surface_create_wayland(vk(gpu), display, (void *)window));
+    case k_gpu_window_system_android:
+        return gpu_result_of(vulkan_surface_create_android(vk(gpu), (void *)window));
     case k_gpu_window_system_headless:
         return gpu_result_of(vulkan_surface_create_headless(vk(gpu)));
     default:
@@ -1162,6 +1165,11 @@ extern "C" s_vulkan_backend *vulkan_gpu_native_backend(s_gpu_backend *gpu)
     return gpu != 0 && gpu->ops == &k_ops ? vk(gpu) : 0;
 }
 
+void vulkan_gpu_translate_graphics_state(const s_gpu_graphics_state &state, s_vulkan_graphics_state *out)
+{
+    vk_state(state, out);
+}
+
 void vulkan_gpu_translate_dynamic_state(const s_gpu_graphics_state *state, s_vulkan_dynamic_state *out)
 {
     vk_dynamic_state(*state, out);
@@ -1203,6 +1211,7 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
                            : info->window_system == k_gpu_window_system_xlib     ? (uint32_t)k_vulkan_window_system_xlib
                            : info->window_system == k_gpu_window_system_xcb      ? (uint32_t)k_vulkan_window_system_xcb
                            : info->window_system == k_gpu_window_system_wayland  ? (uint32_t)k_vulkan_window_system_wayland
+                           : info->window_system == k_gpu_window_system_android  ? (uint32_t)k_vulkan_window_system_android
                            : info->window_system == k_gpu_window_system_headless ? (uint32_t)k_vulkan_window_system_headless
                                                                                   : (uint32_t)k_vulkan_window_system_none;
     create.validation = info->validation;
@@ -1212,6 +1221,8 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
     create.pipeline_cache_size = info->pipeline_cache_size;
     create.log = info->log;
     create.log_context = info->log_context;
+    create.compile_only = info->compile_only;
+    create.shader_abi = info->shader_abi;
     create.xenos_features = info->xenos_features;
     s_vulkan_gpu *self = (s_vulkan_gpu *)calloc(1, sizeof(s_vulkan_gpu));
     if (self == 0)
@@ -1237,12 +1248,22 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
     caps.frames_in_flight = self->vk->frame_count;
     caps.uniform_offset_alignment = limits.minUniformBufferOffsetAlignment <= 0xffffffffu
                                         ? (uint32_t)limits.minUniformBufferOffsetAlignment : 0xffffffffu;
+    const e_gpu_format float_candidates[] = {k_gpu_format_r16_unorm, k_gpu_format_r16_snorm, k_gpu_format_r16g16_unorm,
+                              k_gpu_format_r16g16_snorm, k_gpu_format_r16g16b16a16_unorm, k_gpu_format_r16g16b16a16_snorm,
+                              k_gpu_format_r32_sfloat, k_gpu_format_r32g32_sfloat, k_gpu_format_r32g32b32a32_sfloat};
+    for (auto format : float_candidates) {
+        caps.filter_to_half[format] = !(vulkan_backend_format_features(self->vk, vulkan_format_from_gpu(format), 0) &
+                                        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    }
+    caps.pwl_float16 = self->vk->pwl_float16;
     caps.depth_stencil_format = gpu_format_from_vulkan(device.depth_format);
+    caps.pipeline_cache_loaded = self->vk->pipeline_cache_loaded;
     caps.validation = device.validation;
     caps.checkpoints = self->vk->checkpoints;
     caps.buffer_device_address = device.buffer_device_address;
     caps.vertex_id_excludes_base_vertex = 0; // gl_VertexIndex includes firstVertex / vertexOffset
     caps.point_sprites = 1;                  // PointSize
+    caps.unit_point_size_only = !self->vk->large_points;
     caps.triangle_fans = 1;                  // VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN
     caps.clip_distance = device.clip_distance;
     caps.geometry = device.geometry;

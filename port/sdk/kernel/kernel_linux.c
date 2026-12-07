@@ -9,9 +9,11 @@
 // Files: Xbox drive paths ("d:\...", "cache0:\...", "cache1:\...") are translated via storage.c.
 #define _GNU_SOURCE
 #include "map_swap.h"
+#include "../include/port_tag_address.h"
 #include "storage.h"
 #include "xapi_io.h"
 #include "../runtime/port_runtime.h"
+#include "../runtime/port_cpu.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -25,12 +27,21 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#include <linux/futex.h>
 #include <signal.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <os/lock.h>
+#include <sys/sysctl.h>
+#else
+#include <linux/futex.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
+#endif
 #include <time.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/sharedmem.h>
+#endif
 
 typedef unsigned int port_dword;
 typedef unsigned long port_size;
@@ -96,8 +107,49 @@ static int port_fail_errno(void)
 // ---------------------------------------------------------------------------------------------------------------
 // Critical sections (the Xbox's Rtl names): a recursive pthread mutex inside the game's 28-byte structure.
 
-#ifdef __x86_64__
-#include <linux/futex.h>
+#if defined(__APPLE__)
+// The Xbox reserves 28 bytes. Darwin's unfair lock tracks the owning thread.
+typedef struct {
+    os_unfair_lock lock;
+    unsigned depth;
+    unsigned owner;
+} port_critical_section;
+_Static_assert(sizeof(port_critical_section) <= 28, "Xbox critical section");
+void PORT_MS_ABI RtlInitializeCriticalSection(void *section)
+{
+    memset(section, 0, sizeof(port_critical_section));
+}
+void PORT_MS_ABI RtlInitializeCriticalSectionAndSpinCount(void *section, port_dword spins)
+{
+    (void)spins;
+    RtlInitializeCriticalSection(section);
+}
+static int port_cs_enter(port_critical_section *cs, int try_only)
+{
+    unsigned self = pthread_mach_thread_np(pthread_self());
+    if (__atomic_load_n(&cs->owner, __ATOMIC_RELAXED) != self) {
+        if (try_only) {
+            if (!os_unfair_lock_trylock(&cs->lock))
+                return 0;
+        } else {
+            os_unfair_lock_lock(&cs->lock);
+        }
+        __atomic_store_n(&cs->owner, self, __ATOMIC_RELAXED);
+    }
+    ++cs->depth;
+    return 1;
+}
+void PORT_MS_ABI RtlEnterCriticalSection(void *section) { port_cs_enter(section, 0); }
+port_dword PORT_MS_ABI RtlTryEnterCriticalSection(void *section) { return port_cs_enter(section, 1); }
+void PORT_MS_ABI RtlLeaveCriticalSection(void *section)
+{
+    port_critical_section *cs = section;
+    if (--cs->depth == 0) {
+        __atomic_store_n(&cs->owner, 0, __ATOMIC_RELAXED);
+        os_unfair_lock_unlock(&cs->lock);
+    }
+}
+#elif defined(__x86_64__) || defined(__aarch64__)
 typedef struct port_cs64 {
     unsigned int state;      // 0 = unlocked, 1 = locked (no waiters), 2 = locked (waiters)
     unsigned int owner;      // linux tid of owner
@@ -143,7 +195,7 @@ void PORT_MS_ABI RtlEnterCriticalSection(void *section)
         if (cs->spin_count != 0u) {
             unsigned int spins = cs->spin_count;
             do {
-                __builtin_ia32_pause();
+                port_cpu_relax();
                 if (__atomic_load_n(&cs->state, __ATOMIC_RELAXED) == 0u) {
                     zero = 0;
                     if (__atomic_compare_exchange_n(&cs->state, &zero, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
@@ -226,53 +278,57 @@ void *PORT_MS_ABI TlsGetValue(port_dword index)
 int PORT_MS_ABI TlsSetValue(port_dword index, void *value) { return pthread_setspecific((pthread_key_t)index, value) == 0; }
 
 // SLIST_HEADER: { SLIST_ENTRY Next; WORD Depth; WORD Sequence; }; SLIST_ENTRY: { SLIST_ENTRY *Next; }.
-#ifdef __x86_64__
-// Xbox SLIST_HEADER is 8 bytes (some callers declare it as __int64). User-mode x86_64 virtual addresses fit in 47 bits,
-// leaving the top 16 bits for a lock-free ABA sequence counter with zero global mutex contention.
-typedef struct port_slist_entry { struct port_slist_entry *next; } port_slist_entry;
-#define PORT_SLIST_PTR_MASK 0x0000ffffffffffffull
+#if defined(__x86_64__) || defined(__aarch64__)
+// A game head occupies eight bytes, including when two heads are adjacent.
+// Serialize the head and its links so a popped node can be recycled immediately.
+static pthread_mutex_t port_slist_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *port_slist_next(const void *link)
+{
+    void *next;
+    memcpy(&next, link, sizeof(next));
+    return next;
+}
 
 void *PORT_MS_ABI InterlockedPushEntrySList(void *head, void *entry)
 {
-    unsigned long long *slot = (unsigned long long *)head;
-    unsigned long long old = __atomic_load_n(slot, __ATOMIC_RELAXED);
-    for (;;) {
-        port_slist_entry *first = (port_slist_entry *)(__UINTPTR_TYPE__)(old & PORT_SLIST_PTR_MASK);
-        ((port_slist_entry *)entry)->next = first;
-        unsigned long long seq = (old >> 48) + 1ull;
-        unsigned long long next = (seq << 48) | ((unsigned long long)(__UINTPTR_TYPE__)entry & PORT_SLIST_PTR_MASK);
-        if (__atomic_compare_exchange_n(slot, &old, next, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-            return first;
-    }
+    pthread_mutex_lock(&port_slist_lock);
+    void *first = port_slist_next(head);
+    memcpy(entry, &first, sizeof(first));
+    memcpy(head, &entry, sizeof(entry));
+    pthread_mutex_unlock(&port_slist_lock);
+    return first;
 }
+
 void *PORT_MS_ABI InterlockedPopEntrySList(void *head)
 {
-    unsigned long long *slot = (unsigned long long *)head;
-    unsigned long long old = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    for (;;) {
-        port_slist_entry *first = (port_slist_entry *)(__UINTPTR_TYPE__)(old & PORT_SLIST_PTR_MASK);
-        if (first == 0)
-            return 0;
-        port_slist_entry *after = first->next;
-        unsigned long long seq = (old >> 48) + 1ull;
-        unsigned long long next = (seq << 48) | ((unsigned long long)(__UINTPTR_TYPE__)after & PORT_SLIST_PTR_MASK);
-        if (__atomic_compare_exchange_n(slot, &old, next, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            return first;
+    pthread_mutex_lock(&port_slist_lock);
+    void *first = port_slist_next(head);
+    if (first) {
+        void *next = port_slist_next(first);
+        memcpy(head, &next, sizeof(next));
     }
+    pthread_mutex_unlock(&port_slist_lock);
+    return first;
 }
+
 void *PORT_MS_ABI InterlockedFlushSList(void *head)
 {
-    unsigned long long *slot = (unsigned long long *)head;
-    unsigned long long old = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    for (;;) {
-        port_slist_entry *first = (port_slist_entry *)(__UINTPTR_TYPE__)(old & PORT_SLIST_PTR_MASK);
-        if (first == 0)
-            return 0;
-        unsigned long long seq = (old >> 48) + 1ull;
-        unsigned long long next = seq << 48;
-        if (__atomic_compare_exchange_n(slot, &old, next, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-            return first;
-    }
+    pthread_mutex_lock(&port_slist_lock);
+    void *first = port_slist_next(head);
+    memset(head, 0, sizeof(first));
+    pthread_mutex_unlock(&port_slist_lock);
+    return first;
+}
+
+port_word PORT_MS_ABI QueryDepthSList(void *head)
+{
+    pthread_mutex_lock(&port_slist_lock);
+    port_word depth = 0;
+    for (void *entry = port_slist_next(head); entry; entry = port_slist_next(entry))
+        ++depth;
+    pthread_mutex_unlock(&port_slist_lock);
+    return depth;
 }
 #else
 typedef struct port_slist_entry { struct port_slist_entry *next; } port_slist_entry;
@@ -319,17 +375,9 @@ void *PORT_MS_ABI InterlockedFlushSList(void *head)
 // ---------------------------------------------------------------------------------------------------------------
 // Heaps and memory.
 //
-// The Xbox maps physical memory at fixed virtual windows; the 64 KiB-page window is 0xA0000000 + physical address.
-// The game reserves physical memory once with an explicit address (0x05470000, all of it to 0x1FC00000) and then
-// uses the window's constant addresses (0xA5470000...), ignoring the pointer returned. So a request with an
-// explicit address is mapped at that window address (a 32-bit process on a 64-bit kernel has 4 GiB); one with ~0
-// (anywhere) goes wherever the host puts it, aligned as asked.
-//
-// The same physical pages are also visible read-only through the cached view (d3d9gpu.h:
-// GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS, GPU_CPU_CACHED_READONLY_VIRTUAL_ADDRESS + GPU address, which for
-// the 64 KiB window is 0xC0000000 + physical address); CPU texture reads (bitmap sampling) go through it. An
-// explicit-address block is therefore one shared memory object mapped twice: read-write at the window and
-// read-only at the cached view.
+// The game addresses the same physical pages through a writable Xbox window
+// and a cached read-only alias. On 64-bit hosts these are guest addresses.
+// Each host mapping is registered with the corresponding address in that window.
 
 #define PORT_XBOX_PHYSICAL_WINDOW 0xa0000000ul
 #define PORT_XBOX_CACHED_READONLY_WINDOW 0xc0000000ul
@@ -340,11 +388,11 @@ static port_physical port_physical_blocks[PORT_PHYSICAL_CAPACITY];
 static pthread_mutex_t port_physical_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void *PORT_MS_ABI GetProcessHeap(void) { return (void *)0x1000; }
-#ifdef __x86_64__
-static void *port_mmap_low4g(port_size size, port_size align, int prot, int flags);
+#if defined(__x86_64__) || defined(__aarch64__)
+static void *port_mmap_guest(port_size size, port_size align, int prot, int flags, unsigned int guest);
+static void port_unmap_guest(void *address, port_size size);
 
-// Low-4GB segregated free-list heap for RtlAllocateHeap/HeapAlloc on x86_64 Linux so D3D headers
-// (D3DTexture, D3DVertexBuffer, D3DIndexBuffer) and other game heap objects fit in 32-bit TAG_POINTER slots.
+// Segregated free-list heap. One guest address range covers each slab.
 #define PORT_HEAP_MAGIC 0x48334850u
 #define PORT_HEAP_CLASSES 13 // 32B .. 128KB (2^(5+cls))
 typedef struct port_heap_block {
@@ -375,11 +423,13 @@ void *PORT_MS_ABI RtlAllocateHeap(void *heap, port_dword flags, port_size bytes)
     (void)heap;
     if (bytes == 0)
         bytes = 1;
+    if (bytes > 0x80000000ul - sizeof(port_heap_block))
+        return 0;
     port_size total = sizeof(port_heap_block) + bytes;
     int cls = port_heap_class_for(total);
     if (cls < 0) {
         port_size map_sz = (total + 0xfffful) & ~0xfffful;
-        void *p = port_mmap_low4g(map_sz, 0x10000ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        void *p = port_mmap_guest(map_sz, 0x10000ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0);
         if (p == MAP_FAILED)
             return 0;
         port_heap_block *b = (port_heap_block *)p;
@@ -397,7 +447,7 @@ void *PORT_MS_ABI RtlAllocateHeap(void *heap, port_dword flags, port_size bytes)
     } else {
         if (port_heap_slab_rem < block_sz) {
             const port_size slab_sz = 2u * 1024u * 1024u;
-            void *p = port_mmap_low4g(slab_sz, 0x10000ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+            void *p = port_mmap_guest(slab_sz, 0x10000ul, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0);
             if (p == MAP_FAILED) {
                 pthread_mutex_unlock(&port_heap_lock);
                 return 0;
@@ -424,13 +474,17 @@ int PORT_MS_ABI RtlFreeHeap(void *heap, port_dword flags, void *memory)
     (void)heap; (void)flags;
     if (!memory)
         return 1;
+    if (!port_guest_lookup(memory)) {
+        free(memory);
+        return 1;
+    }
     port_heap_block *b = ((port_heap_block *)memory) - 1;
     if (b->magic != PORT_HEAP_MAGIC) {
         free(memory);
         return 1;
     }
     if (b->cls == 0xffffffffu) {
-        munmap(b, b->map_size);
+        port_unmap_guest(b, b->map_size);
         return 1;
     }
     port_dword cls = b->cls;
@@ -441,6 +495,7 @@ int PORT_MS_ABI RtlFreeHeap(void *heap, port_dword flags, void *memory)
     return 1;
 }
 #else
+#define port_unmap_guest munmap
 void *PORT_MS_ABI RtlAllocateHeap(void *heap, port_dword flags, port_size bytes)
 {
     (void)heap;
@@ -473,10 +528,10 @@ static int port_physical_release(void *address)
     int found = 0;
     pthread_mutex_lock(&port_physical_lock);
     for (int i = 0; i < PORT_PHYSICAL_CAPACITY; i++) {
-        if (port_physical_blocks[i].address == address) {
-            munmap(address, port_physical_blocks[i].size);
+        if (address && port_physical_blocks[i].address == address) {
+            port_unmap_guest(address, port_physical_blocks[i].size);
             if (port_physical_blocks[i].alias)
-                munmap(port_physical_blocks[i].alias, port_physical_blocks[i].size);
+                port_unmap_guest(port_physical_blocks[i].alias, port_physical_blocks[i].size);
             port_physical_blocks[i].address = 0;
             port_physical_blocks[i].alias = 0;
             found = 1;
@@ -487,67 +542,101 @@ static int port_physical_release(void *address)
     return found;
 }
 
-#ifdef __x86_64__
-// Keep game-visible virtual/physical allocations below 4 GB so 32-bit s_tag_pointer<T> slots and any legacy
-// 32-bit pointer truncations stay valid while Vulkan/X11/audio/host allocations freely use full 64-bit space.
-// Skips [0xA0000000, 0xE0000000) which is reserved for the Xbox physical window and its cached read-only alias.
-static port_size port_low4g_cursor = 0x20000000ul;
-static pthread_mutex_t port_low4g_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static void *port_mmap_low4g(port_size size, port_size align, int prot, int flags)
+#ifdef HALO3_64BIT
+// The host selects the mapping. Alignment applies to both the native address
+// and its guest address so page-based GPU fetch records preserve subpage bits.
+static void *port_aligned_view(port_size size, port_size align, int prot, int flags, int fd)
 {
-    if (align < 0x10000ul)
-        align = 0x10000ul;
-    const port_size lo = 0x20000000ul;
-    const port_size hole_lo = PORT_XBOX_PHYSICAL_WINDOW;
-    const port_size hole_hi = 0xe0000000ul;
-    const port_size hi = 0xf8000000ul;
-    pthread_mutex_lock(&port_low4g_lock);
-    port_size start = (port_low4g_cursor + align - 1) & ~(align - 1);
-    if (start < lo || start + size > hi)
-        start = lo;
-    port_size cand = start;
-    for (int pass = 0; pass < 2; pass++) {
-        while (cand + size <= hi) {
-            if (cand < hole_hi && cand + size > hole_lo) {
-                cand = (hole_hi + align - 1) & ~(align - 1);
-                continue;
-            }
-            void *p = mmap((void *)cand, size, prot, flags | MAP_FIXED_NOREPLACE, -1, 0);
-            if (p != MAP_FAILED) {
-                port_low4g_cursor = (cand + size + 0xfffful) & ~0xfffful;
-                pthread_mutex_unlock(&port_low4g_lock);
-                return p;
-            }
-            if (errno != EEXIST) {
-                pthread_mutex_unlock(&port_low4g_lock);
-                return MAP_FAILED;
-            }
-            cand += align;
-        }
-        cand = lo;
+    if (!size || size > 0xffffffffu || align > 0x80000000u || (align & (align - 1)))
+        return MAP_FAILED;
+    unsigned char *block = mmap(0, size + align, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (block == MAP_FAILED)
+        return MAP_FAILED;
+    unsigned char *aligned = (unsigned char *)(((port_size)block + align - 1) & ~(align - 1));
+    // MAP_FIXED here replaces only pages in the reservation we just acquired.
+    if (mmap(aligned, size, prot, flags | MAP_FIXED, fd, 0) == MAP_FAILED) {
+        munmap(block, size + align);
+        return MAP_FAILED;
     }
-    pthread_mutex_unlock(&port_low4g_lock);
-    return MAP_FAILED;
+    if (aligned != block)
+        munmap(block, (port_size)(aligned - block));
+    port_size tail = align - (port_size)(aligned - block);
+    if (tail)
+        munmap(aligned + size, tail);
+    return aligned;
+}
+
+static void *port_mmap_guest(port_size size, port_size align, int prot, int flags, unsigned int guest)
+{
+    if (align < PORT_TAG_PAGE_SIZE)
+        align = PORT_TAG_PAGE_SIZE;
+    void *aligned = port_aligned_view(size, align, prot, flags, -1);
+    if (aligned == MAP_FAILED)
+        return MAP_FAILED;
+    if (!port_guest_map(aligned, size, guest, (unsigned int)align)) {
+        munmap(aligned, size);
+        return MAP_FAILED;
+    }
+    return aligned;
+}
+
+static void port_unmap_guest(void *address, port_size size)
+{
+    port_tag_unmap(port_guest_lookup(address), size);
+    munmap(address, size);
 }
 #endif
 
+static port_size port_page_mask(void)
+{
+#if defined(__ANDROID__) || defined(__APPLE__)
+    return (port_size)getpagesize() - 1;
+#else
+    return 4095;
+#endif
+}
+
 void *PORT_MS_ABI XPhysicalAlloc(port_size size, port_size address, port_size alignment, port_dword protect)
 {
-    size = (size + 4095) & ~(port_size)4095;
+    const port_size page_mask = port_page_mask();
+    size = (size + page_mask) & ~page_mask;
     if (address != ~(port_size)0 && (port_dword)address != ~0u) {
         void *where = (void *)(PORT_XBOX_PHYSICAL_WINDOW + (port_dword)address);
         void *readonly_where = (void *)(PORT_XBOX_CACHED_READONLY_WINDOW + (port_dword)address);
+#ifdef __ANDROID__
+        int pages = ASharedMemory_create("xbox physical memory", size);
+        if (pages < 0) {
+#else
+#ifdef __APPLE__
+        char name[32];
+        int pages;
+        do {
+            snprintf(name, sizeof(name), "/h3-%x-%x", getpid(), arc4random());
+            pages = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+        } while (pages < 0 && errno == EEXIST);
+        if (pages >= 0) shm_unlink(name);
+#else
         int pages = memfd_create("xbox physical memory", MFD_CLOEXEC);
+#endif
         if (pages < 0 || ftruncate(pages, (off_t)size) != 0) {
+#endif
             port_write_error("port: cannot create Xbox physical memory\n");
             port_exit(7);
         }
+#ifdef HALO3_64BIT
+        void *memory = port_aligned_view(size, PORT_TAG_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, pages);
+        void *readonly = port_aligned_view(size, PORT_TAG_PAGE_SIZE, PROT_READ, MAP_SHARED, pages);
+        close(pages);
+        if (memory == MAP_FAILED || readonly == MAP_FAILED ||
+            !port_guest_map(memory, size, (unsigned int)(port_size)where, PORT_TAG_PAGE_SIZE) ||
+            !port_guest_map(readonly, size, (unsigned int)(port_size)readonly_where, PORT_TAG_PAGE_SIZE)) {
+#else
         void *memory = mmap(where, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, pages, 0);
         void *readonly = memory == where
             ? mmap(readonly_where, size, PROT_READ, MAP_SHARED | MAP_FIXED_NOREPLACE, pages, 0) : MAP_FAILED;
         close(pages);
         if (memory != where || readonly != readonly_where) {
+#endif
             port_write_error("port: cannot map Xbox physical memory at its window addresses\n");
             port_exit(7);
         }
@@ -555,10 +644,10 @@ void *PORT_MS_ABI XPhysicalAlloc(port_size size, port_size address, port_size al
         port_physical_allocated(memory, size, protect);
         return memory;
     }
-    port_size align = alignment > 4096 ? alignment : 4096;
-#ifdef __x86_64__
-    unsigned char *aligned = (unsigned char *)port_mmap_low4g(size, align, PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS);
+    port_size align = alignment > page_mask ? alignment : page_mask + 1;
+#if defined(__x86_64__) || defined(__aarch64__)
+    unsigned char *aligned = (unsigned char *)port_mmap_guest(size, align, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, 0);
     if (aligned == MAP_FAILED)
         return 0;
 #else
@@ -578,12 +667,16 @@ void *PORT_MS_ABI XPhysicalAlloc(port_size size, port_size address, port_size al
 }
 void PORT_MS_ABI XPhysicalFree(void *address)
 {
+#ifdef HALO3_64BIT
+    if ((port_size)address <= 0xffffffffu && !port_guest_lookup(address))
+        address = port_tag_decode((unsigned int)(port_size)address);
+#endif
     port_physical_released(address);
     port_physical_release(address);
 }
 port_dword PORT_MS_ABI XMemGetPageSize(const void *address)
 {
-    port_size where = (port_size)address;
+    port_size where = port_tag_encode(address);
     return where >= PORT_XBOX_PHYSICAL_WINDOW && where < 0xc0000000ul ? 0x10000 : 4096;
 }
 void *PORT_MS_ABI XMemSet(void *destination, int value, port_size size) { return memset(destination, value, size); }
@@ -628,10 +721,11 @@ void *PORT_MS_ABI VirtualAlloc(void *address, port_size size, port_dword type, p
         return 0;
     }
     const int prot = port_virtual_protection(protect);
+    const port_size page_mask = port_page_mask();
     if ((type & PORT_MEM_RESERVE) == 0) {
         // commit inside an existing reservation: whole pages covering [address, address + size)
-        unsigned char *start = (unsigned char *)((port_size)address & ~4095ul);
-        port_size length = (((port_size)address + size + 4095) & ~4095ul) - (port_size)start;
+        unsigned char *start = (unsigned char *)((port_size)address & ~page_mask);
+        port_size length = (((port_size)address + size + page_mask) & ~page_mask) - (port_size)start;
         pthread_mutex_lock(&port_physical_lock);
         port_physical *block = address != 0 ? port_virtual_find(start, length) : 0;
         pthread_mutex_unlock(&port_physical_lock);
@@ -642,15 +736,15 @@ void *PORT_MS_ABI VirtualAlloc(void *address, port_size size, port_dword type, p
         return mprotect(start, length, prot) == 0 ? start : (port_fail_errno(), (void *)0);
     }
     // a new reservation, at a 64 KB boundary when the caller names an address (Win32's allocation granularity)
-    port_size length = (size + 4095) & ~4095ul;
+    port_size length = (size + page_mask) & ~page_mask;
     void *where = address != 0 ? (void *)((port_size)address & ~0xfffful) : 0;
     if (where != 0)
-        length = (((port_size)address + size + 4095) & ~4095ul) - (port_size)where;
+        length = (((port_size)address + size + page_mask) & ~page_mask) - (port_size)where;
     int map_prot = (type & PORT_MEM_COMMIT) != 0 ? prot : PROT_NONE;
-#ifdef __x86_64__
-    void *memory = where != 0
-        ? mmap(where, length, map_prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0)
-        : port_mmap_low4g(length, 0x10000ul, map_prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE);
+#if defined(__x86_64__) || defined(__aarch64__)
+    void *memory = port_mmap_guest(length, 0x10000ul, map_prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+        where ? port_tag_encode(where) : 0);
+    where = 0; // the guest range, when requested, was checked by port_guest_map
 #else
     void *memory = mmap(where, length, map_prot,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (where != 0 ? MAP_FIXED_NOREPLACE : 0), -1, 0);
@@ -670,7 +764,7 @@ void *PORT_MS_ABI VirtualAlloc(void *address, port_size size, port_dword type, p
         *slot = (port_physical){memory, length, 0};
     pthread_mutex_unlock(&port_physical_lock);
     if (slot == 0) {
-        munmap(memory, length);
+        port_unmap_guest(memory, length);
         port_last_error = PORT_ERROR_NOT_ENOUGH_MEMORY;
         return 0;
     }
@@ -689,8 +783,10 @@ int PORT_MS_ABI VirtualFree(void *address, port_size size, port_dword type)
             block->address = 0;
         }
         pthread_mutex_unlock(&port_physical_lock);
-        if (released.address != 0)
-            return munmap(released.address, released.size) == 0 ? 1 : port_fail_errno();
+        if (released.address != 0) {
+            port_unmap_guest(released.address, released.size);
+            return 1;
+        }
         if (port_physical_release(address)) {
             port_physical_released(address);
             return 1;
@@ -710,8 +806,9 @@ int PORT_MS_ABI VirtualFree(void *address, port_size size, port_dword type)
             port_last_error = PORT_ERROR_INVALID_PARAMETER;
             return 0;
         }
-        first = (unsigned char *)((port_size)first & ~4095ul);
-        end = (unsigned char *)(((port_size)end + 4095) & ~4095ul);
+        const port_size page_mask = port_page_mask();
+        first = (unsigned char *)((port_size)first & ~page_mask);
+        end = (unsigned char *)(((port_size)end + page_mask) & ~page_mask);
         // a fresh no-access mapping over the pages drops their contents and keeps the range reserved
         void *again = mmap(first, (port_size)(end - first), PROT_NONE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
@@ -734,10 +831,22 @@ void PORT_MS_ABI GlobalMemoryStatus(void *status)
         port_size dwTotalVirtual;
         port_size dwAvailVirtual;
     } port_memory_status;
+#ifdef __APPLE__
+    uint64_t total = 0;
+    size_t length = sizeof(total);
+    sysctlbyname("hw.memsize", &total, &length, NULL, 0);
+    vm_statistics64_data_t stats = {0};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    mach_port_t host = mach_host_self();
+    host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&stats, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    uint64_t available = ((uint64_t)stats.free_count + stats.inactive_count) * getpagesize();
+#else
     struct sysinfo info;
     sysinfo(&info);
     unsigned long long total = (unsigned long long)info.totalram * info.mem_unit;
     unsigned long long available = (unsigned long long)info.freeram * info.mem_unit;
+#endif
     port_memory_status *fields = (port_memory_status *)status;
     fields->dwLength = (port_dword)sizeof(port_memory_status);
     fields->dwMemoryLoad = total == 0 ? 0 : (port_dword)(100 - available * 100 / total);
@@ -812,7 +921,9 @@ static void port_kernel_initialize(void)
 {
     pthread_condattr_t attributes;
     pthread_condattr_init(&attributes);
+#ifndef __APPLE__
     pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
     pthread_cond_init(&port_kernel_changed, &attributes);
     pthread_condattr_destroy(&attributes);
 }
@@ -823,7 +934,9 @@ static pthread_cond_t *port_object_cond(port_object *object)
     if (!port_object_cond_ready[idx]) {
         pthread_condattr_t attributes;
         pthread_condattr_init(&attributes);
-        pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#ifndef __APPLE__
+    pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
         pthread_cond_init(&port_object_conds[idx], &attributes);
         pthread_condattr_destroy(&attributes);
         port_object_cond_ready[idx] = 1;
@@ -901,10 +1014,14 @@ static port_object *port_handle_object(void *handle)
 
 static long port_thread_token(void)
 {
+#ifdef __APPLE__
+    return pthread_mach_thread_np(pthread_self());
+#else
     static __thread long cached_tid;
     if (!cached_tid)
         cached_tid = (long)syscall(SYS_gettid);
     return cached_tid;
+#endif
 }
 
 // Wait conditions, under the lock.
@@ -941,7 +1058,11 @@ static void port_acquire(port_object *object)
 static struct timespec port_deadline(port_dword milliseconds)
 {
     struct timespec when;
+#ifdef __APPLE__
+    clock_gettime(CLOCK_REALTIME, &when);
+#else
     clock_gettime(CLOCK_MONOTONIC, &when);
+#endif
     when.tv_sec += milliseconds / 1000;
     when.tv_nsec += (long)(milliseconds % 1000) * 1000000;
     if (when.tv_nsec >= 1000000000) {
@@ -1240,6 +1361,7 @@ void *PORT_MS_ABI CreateThread(void *security, port_size stack_size, port_dword 
 // ResumeThread brings the count back to 0; SuspendThread returns once the thread is parked, as Win32's returns with
 // the thread stopped. Like Win32's, it stops the thread whatever it holds (a lock the suspender then takes waits
 // for the resume): the game suspends its sound worker threads only around minidumps and system pauses.
+#ifndef __APPLE__
 #define PORT_SIGNAL_SUSPEND (SIGRTMIN + 2)
 
 static void port_futex_wait(volatile int *word, int value)
@@ -1255,7 +1377,14 @@ static void port_futex_wake(volatile int *word)
 static void port_suspend_handler(int signal_number, siginfo_t *info, void *context)
 {
     (void)signal_number; (void)context;
+#ifdef __ANDROID__
+    (void)info;
+    port_object *thread = port_current_thread;
+    if (!thread)
+        return;
+#else
     port_object *thread = (port_object *)info->si_value.sival_ptr;
+#endif
     int saved_errno = errno;
     __atomic_add_fetch(&thread->parked, 1, __ATOMIC_RELEASE); // counts handler entries: the suspender waits for a new one
     port_futex_wake(&thread->parked);
@@ -1275,9 +1404,13 @@ static void port_suspend_install(void)
     sigaction(PORT_SIGNAL_SUSPEND, &action, 0);
 }
 
+#endif
+
 port_dword PORT_MS_ABI SuspendThread(void *handle)
 {
+#ifndef __APPLE__
     pthread_once(&port_suspend_once, port_suspend_install);
+#endif
     port_lock();
     port_object *thread = port_object_of(handle);
     if (thread == 0 || thread->kind != PORT_THREAD) {
@@ -1291,6 +1424,19 @@ port_dword PORT_MS_ABI SuspendThread(void *handle)
         port_unlock();
         return previous;
     }
+#ifdef __APPLE__
+    if (thread == port_current_thread) {
+        while (thread->suspend_count) pthread_cond_wait(&port_kernel_changed, &port_kernel_lock);
+    } else if (thread_suspend(pthread_mach_thread_np(thread->thread)) == KERN_SUCCESS) {
+        thread->park = 1;
+    } else {
+        thread->suspend_count--;
+        port_last_error = PORT_ERROR_GEN_FAILURE;
+        previous = 0xffffffffu;
+    }
+    port_unlock();
+    return previous;
+#else
     __atomic_store_n(&thread->park, 1, __ATOMIC_RELEASE);
     if (thread == port_current_thread) {
         port_unlock();
@@ -1301,9 +1447,13 @@ port_dword PORT_MS_ABI SuspendThread(void *handle)
     // Signalled under the lock: a thread that has not exited by now cannot exit before the signal is queued
     // (exiting takes the lock), so its pthread_t is still valid.
     const int entries = __atomic_load_n(&thread->parked, __ATOMIC_ACQUIRE);
+#ifdef __ANDROID__
+    int failed = pthread_kill(thread->thread, PORT_SIGNAL_SUSPEND);
+#else
     union sigval value;
     value.sival_ptr = thread;
     int failed = pthread_sigqueue(thread->thread, PORT_SIGNAL_SUSPEND, value);
+#endif
     port_unlock();
     if (failed) {
         port_lock();
@@ -1317,6 +1467,7 @@ port_dword PORT_MS_ABI SuspendThread(void *handle)
     while ((now = __atomic_load_n(&thread->parked, __ATOMIC_ACQUIRE)) == entries)
         port_futex_wait(&thread->parked, now);
     return previous;
+#endif
 }
 
 port_dword PORT_MS_ABI xdk_suspend_thread(void *handle) { return SuspendThread(handle); }
@@ -1334,8 +1485,18 @@ port_dword PORT_MS_ABI ResumeThread(void *handle)
     if (thread->suspend_count > 0)
         thread->suspend_count--;
     if (thread->suspend_count == 0 && thread->park) {
+#ifdef __APPLE__
+        if (thread_resume(pthread_mach_thread_np(thread->thread)) != KERN_SUCCESS) {
+            thread->suspend_count++;
+            port_unlock();
+            port_last_error = PORT_ERROR_GEN_FAILURE;
+            return 0xffffffffu;
+        }
+        thread->park = 0;
+#else
         __atomic_store_n(&thread->park, 0, __ATOMIC_RELEASE);
         port_futex_wake(&thread->park);
+#endif
     }
     port_changed();
     port_unlock();
@@ -1792,9 +1953,15 @@ static void port_file_time(const struct timespec *time, port_dword *file_time)
 static void port_attribute_data(const struct stat *info, port_dword *data)
 {
     data[0] = port_attributes(info);
+#ifdef __APPLE__
+    port_file_time(&info->st_ctimespec, data + 1);
+    port_file_time(&info->st_atimespec, data + 3);
+    port_file_time(&info->st_mtimespec, data + 5);
+#else
     port_file_time(&info->st_ctim, data + 1);
     port_file_time(&info->st_atim, data + 3);
     port_file_time(&info->st_mtim, data + 5);
+#endif
     data[7] = (port_dword)((unsigned long long)info->st_size >> 32);
     data[8] = (port_dword)info->st_size;
 }
@@ -2073,6 +2240,9 @@ void PORT_MS_ABI RaiseException(port_dword code, port_dword flags, port_dword ar
 // port_runtime.h: the kernel's random source (getrandom blocks only until the pool is first seeded at boot).
 int port_host_random(void *buffer, unsigned long size)
 {
+#ifdef __APPLE__
+    arc4random_buf(buffer, size);
+#else
     unsigned char *out = (unsigned char *)buffer;
     while (size > 0) {
         long got = syscall(SYS_getrandom, out, size, 0);
@@ -2085,6 +2255,7 @@ int port_host_random(void *buffer, unsigned long size)
         out += got;
         size -= (unsigned long)got;
     }
+#endif
     return 1;
 }
 
@@ -2158,6 +2329,12 @@ void PORT_MS_ABI xenon_minidump_get_thread_information(void *handle, port_minidu
     information->suspend_count = thread->suspend_count;
     information->start_address = (long)(port_size)thread->start;
     information->current_processor = (unsigned char)thread->processor;
+#ifdef __APPLE__
+    if (thread->started && !thread->signaled) {
+        information->stack_base = (long)pthread_get_stackaddr_np(thread->thread);
+        information->stack_limit = information->stack_base - pthread_get_stacksize_np(thread->thread);
+    }
+#else
     pthread_attr_t attributes;
     void *stack = 0;
     size_t stack_size = 0;
@@ -2168,6 +2345,7 @@ void PORT_MS_ABI xenon_minidump_get_thread_information(void *handle, port_minidu
         }
         pthread_attr_destroy(&attributes);
     }
+#endif
     port_unlock();
 }
 

@@ -23,7 +23,11 @@ public:
     // March asserts m_datum_ref <= MAXIMUM_TEXTURE_REF_HEADER_INDEX here (rasterizer_textures_cache.h:27).
     c_rasterizer_texture_ref(long datum_ref) : m_datum_ref(datum_ref) {}
     // March asserts m_datum_ref > MAXIMUM_TEXTURE_REF_HEADER_INDEX here (rasterizer_textures_cache.h:34).
+#ifdef HALO3_64BIT
+    c_rasterizer_texture_ref(D3DBaseTexture *texture) : m_datum_ref((long)port_tag_encode(texture)) {}
+#else
     c_rasterizer_texture_ref(D3DBaseTexture *texture) : m_datum_ref((long)(unsigned long)(unsigned __int64)texture) {}
+#endif
     c_rasterizer_texture_ref(const c_rasterizer_texture_ref &other) : m_datum_ref(other.m_datum_ref) {}
     c_rasterizer_texture_ref &operator=(c_rasterizer_texture_ref other) { m_datum_ref = other.m_datum_ref; return *this; }
 

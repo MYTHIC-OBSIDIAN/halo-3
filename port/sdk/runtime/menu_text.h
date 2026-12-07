@@ -1,6 +1,6 @@
 #pragma once
 
-static unsigned long text_length(const char *text)
+static inline unsigned long text_length(const char *text)
 {
     unsigned long n = 0;
     while (text[n] != 0)
@@ -8,7 +8,7 @@ static unsigned long text_length(const char *text)
     return n;
 }
 
-static int same_text(const char *a, const char *b)
+static inline int same_text(const char *a, const char *b)
 {
     while (*a != 0 && *a == *b) {
         a++;
@@ -18,7 +18,7 @@ static int same_text(const char *a, const char *b)
 }
 
 // Appends `text` to `to` (`capacity` bytes, NUL-terminated), never cutting a UTF-8 sequence.
-static void append(char *to, unsigned long capacity, const char *text)
+static inline void append(char *to, unsigned long capacity, const char *text)
 {
     unsigned long n = text_length(to);
     for (; *text != 0 && n + 1 < capacity; text++) {
@@ -33,13 +33,13 @@ static void append(char *to, unsigned long capacity, const char *text)
     to[n] = 0;
 }
 
-static void copy(char *to, unsigned long capacity, const char *text)
+static inline void copy(char *to, unsigned long capacity, const char *text)
 {
     to[0] = 0;
     append(to, capacity, text);
 }
 
-static void append_number(char *to, unsigned long capacity, unsigned long value)
+static inline void append_number(char *to, unsigned long capacity, unsigned long value)
 {
     char digits[24];
     unsigned long n = 0;

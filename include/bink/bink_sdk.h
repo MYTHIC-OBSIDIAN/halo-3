@@ -21,8 +21,16 @@ void GotoFrame(s_bink_info *, unsigned long);
 void BinkSetSoundOnOff(s_bink_info *, long);
 void BinkDoFrame(s_bink_info *);
 void BinkNextFrame(s_bink_info *);
+#ifdef HALO3_64BIT
+void RADCB_suspend_callback(__UINTPTR_TYPE__, long *);
+#else
 void RADCB_suspend_callback(long, long *);
+#endif
+#ifdef HALO3_64BIT
+void RADCB_resume_callback(__UINTPTR_TYPE__, long *);
+#else
 void RADCB_resume_callback(long, long *);
+#endif
 long BinkWait(s_bink_info *);
 
 unsigned long __stdcall XEnableScreenSaver(int enable);

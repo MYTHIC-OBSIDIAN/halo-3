@@ -6,6 +6,9 @@
 #include "lan_host.h"
 #include "live_host.h"
 #include "../xam/xam_profile.h"
+#ifdef __ANDROID__
+#include "../runtime/platform_android.h"
+#endif
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -780,6 +783,11 @@ static void live_configure(void)
     g_live.relay_port = live_relay_port();
 
     const char *data = lan_host_getenv("HALO3_DATA");
+#ifdef __ANDROID__
+    // NativeActivity starts in /. Keep account tokens beside the local profiles.
+    if (!data || !*data)
+        data = port_android_files_directory();
+#endif
     if (data && data[0]) {
         const unsigned int data_len = str_len(data);
         g_live.data_path_fits = data_len < sizeof(g_live.data_path);

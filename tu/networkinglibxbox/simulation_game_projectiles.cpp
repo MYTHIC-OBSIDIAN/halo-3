@@ -231,20 +231,9 @@ long c_simulation_vehicle_entity_definition::create_object(long p1, const void *
     unsigned short a;
     char pad156[5];
     unsigned char b;
-    char pad15c[0x180 - 0x15c];
+    char pad15c[0x184 - 0x15c];
 };
-#if !defined(_XBOX) || defined(__clang__)
-  // PC: object_placement_data is 0x184 bytes and object_setup_placement_data / object_placement_data_new fill all of
-  // it, 4 bytes past the 0x180 the 360 reserved here. On the 360 they landed in unused stack; on x64 they cleared
-  // the low half of a saved register, so a client creating a Forge or map-variant vehicle crashed in
-  // create_game_entity on a null `this`. The local is a whole placement, with the same fields at the same offsets.
-  alignas(object_placement_data) char storage[sizeof(object_placement_data)];
-  typedef char vehicle_placement_storage_size[(sizeof(object_placement_data) >= sizeof(s_projectile_placement)) ? 1 : -1];
-  s_projectile_placement &local = *(s_projectile_placement *)storage;
-#else
-  // match: 0x4353b8: the 0x180-byte placement prefix is reserved on the stack.
   s_projectile_placement local;
-#endif
   local.a = 0;
   local.b = 0;
   if (thing->definition_index != -1 && tag_try_and_get_unsafe(0x76656869, thing->definition_index) != 0)

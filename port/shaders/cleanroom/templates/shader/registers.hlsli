@@ -1,0 +1,169 @@
+// Optional pass-specific XDK assignments. Unbound parameters use the compiler allocator.
+#ifndef PARAM_REGISTER_specular_mask_texture
+#define PARAM_REGISTER_specular_mask_texture
+#endif
+#ifndef PARAM_REGISTER_specular_mask_texture_xform
+#define PARAM_REGISTER_specular_mask_texture_xform
+#endif
+#ifndef PARAM_REGISTER_no_dynamic_lights
+#define PARAM_REGISTER_no_dynamic_lights
+#endif
+#ifndef PARAM_REGISTER_diffuse_coefficient
+#define PARAM_REGISTER_diffuse_coefficient
+#endif
+#ifndef PARAM_REGISTER_specular_coefficient
+#define PARAM_REGISTER_specular_coefficient
+#endif
+#ifndef PARAM_REGISTER_analytical_specular_contribution
+#define PARAM_REGISTER_analytical_specular_contribution
+#endif
+#ifndef PARAM_REGISTER_area_specular_contribution
+#define PARAM_REGISTER_area_specular_contribution
+#endif
+#ifndef PARAM_REGISTER_environment_map_specular_contribution
+#define PARAM_REGISTER_environment_map_specular_contribution
+#endif
+#ifndef PARAM_REGISTER_order3_area_specular
+#define PARAM_REGISTER_order3_area_specular
+#endif
+#ifndef PARAM_REGISTER_material_texture
+#define PARAM_REGISTER_material_texture
+#endif
+#ifndef PARAM_REGISTER_material_texture_xform
+#define PARAM_REGISTER_material_texture_xform
+#endif
+#ifndef PARAM_REGISTER_use_material_texture
+#define PARAM_REGISTER_use_material_texture
+#endif
+#ifndef PARAM_REGISTER_fresnel_color
+#define PARAM_REGISTER_fresnel_color
+#endif
+#ifndef PARAM_REGISTER_albedo_blend
+#define PARAM_REGISTER_albedo_blend
+#endif
+#ifndef PARAM_REGISTER_roughness
+#define PARAM_REGISTER_roughness
+#endif
+#ifndef PARAM_REGISTER_specular_tint
+#define PARAM_REGISTER_specular_tint
+#endif
+#ifndef PARAM_REGISTER_analytical_anti_shadow_control
+#define PARAM_REGISTER_analytical_anti_shadow_control
+#endif
+#ifndef PARAM_REGISTER_g_sampler_cc0236
+#define PARAM_REGISTER_g_sampler_cc0236
+#endif
+#ifndef PARAM_REGISTER_g_sampler_dd0236
+#define PARAM_REGISTER_g_sampler_dd0236
+#endif
+#ifndef PARAM_REGISTER_g_sampler_c78d78
+#define PARAM_REGISTER_g_sampler_c78d78
+#endif
+#ifndef PARAM_REGISTER_normal_specular_power
+#define PARAM_REGISTER_normal_specular_power
+#endif
+#ifndef PARAM_REGISTER_normal_specular_tint
+#define PARAM_REGISTER_normal_specular_tint
+#endif
+#ifndef PARAM_REGISTER_glancing_specular_power
+#define PARAM_REGISTER_glancing_specular_power
+#endif
+#ifndef PARAM_REGISTER_glancing_specular_tint
+#define PARAM_REGISTER_glancing_specular_tint
+#endif
+#ifndef PARAM_REGISTER_fresnel_curve_steepness
+#define PARAM_REGISTER_fresnel_curve_steepness
+#endif
+#ifndef PARAM_REGISTER_albedo_specular_tint_blend
+#define PARAM_REGISTER_albedo_specular_tint_blend
+#endif
+#ifndef PARAM_REGISTER_fresnel_coefficient
+#define PARAM_REGISTER_fresnel_coefficient
+#endif
+#ifndef PARAM_REGISTER_fresnel_curve_bias
+#define PARAM_REGISTER_fresnel_curve_bias
+#endif
+#ifndef PARAM_REGISTER_diffuse_tint
+#define PARAM_REGISTER_diffuse_tint
+#endif
+#ifndef PARAM_REGISTER_analytical_specular_coefficient
+#define PARAM_REGISTER_analytical_specular_coefficient
+#endif
+#ifndef PARAM_REGISTER_specular_power
+#define PARAM_REGISTER_specular_power
+#endif
+#ifndef PARAM_REGISTER_specular_map
+#define PARAM_REGISTER_specular_map
+#endif
+#ifndef PARAM_REGISTER_occlusion_parameter_map
+#define PARAM_REGISTER_occlusion_parameter_map
+#endif
+#ifndef PARAM_REGISTER_subsurface_coefficient
+#define PARAM_REGISTER_subsurface_coefficient
+#endif
+#ifndef PARAM_REGISTER_subsurface_tint
+#define PARAM_REGISTER_subsurface_tint
+#endif
+#ifndef PARAM_REGISTER_subsurface_propagation_bias
+#define PARAM_REGISTER_subsurface_propagation_bias
+#endif
+#ifndef PARAM_REGISTER_subsurface_normal_detail
+#define PARAM_REGISTER_subsurface_normal_detail
+#endif
+#ifndef PARAM_REGISTER_subsurface_map
+#define PARAM_REGISTER_subsurface_map
+#endif
+#ifndef PARAM_REGISTER_final_tint
+#define PARAM_REGISTER_final_tint
+#endif
+#ifndef PARAM_REGISTER_area_specular_coefficient
+#define PARAM_REGISTER_area_specular_coefficient
+#endif
+#ifndef PARAM_REGISTER_environment_map_coefficient
+#define PARAM_REGISTER_environment_map_coefficient
+#endif
+#ifndef PARAM_REGISTER_environment_map_tint
+#define PARAM_REGISTER_environment_map_tint
+#endif
+#ifndef PARAM_REGISTER_rim_coefficient
+#define PARAM_REGISTER_rim_coefficient
+#endif
+#ifndef PARAM_REGISTER_rim_tint
+#define PARAM_REGISTER_rim_tint
+#endif
+#ifndef PARAM_REGISTER_rim_power
+#define PARAM_REGISTER_rim_power
+#endif
+#ifndef PARAM_REGISTER_rim_start
+#define PARAM_REGISTER_rim_start
+#endif
+#ifndef PARAM_REGISTER_rim_maps_transition_ratio
+#define PARAM_REGISTER_rim_maps_transition_ratio
+#endif
+#ifndef PARAM_REGISTER_ambient_coefficient
+#define PARAM_REGISTER_ambient_coefficient
+#endif
+#ifndef PARAM_REGISTER_ambient_tint
+#define PARAM_REGISTER_ambient_tint
+#endif
+#ifndef PARAM_REGISTER_transparence_coefficient
+#define PARAM_REGISTER_transparence_coefficient
+#endif
+#ifndef PARAM_REGISTER_transparence_tint
+#define PARAM_REGISTER_transparence_tint
+#endif
+#ifndef PARAM_REGISTER_transparence_normal_bias
+#define PARAM_REGISTER_transparence_normal_bias
+#endif
+#ifndef PARAM_REGISTER_transparence_normal_detail
+#define PARAM_REGISTER_transparence_normal_detail
+#endif
+#ifndef PARAM_REGISTER_transparence_map
+#define PARAM_REGISTER_transparence_map
+#endif
+#ifndef PARAM_REGISTER_shadow_depth_map_1
+#define PARAM_REGISTER_shadow_depth_map_1
+#endif
+#ifndef PARAM_REGISTER_dynamic_light_gel_texture
+#define PARAM_REGISTER_dynamic_light_gel_texture
+#endif

@@ -3,6 +3,9 @@
 #include "cache_swap_internal.h"
 
 #include "data_crt.h"
+#ifdef HALO3_64BIT
+#include "../sdk/include/port_tag_address.h"
+#endif
 
 // Private tag-load hooks in resource_swap.cpp.
 void port_resource_invalidate_page_index(const void *tag_buffer);
@@ -488,51 +491,45 @@ struct s_private_copy {
     uint32_t struct_idx;
     uint32_t count;
 };
-#if defined(__x86_64__) || defined(_M_X64)
-#ifdef _WIN32
-extern "C" void *port_low4g_reserve_commit(size_t size);
-extern "C" void port_low4g_release(void *base);
-#else
-#include <sys/mman.h>
-#endif
-
+#ifdef HALO3_64BIT
 struct s_private_arena {
     const void *tag_buffer;
     uint8_t *base;
     size_t size;
     size_t used;
+    uint32_t guest_address;
     s_private_arena *next;
 };
 
 static s_private_arena *g_private_arenas;
 
-static void *private_low32_alloc(const void *tag_buffer, uint32_t size) {
+static void *private_arena_alloc(const void *tag_buffer, size_t size, uint32_t *out_address) {
+    if (size > PORT_TAG_VIEW_END - PORT_TAG_VIEW_START) return NULL;
     const size_t aligned = (size ? ((size_t)size + 15u) & ~(size_t)15u : 16u);
     for (s_private_arena *a = g_private_arenas; a; a = a->next) {
         if (a->tag_buffer == tag_buffer && a->used + aligned <= a->size) {
             void *p = a->base + a->used;
+            if (out_address) *out_address = a->guest_address + (uint32_t)a->used;
             a->used += aligned;
             return p;
         }
     }
     const size_t k_slab = 1024u * 1024u;
     const size_t map_sz = aligned > k_slab ? ((aligned + 0xffffu) & ~(size_t)0xffffu) : k_slab;
-#ifdef _WIN32
-    void *mem = port_low4g_reserve_commit(map_sz);
-    if (!mem) return 0;
-#else
-    void *mem = mmap(0, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-    if (mem == MAP_FAILED) return 0;
-#endif
+    void *mem = calloc(1, map_sz);
+    if (!mem) return NULL;
     s_private_arena *a = (s_private_arena *)malloc(sizeof(*a));
     if (!a) {
-#ifdef _WIN32
-        port_low4g_release(mem);
-#else
-        munmap(mem, map_sz);
-#endif
+        free(mem);
         return 0;
     }
+    a->guest_address = port_tag_map(mem, map_sz);
+    if (!a->guest_address) {
+        free(a);
+        free(mem);
+        return NULL;
+    }
+    if (out_address) *out_address = a->guest_address;
     a->tag_buffer = tag_buffer;
     a->base = (uint8_t *)mem;
     a->size = map_sz;
@@ -542,17 +539,14 @@ static void *private_low32_alloc(const void *tag_buffer, uint32_t size) {
     return mem;
 }
 
-static void private_low32_release(const void *tag_buffer) {
+static void private_arena_release(const void *tag_buffer) {
     s_private_arena **pp = &g_private_arenas;
     while (*pp) {
         s_private_arena *a = *pp;
         if (a->tag_buffer == tag_buffer) {
             *pp = a->next;
-#ifdef _WIN32
-            port_low4g_release(a->base);
-#else
-            munmap(a->base, a->size);
-#endif
+            port_tag_unmap(a->guest_address, a->size);
+            free(a->base);
             free(a);
         } else {
             pp = &a->next;
@@ -563,7 +557,7 @@ static void private_low32_release(const void *tag_buffer) {
 static const char g_havok_unpack_arena_owner = 0;
 
 extern "C" void *PORT_MS_ABI port_havok_unpack_alloc_64(size_t bytes) {
-    return private_low32_alloc(&g_havok_unpack_arena_owner, bytes ? (uint32_t)bytes : 16u);
+    return private_arena_alloc(&g_havok_unpack_arena_owner, bytes, NULL);
 }
 #endif
 
@@ -574,7 +568,7 @@ static void release_private_copies(const void *tag_buffer) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < g_private_count; ++i) {
         if (g_private_copies[i].tag_buffer == tag_buffer) {
-#if !(defined(__x86_64__) || defined(_M_X64))
+#ifndef HALO3_64BIT
             free(g_private_copies[i].data);
 #endif
         } else {
@@ -582,9 +576,9 @@ static void release_private_copies(const void *tag_buffer) {
         }
     }
     g_private_count = kept;
-#if defined(__x86_64__) || defined(_M_X64)
-    private_low32_release(tag_buffer);
-    private_low32_release(&g_havok_unpack_arena_owner);
+#ifdef HALO3_64BIT
+    private_arena_release(tag_buffer);
+    private_arena_release(&g_havok_unpack_arena_owner);
 #endif
 }
 
@@ -599,13 +593,15 @@ static void *private_copy_alloc(
         g_private_copies = grown;
         g_private_capacity = capacity;
     }
-#if defined(__x86_64__) || defined(_M_X64)
-    void *data = private_low32_alloc(tag_buffer, size);
+#ifdef HALO3_64BIT
+    (void)va_base;
+    uint32_t va;
+    void *data = private_arena_alloc(tag_buffer, size, &va);
 #else
     void *data = malloc(size ? size : 1u);
+    uint32_t va = va_base + (uint32_t)((uintptr_t)data - (uintptr_t)tag_buffer);
 #endif
     if (!data) return 0;
-    uint32_t va = va_base + (uint32_t)((const uint8_t *)data - (const uint8_t *)tag_buffer);
     g_private_copies[g_private_count].tag_buffer = tag_buffer;
     g_private_copies[g_private_count].data = data;
     g_private_copies[g_private_count].va = va;

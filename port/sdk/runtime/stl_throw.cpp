@@ -10,6 +10,9 @@
 
 namespace std {
 
+// The default Xbox exception delegate is null until _Set_raise_handler installs one.
+_Prhand _Raise_handler = 0;
+
 void __cdecl _Throw(const exception &error)
 {
     port_write_error("port: C++ library exception (std::_Throw): ");

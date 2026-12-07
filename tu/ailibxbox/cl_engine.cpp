@@ -327,6 +327,19 @@ bool valid_point_set(long point_set_reference)
     if (point_set_reference != -1 && global_scenario->script_data.count > 0) {
         scenario *globals = global_scenario;
         long group = (point_set_reference >> 16) & 0xffff;
+#ifdef HALO3_64BIT
+        cs_script_data *script_data = (cs_script_data *)(void *)globals->script_data.address;
+        if (group >= 0 && group < script_data->point_sets.count) {
+            short index = (short)point_set_reference;
+            if (index == -1) {
+                result = 1;
+            } else {
+                bool ok = index < 0 ? false
+                    : index < ((cs_point_set *)(void *)script_data->point_sets.address)[group].points.count;
+                result = ok;
+            }
+        }
+#else
         if (group >= 0 && group < ((cs_script_data * volatile &)globals->script_data.address)->point_sets.count) {
             short index = (short)point_set_reference;
             if (index == -1) {
@@ -337,6 +350,7 @@ bool valid_point_set(long point_set_reference)
                 result = ok;
             }
         }
+#endif
     }
     return result;
 }

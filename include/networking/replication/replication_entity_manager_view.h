@@ -50,7 +50,11 @@ public:
     unsigned long replication_start_time;
     c_replication_entity_manager *definitions;
     s_replication_entity_view_packet *packets;
+#ifdef HALO3_64BIT
+    union { __INTPTR_TYPE__ packet_entity_count; s_replication_entity_view_packet *outgoing_packet; };
+#else
     union { long packet_entity_count; s_replication_entity_view_packet *outgoing_packet; };
+#endif
     unsigned long : 32;
     s_replication_entity_view_entry entries[1024];
     unsigned __int64 pending_bits[16];

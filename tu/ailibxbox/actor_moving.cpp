@@ -2610,7 +2610,7 @@ float actor_moving_vehicle_desired_speed(long actor_index, long object_index, co
 }
 
 // @address 0x516748 actor_moving_compute_jump_velocity
-extern "C" int actor_moving_compute_jump_velocity(long actor_index, long object_index, unsigned char flag, long, real_vector3d *out_vector)
+extern "C" int actor_moving_compute_jump_velocity(long actor_index, long object_index, unsigned char flag, float, real_vector3d *out_vector)
 {
     actor_datum *actor = datum_get<actor_datum>(actor_data, actor_index);
     if (actor->root_vehicle_index == -1 && TEST_BIT(actor->flags, 6))

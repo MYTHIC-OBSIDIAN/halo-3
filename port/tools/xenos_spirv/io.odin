@@ -48,13 +48,50 @@ stage_inputs :: proc(t: ^T) {
 	case .Compute:
 		gid := input_var(t, b.t_uvec[3], i32(BuiltIn.GlobalInvocationId))
 		name(b, gid, "gl_GlobalInvocationID")
-		vx := sys_uvec4(t, .Vertex)
-		x := extract(b, t.t_u, load(b, b.t_uvec[3], gid), 0)
-		f := if_begin(b, op1(b, .UGreaterThanEqual, t.t_b, x, extract(b, t.t_u, vx, 2)))
-		op0(b, .Return)
-		b.block_open = false
-		if_end(b, f)
-		idx := op1(b, .IAdd, t.t_u, x, extract(b, t.t_u, vx, 1))
+		idx: u32
+		if t.abi6 {
+			wgid := input_var(t, b.t_uvec[3], i32(BuiltIn.WorkgroupId))
+			lid := input_var(t, b.t_uvec[3], i32(BuiltIn.LocalInvocationId))
+			name(b, wgid, "gl_WorkGroupID")
+			name(b, lid, "gl_LocalInvocationID")
+			t.v_compute_chunks = local_var(b, t.t_u, const_u32(b, 0))
+			t.v_compute_bool0 = local_var(b, t.t_u, const_u32(b, 0))
+			v_idx := local_var(b, t.t_u, const_u32(b, 0))
+			batch_table := push_load(t, .PS_Chunk_Table, t.t_u)
+			bt_if := if_else_begin(b, op1(b, .INotEqual, t.t_b, batch_table, const_u32(b, 0)))
+			item := extract(b, t.t_u, load(b, b.t_uvec[3], wgid), 0)
+			lane := extract(b, t.t_u, load(b, b.t_uvec[3], lid), 0)
+			entry_off := op1(b, .IAdd, t.t_u, batch_table, op1(b, .ShiftLeftLogical, t.t_u, item, const_u32(b, 4)))
+			entry := bitcast(b, b.t_uvec[4], arena_load(t, entry_off, t.t_v4, t.t_row_ptr, 16))
+			item_count := extract(b, t.t_u, entry, 2)
+			f_lane := if_begin(b, op1(b, .UGreaterThanEqual, t.t_b, lane, item_count))
+			op0(b, .Return)
+			b.block_open = false
+			if_end(b, f_lane)
+			store(b, t.v_compute_chunks, extract(b, t.t_u, entry, 0))
+			store(b, t.v_compute_bool0, extract(b, t.t_u, entry, 3))
+			store(b, v_idx, op1(b, .IAdd, t.t_u, lane, extract(b, t.t_u, entry, 1)))
+			if_else_middle(b, bt_if)
+			x := extract(b, t.t_u, load(b, b.t_uvec[3], gid), 0)
+			vx := sys_uvec4(t, .Vertex)
+			f_single := if_begin(b, op1(b, .UGreaterThanEqual, t.t_b, x, extract(b, t.t_u, vx, 2)))
+			op0(b, .Return)
+			b.block_open = false
+			if_end(b, f_single)
+			store(b, t.v_compute_chunks, push_load(t, .VS_Chunk_Table, t.t_u))
+			store(b, t.v_compute_bool0, ubo_dword(t, t.u_bl, 0, 0))
+			store(b, v_idx, op1(b, .IAdd, t.t_u, x, extract(b, t.t_u, vx, 1)))
+			if_else_end(b, bt_if)
+			idx = load(b, t.t_u, v_idx)
+		} else {
+			x := extract(b, t.t_u, load(b, b.t_uvec[3], gid), 0)
+			vx := sys_uvec4(t, .Vertex)
+			f := if_begin(b, op1(b, .UGreaterThanEqual, t.t_b, x, extract(b, t.t_u, vx, 2)))
+			op0(b, .Return)
+			b.block_open = false
+			if_end(b, f)
+			idx = op1(b, .IAdd, t.t_u, x, extract(b, t.t_u, vx, 1))
+		}
 		store(b, reg_ptr(t, 0, false), op1(b, .CompositeConstruct, t.t_v4, op1(b, .ConvertUToF, t.t_f, idx), const_f32(b, 0), const_f32(b, 0), const_f32(b, 0)))
 	case .Fragment:
 		used: u32
@@ -133,16 +170,21 @@ stage_outputs :: proc(t: ^T) {
 		w := extract(b, t.t_f, pos, 3)
 		p := arith(b, .FAdd, t.t_v4, arith(b, .FMul, t.t_v4, pos, sc), arith(b, .VectorTimesScalar, t.t_v4, of, w))
 		p = op1(b, .CompositeInsert, t.t_v4, w, p, 3)
-		gp := output_var(t, t.t_v4, i32(BuiltIn.Position))
-		decorate(b, gp, .Invariant)
-		name(b, gp, "gl_Position")
-		store(b, gp, p)
-		// user clip planes: fixed function on the Xenos (PA_CL_UCP, PA_CL_CLIP_CNTL), here distances from the clip-space
-		// position (as Xenia's user_clip_planes); a disabled plane is zero, distance 0, never clipped
+		// Keep the per-vertex built-ins in the same interface block as the rectangle geometry stage.
 		capability(b, 32) // ClipDistance
 		cd_t := type_array(b, t.t_f, SYS_CLIP_PLANES)
-		cd := output_var(t, cd_t, 3) // ClipDistance
-		name(b, cd, "gl_ClipDistance")
+		members := [3]u32{t.t_v4, cd_t, t.t_f}
+		count := 2
+		if t.meta.point_size {count = 3}
+		per_vertex := type_struct(b, ..members[:count])
+		decorate(b, per_vertex, .Block)
+		member_decorate(b, per_vertex, 0, .BuiltIn, u32(BuiltIn.Position))
+		member_decorate(b, per_vertex, 0, .Invariant)
+		member_decorate(b, per_vertex, 1, .BuiltIn, 3) // ClipDistance
+		if t.meta.point_size {member_decorate(b, per_vertex, 2, .BuiltIn, u32(BuiltIn.PointSize))}
+		vertex := output_var(t, per_vertex)
+		store(b, access(b, type_ptr(b, .Output, t.t_v4), vertex, const_u32(b, 0)), p)
+		cd := access(b, type_ptr(b, .Output, cd_t), vertex, const_u32(b, 1))
 		pf := type_ptr(b, .Output, t.t_f)
 		for i in u32(0) ..< SYS_CLIP_PLANES {
 			if t.abi6 {t.meta.module_meta.system_rows |= 1 << (sys_row(.Clip_Planes) + i)}
@@ -150,7 +192,7 @@ stage_outputs :: proc(t: ^T) {
 			store(b, access(b, pf, cd, const_u32(b, i)), op1(b, .Dot, t.t_f, p, plane))
 		}
 		if t.meta.point_size {
-			ps := output_var(t, t.t_f, i32(BuiltIn.PointSize))
+			ps := access(b, pf, vertex, const_u32(b, 2))
 			pt := sys_vec4(t, .Point)
 			s := extract(b, t.t_f, load(b, t.t_v4, t.v_opts), 0)
 			s = ext(b, t.t_f, .NClamp, s, extract(b, t.t_f, pt, 0), extract(b, t.t_f, pt, 1))
@@ -296,21 +338,101 @@ emit_vfetch :: proc(t: ^T, in_: ^Instr) {
 	nonneg := op1(b, .SGreaterThanEqual, t.t_b, idx, const_i32(b, 0))
 	ba := bitcast(b, t.t_u, byte_addr)
 	ptr := bitcast(b, t.t_words_ptr, op1(b, .CompositeConstruct, b.t_uvec[2], extract(b, t.t_u, st, 0), extract(b, t.t_u, st, 1)))
-	words: [4]u32
-	for j in u32(0) ..< 4 {
-		end_ := op1(b, .IAdd, t.t_u, ba, const_u32(b, 4 * (j + 1)))
-		ok := op1(b, .LogicalAnd, t.t_b, nonneg, op1(b, .ULessThanEqual, t.t_b, end_, size))
-		wi := op1(b, .IAdd, t.t_u, op1(b, .ShiftRightLogical, t.t_u, ba, const_u32(b, 2)), const_u32(b, j))
-		wi = select(b, t.t_u, ok, wi, const_u32(b, 0))
-		p := access(b, t.t_word_ptr, ptr, const_u32(b, 0), wi)
-		w := op1(b, .Load, t.t_u, p, 2, 4) // Aligned 4
-		words[j] = select(b, t.t_u, ok, w, const_u32(b, 0))
+	word_index := op1(b, .ShiftRightLogical, t.t_u, ba, const_u32(b, 2))
+	un := element(t, 2, uv4, k)
+	wv: u32
+	if t.abi6 && t.model == .Compute {
+		// Exact-width fetch for compute shaders: avoids 16-byte overhang into adjacent rows and word-0 redirects.
+		layout := extract(b, t.t_u, un, 0)
+		widths := extract(b, t.t_u, un, 1)
+		nwords := const_u32(b, 0)
+		for c in u32(0) ..< 4 {
+			cw := op1(b, .BitFieldUExtract, t.t_u, widths, const_u32(b, 8 * c), const_u32(b, 8))
+			widx := op1(b, .IAdd, t.t_u, op1(b, .BitFieldUExtract, t.t_u, layout, const_u32(b, 8 * c + 5), const_u32(b, 2)), const_u32(b, 1))
+			cand := select(b, t.t_u, op1(b, .INotEqual, t.t_b, cw, const_u32(b, 0)), widx, const_u32(b, 0))
+			nwords = select(b, t.t_u, op1(b, .UGreaterThan, t.t_b, cand, nwords), cand, nwords)
+		}
+		remaining := op1(b, .ISub, t.t_u, size, ba)
+		in_bounds := op1(b, .LogicalAnd, t.t_b, op1(b, .ULessThanEqual, t.t_b, ba, size),
+			op1(b, .UGreaterThanEqual, t.t_b, remaining, const_u32(b, 16)))
+		wide_l, tail_l, merge := id(b), id(b), id(b)
+		wide_ok := op1(b, .LogicalAnd, t.t_b, op1(b, .IEqual, t.t_b, nwords, const_u32(b, 4)),
+			op1(b, .LogicalAnd, t.t_b, nonneg, in_bounds))
+		op0(b, .SelectionMerge, merge, 0)
+		branch_cond(b, wide_ok, wide_l, tail_l)
+		label(b, wide_l)
+		wide := vfetch_wide_load(t, st, word_index)
+		branch(b, merge)
+		label(b, tail_l)
+		tail_end := tail_l
+		words: [4]u32
+		for j in u32(0) ..< 4 {
+			need := op1(b, .ULessThan, t.t_b, const_u32(b, j), nwords)
+			end_ := op1(b, .IAdd, t.t_u, ba, const_u32(b, 4 * (j + 1)))
+			ok := op1(b, .LogicalAnd, t.t_b, need, op1(b, .LogicalAnd, t.t_b, nonneg, op1(b, .ULessThanEqual, t.t_b, end_, size)))
+			v_w := local_var(b, t.t_u, const_u32(b, 0))
+			store(b, v_w, const_u32(b, 0))
+			jf := if_begin(b, ok)
+			wi := op1(b, .IAdd, t.t_u, word_index, const_u32(b, j))
+			p := access(b, t.t_word_ptr, ptr, const_u32(b, 0), wi)
+			store(b, v_w, op1(b, .Load, t.t_u, p, 2, 4)) // Aligned 4
+			if_end(b, jf)
+			tail_end = jf.merge
+			words[j] = load(b, t.t_u, v_w)
+		}
+		fallback := op1(b, .CompositeConstruct, uv4, words[0], words[1], words[2], words[3])
+		branch(b, merge)
+		label(b, merge)
+		wv = op1(b, .Phi, uv4, wide, wide_l, fallback, tail_end)
+	} else {
+		// Game streams need only dword alignment. Use one physical load for a complete
+		// four-word fetch and retain the component bounds checks at the end of the stream.
+		remaining := op1(b, .ISub, t.t_u, size, ba)
+		in_bounds := op1(b, .LogicalAnd, t.t_b, op1(b, .ULessThanEqual, t.t_b, ba, size),
+			op1(b, .UGreaterThanEqual, t.t_b, remaining, const_u32(b, 16)))
+		wide_l, tail_l, merge := id(b), id(b), id(b)
+		wide_ok := op1(b, .LogicalAnd, t.t_b, nonneg, in_bounds)
+		op0(b, .SelectionMerge, merge, 0)
+		branch_cond(b, wide_ok, wide_l, tail_l)
+		label(b, wide_l)
+		wide := vfetch_wide_load(t, st, word_index)
+		branch(b, merge)
+		label(b, tail_l)
+		words: [4]u32
+		for j in u32(0) ..< 4 {
+			end_ := op1(b, .IAdd, t.t_u, ba, const_u32(b, 4 * (j + 1)))
+			ok := op1(b, .LogicalAnd, t.t_b, nonneg, op1(b, .ULessThanEqual, t.t_b, end_, size))
+			wi := op1(b, .IAdd, t.t_u, word_index, const_u32(b, j))
+			wi = select(b, t.t_u, ok, wi, const_u32(b, 0))
+			p := access(b, t.t_word_ptr, ptr, const_u32(b, 0), wi)
+			w := op1(b, .Load, t.t_u, p, 2, 4) // Aligned 4
+			words[j] = select(b, t.t_u, ok, w, const_u32(b, 0))
+		}
+		fallback := op1(b, .CompositeConstruct, uv4, words[0], words[1], words[2], words[3])
+		branch(b, merge)
+		label(b, merge)
+		wv = op1(b, .Phi, uv4, wide, wide_l, fallback, tail_l)
 	}
-	wv := op1(b, .CompositeConstruct, uv4, words[0], words[1], words[2], words[3])
 	wv = endian_swap(t, 4, wv, endian)
-	val := call(b, t.t_v4, vfetch_decode_fn(t), wv, element(t, 2, uv4, k), element(t, 3, t.t_v4, k))
+	val := call(b, t.t_v4, vfetch_decode_fn(t), wv, un, element(t, 3, t.t_v4, k))
 	val = vfetch_declaration_swizzle(t, val, flags)
 	store_fetch_result(t, f.dst_reg, f.dst_rel, f.dst_swz, val)
+}
+
+// One dword-aligned load of the four stream words from word_index on (a complete, in-bounds fetch). The vector's
+// address is formed from the stream's two address words, with the carry into the high word. A cast of the word's
+// pointer (OpBitcast between two PhysicalStorageBuffer pointers) is as valid, but AMD's Windows driver (26.11.2,
+// its own shader compiler) then reads the wrong words: every draw comes out degenerate, a black frame.
+@(private)
+vfetch_wide_load :: proc(t: ^T, st: u32, word_index: u32) -> u32 {
+	b := &t.b
+	uv4 := b.t_uvec[4]
+	lo := extract(b, t.t_u, st, 0)
+	sum := op1(b, .IAdd, t.t_u, lo, op1(b, .ShiftLeftLogical, t.t_u, word_index, const_u32(b, 2)))
+	carry := select(b, t.t_u, op1(b, .ULessThan, t.t_b, sum, lo), const_u32(b, 1), const_u32(b, 0))
+	hi := op1(b, .IAdd, t.t_u, extract(b, t.t_u, st, 1), carry)
+	wide_ptr := bitcast(b, type_ptr(b, .PhysicalStorageBuffer, uv4), op1(b, .CompositeConstruct, b.t_uvec[2], sum, hi))
+	return op1(b, .Load, uv4, wide_ptr, 2, 4) // Aligned 4
 }
 
 // The declaration type's swizzle (VF_SWIZZLE_SHIFT, when VF_HAS_SWIZZLE): the Xbox D3D runtime composes it with the
@@ -344,16 +466,33 @@ vfetch_decode_fn :: proc(t: ^T) -> u32 {
 	uv4, iv4, v4, bv4 := b.t_uvec[4], b.t_ivec[4], t.t_v4, b.t_bvec[4]
 	h := helper_begin(b, v4, {uv4, uv4, v4})
 	wv, un, den := h.params[0], h.params[1], h.params[2]
-	z := const_u32(b, 0)
 	layout := extract(b, t.t_u, un, 0)
 	widths := extract(b, t.t_u, un, 1)
 	mode_flags := extract(b, t.t_u, un, 2)
-	raw, sx, width: [4]u32
+	mode := op1(b, .BitFieldUExtract, t.t_u, mode_flags, const_u32(b, VF_MODE_SHIFT), const_u32(b, 2))
+	fixed_l, half_l, float_l, merge := id(b), id(b), id(b), id(b)
+	width: [4]u32
+	for c in u32(0) ..< 4 {
+		width[c] = op1(b, .BitFieldUExtract, t.t_u, widths, const_u32(b, 8 * c), const_u32(b, 8))
+	}
+	has := op1(b, .INotEqual, bv4, op1(b, .CompositeConstruct, uv4, width[0], width[1], width[2], width[3]), const_usplat(b, 4, 0))
+	op0(b, .SelectionMerge, merge, 0)
+	op0(b, .Switch, mode, fixed_l, VF_MODE_HALF, half_l, VF_MODE_FLOAT, float_l)
+	// xe_vertex_unpack_fill lays floats out as successive words and halves as successive pairs.
+	label(b, float_l)
+	floats := bitcast(b, v4, wv)
+	branch(b, merge)
+	label(b, half_l)
+	xy := ext(b, b.t_vec[2], .UnpackHalf2x16, extract(b, t.t_u, wv, 0))
+	zw := ext(b, b.t_vec[2], .UnpackHalf2x16, extract(b, t.t_u, wv, 1))
+	halves := op1(b, .VectorShuffle, v4, xy, zw, 0, 1, 2, 3)
+	branch(b, merge)
+	label(b, fixed_l)
+	raw, sx: [4]u32
 	for c in u32(0) ..< 4 {
 		at := op1(b, .BitFieldUExtract, t.t_u, layout, const_u32(b, 8 * c), const_u32(b, 8))
 		bit := op1(b, .BitwiseAnd, t.t_u, at, const_u32(b, 31))
 		word := op1(b, .VectorExtractDynamic, t.t_u, wv, op1(b, .ShiftRightLogical, t.t_u, at, const_u32(b, 5)))
-		width[c] = op1(b, .BitFieldUExtract, t.t_u, widths, const_u32(b, 8 * c), const_u32(b, 8))
 		raw[c] = op1(b, .BitFieldUExtract, t.t_u, word, bit, width[c])
 		sx[c] = op1(b, .BitFieldSExtract, t.t_i, bitcast(b, t.t_i, word), bit, width[c])
 	}
@@ -365,7 +504,6 @@ vfetch_decode_fn :: proc(t: ^T) -> u32 {
 	signed := flag(b, mode_flags, VF_SIGNED)
 	integer := flag(b, mode_flags, VF_INTEGER)
 	no_zero := flag(b, mode_flags, VF_NO_ZERO)
-	mode := op1(b, .BitFieldUExtract, t.t_u, mode_flags, const_u32(b, VF_MODE_SHIFT), const_u32(b, 2))
 	sv :: proc(t: ^T, c, x, y: u32) -> u32 {
 		cv := op1(&t.b, .CompositeConstruct, t.b.t_bvec[4], c, c, c, c)
 		return select(&t.b, t.t_v4, cv, x, y)
@@ -378,15 +516,10 @@ vfetch_decode_fn :: proc(t: ^T) -> u32 {
 	clamped := op1(b, .LogicalAnd, t.t_b, signed, op1(b, .LogicalNot, t.t_b, no_zero))
 	q = sv(t, clamped, ext(b, v4, .FMax, q, const_splat(b, 4, -1)), q)
 	fixed := sv(t, integer, x, q)
-	has := op1(b, .INotEqual, bv4, op1(b, .CompositeConstruct, uv4, width[0], width[1], width[2], width[3]), const_usplat(b, 4, 0))
-	fixed = select(b, v4, has, fixed, const_splat(b, 4, 0))
-	// floats
-	half: [4]u32
-	for c in 0 ..< 4 {half[c] = extract(b, t.t_f, ext(b, b.t_vec[2], .UnpackHalf2x16, raw[c]), 0)}
-	halves := op1(b, .CompositeConstruct, v4, half[0], half[1], half[2], half[3])
-	is :: proc(b: ^Builder, mode: u32, m: u32) -> u32 {return op1(b, .IEqual, b.t_bool, mode, const_u32(b, m))}
-	val := sv(t, is(b, mode, VF_MODE_HALF), halves, sv(t, is(b, mode, VF_MODE_FLOAT), bitcast(b, v4, rawv), fixed))
-	_ = z
+	branch(b, merge)
+	label(b, merge)
+	val := op1(b, .Phi, v4, floats, float_l, halves, half_l, fixed, fixed_l)
+	val = select(b, v4, has, val, const_splat(b, 4, 0))
 	val = arith(b, .VectorTimesScalar, v4, val, bitcast(b, t.t_f, extract(b, t.t_u, un, 3)))
 	op0(b, .ReturnValue, val)
 	b.block_open = false
@@ -915,29 +1048,6 @@ emit_tfetch :: proc(t: ^T, in_: ^Instr) {
 	store_fetch_result(t, f.dst_reg, f.dst_rel, f.dst_swz, r)
 }
 
-// The Xenos piecewise-linear degamma of a GPUSIGN_GAMMA fetch (Xenia PWLGammaToLinear: codes 0-63 slope 1/4, 64-95
-// slope 1/2, 96-191 slope 1, 192-255 slope 2, in 10-bit units), componentwise on a vec4.
-@(private)
-pwl_gamma_to_linear :: proc(t: ^T, gamma: u32) -> u32 {
-	b := &t.b
-	v4, bv := t.t_v4, b.t_bvec[4]
-	k :: proc(b: ^Builder, v: f32) -> u32 {return const_splat(b, 4, v)}
-	g := ext(b, v4, .NClamp, gamma, k(b, 0), k(b, 1)) // saturated, NaN to 0
-	ge3 := op1(b, .FOrdGreaterThanEqual, bv, g, k(b, 192.0 / 255.0))
-	scale32 := select(b, v4, ge3, k(b, 8.0 / 1024.0), k(b, 4.0 / 1024.0))
-	offset32 := select(b, v4, ge3, k(b, -1024), k(b, -256))
-	ge1 := op1(b, .FOrdGreaterThanEqual, bv, g, k(b, 64.0 / 255.0))
-	scale10 := select(b, v4, ge1, k(b, 2.0 / 1024.0), k(b, 1.0 / 1024.0))
-	offset10 := select(b, v4, ge1, k(b, -64), k(b, 0))
-	ge2 := op1(b, .FOrdGreaterThanEqual, bv, g, k(b, 96.0 / 255.0))
-	scale := select(b, v4, ge2, scale32, scale10)
-	offset := select(b, v4, ge2, offset32, offset10)
-	// linear = gamma * (255 * 1024) * scale + offset; linear += trunc(linear * scale); linear /= 1023
-	lin := arith(b, .FAdd, v4, arith(b, .FMul, v4, arith(b, .VectorTimesScalar, v4, g, const_f32(b, 255.0 * 1024.0)), scale), offset)
-	lin = arith(b, .FAdd, v4, lin, ext(b, v4, .Trunc, arith(b, .FMul, v4, lin, scale)))
-	return arith(b, .VectorTimesScalar, v4, lin, const_f32(b, 1.0 / 1023.0))
-}
-
 // GPUSIGN_GAMMA per result component (Xenia SwizzleSigns): component c is degammaed when the channel the fetch
 // constant's swizzle selects for it is a gamma channel. The device derives that mask from the fetch constant
 // (XeFetch.derived[n].x bit c; xe_fetch_derived in xenos_spirv_abi.h), the same for every fetch of the draw.
@@ -946,10 +1056,16 @@ fetch_gamma :: proc(t: ^T, fc: u32, r: u32) -> u32 {
 	b := &t.b
 	uv4 := b.t_uvec[4]
 	m := ubo_dword(t, t.u_fetch, 1, fc * 4 + 0)
+	result := local_var(b, t.t_v4)
+	store(b, result, r)
+	// The mask is uniform for the draw. Linear textures can bypass the whole PWL conversion.
+	g := if_begin(b, op1(b, .INotEqual, t.t_b, m, const_u32(b, 0)))
 	bits := op1(b, .BitwiseAnd, uv4, op1(b, .CompositeConstruct, uv4, m, m, m, m),
 		const_composite(b, uv4, const_u32(b, 1), const_u32(b, 2), const_u32(b, 4), const_u32(b, 8)))
 	mask := op1(b, .INotEqual, b.t_bvec[4], bits, const_usplat(b, 4, 0))
-	return select(b, t.t_v4, mask, pwl_gamma_to_linear(t, r), r)
+	store(b, result, select(b, t.t_v4, mask, pwl_gamma_to_linear(b, r), r))
+	if_end(b, g)
+	return load(b, t.t_v4, result)
 }
 
 // getWeights: bilinear lerp factors fract(coord * size + offset - 0.5) (Xenia: the 0.5 is folded into the offsets)

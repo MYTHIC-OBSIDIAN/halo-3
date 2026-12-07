@@ -135,7 +135,7 @@ awk -v opt="$opt_level" -v jobs="$jobs" -v cache="$cache_dir" -v out_obj="$raw_d
       exit 1
     }
     printf "-O%s\n", opt
-    printf "-relocation-model=static\n"
+    printf "-relocation-model=pic\n"
     printf "-thinlto-threads=%s\n", jobs
     if (cache != "") printf "-cache-dir=%s\n", cache
     printf "-o\n%s\n", out_obj

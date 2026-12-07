@@ -119,6 +119,10 @@ if [[ -z $retail ]]; then
 fi
 
 mounts=(-v "$repo:/src:Z")
+if [[ -n ${HALO3_HD_MAP_ICONS_DIR:-} && -d ${HALO3_HD_MAP_ICONS_DIR:-} ]]; then
+  icons_abs=$(cd "$HALO3_HD_MAP_ICONS_DIR" && pwd)
+  mounts+=(-v "$icons_abs:/hd_map_icons:ro,Z")
+fi
 if [[ -n $retail ]]; then
   retail=$(cd "$(dirname "$retail")" && pwd)/$(basename "$retail")
   retail_sha=$(sha256sum "$retail" | cut -d' ' -f1)
@@ -152,7 +156,7 @@ fi
     fi
     echo "    using retail PE sha256=$(sha256sum "$retail_pe" | cut -d" " -f1)"
 
-    xe_abi=$(awk "/^#define XE_ABI_VERSION/ {print \$3}" /src/port/shaders/xenos_spirv_abi.h)
+    xe_abi=$(awk "/^#define XE_ABI_VERSION[[:space:]]/ {print \$3}" /src/port/shaders/xenos_spirv_abi.h)
     xenos_rev=$(LC_ALL=C cat /src/port/tools/xenos_spirv/*.odin /src/port/tools/shaderpack/xenos.odin | sha256sum | cut -c1-8)
     shader_abi="${xe_abi}-${xenos_rev}"
     iso_ts=$(date -u -d "@$SOURCE_DATE_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")
@@ -234,13 +238,60 @@ fi
         bash /src/port/probe/winprobe.sh
     }
 
+    stage_pipeline_keys() {
+      local file
+      for file in /src/port/data/pipeline_keys.bin /src/port/packaging/android/assets/*pipeline_keys.v2.*.bin; do
+        [[ ! -f $file ]] || install -m644 "$file" "$1/"
+      done
+      # The Performance shader pack (shaderpack --cleanroom, which needs dxc): build-pc/performance/ (a local copy, not
+      # in the repository), else tmp/work/performance-shaders/
+      local perf_pack="/src/build-pc/performance/halo3_shaders_performance.pack"
+      [[ -s $perf_pack ]] || perf_pack="/src/tmp/work/performance-shaders/halo3_shaders_performance.pack"
+      if [[ -s $perf_pack ]]; then
+        install -m644 "$perf_pack" "$1/halo3_shaders_performance.pack"
+      else
+        echo "ERROR: Missing Performance shader pack: $perf_pack" >&2
+        exit 1
+      fi
+    }
+
     stage_fonts() {
       local dest=$1
       local src=/src/port/data/fonts
       install -Dm644 "$src/halo3.otf" "$dest/halo3.otf"
-      install -Dm644 "$src/halo3_body.otf" "$dest/halo3_body.otf"
+      install -Dm644 "$src/halo3_tvnord.otf" "$dest/halo3_tvnord.otf"
       if [[ -f "$src/D-DIN.ttf" ]]; then
         install -m644 "$src/D-DIN.ttf" "$src/COPYING.txt" "$dest/"
+      fi
+    }
+
+    HD_ICONS_CACHE=/tmp/halo3-hd-map-icons-webp
+    HD_ICONS_READY=0
+    stage_hd_map_icons() {
+      local dest=$1
+      # already encoded (build-pc/hd_map_icons_webp: a local copy, not in the repository), else encoded from images
+      if [[ -s /src/build-pc/hd_map_icons_webp/hd_map_icons.sha256 ]]; then
+        mkdir -p "$dest"
+        cp /src/build-pc/hd_map_icons_webp/*.webp /src/build-pc/hd_map_icons_webp/hd_map_icons.sha256 "$dest/"
+        chmod 0755 "$dest"
+        chmod 0644 "$dest"/*.webp "$dest/hd_map_icons.sha256"
+        return 0
+      fi
+      local src=/src/play/userdata/hd_map_icons
+      if [[ -d /hd_map_icons ]]; then src=/hd_map_icons; fi
+      if [[ ! -d $src ]]; then
+        return 0
+      fi
+      if (( ! HD_ICONS_READY )); then
+        mkdir -p "$HD_ICONS_CACHE"
+        python3 /src/port/packaging/encode_hd_map_icons.py "$src" "$HD_ICONS_CACHE"
+        HD_ICONS_READY=1
+      fi
+      if [[ -s "$HD_ICONS_CACHE/hd_map_icons.sha256" ]]; then
+        mkdir -p "$dest"
+        cp "$HD_ICONS_CACHE"/*.webp "$HD_ICONS_CACHE/hd_map_icons.sha256" "$dest/"
+        chmod 0755 "$dest"
+        chmod 0644 "$dest"/*.webp "$dest/hd_map_icons.sha256"
       fi
     }
 
@@ -252,10 +303,15 @@ fi
         launcher_defs+=(-DHALO3_RELEASE_BUILD=1)
       fi
       echo "==> Building 64-bit Linux tools & GUI launcher (halo3-launcher, xiso, xex2pe, shaderpack, extract-odst-dlc, import-profile)..."
-      clang --target=x86_64-linux-gnu -O2 -Wall -Wextra "${launcher_defs[@]}" \
+      clang++ --target=x86_64-linux-gnu -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -I"$HALO3_STATIC_WEBP_INC" -c /src/port/packaging/hd_map_icons_unpack.cpp -o "$tdir/hd_map_icons_unpack.o"
+      clang++ --target=x86_64-linux-gnu -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -c /src/port/sdk/d3d/d3dx_encode.cpp -o "$tdir/d3dx_encode.o"
+      clang --target=x86_64-linux-gnu -O2 -Wall -Wextra -DHALO3_HAS_WEBP=1 "${launcher_defs[@]}" \
         -I/usr/include/freetype2 -I/usr/include/dbus-1.0 -I/usr/lib/x86_64-linux-gnu/dbus-1.0/include \
         -fuse-ld=lld -Wl,--build-id=sha1 \
-        /src/port/packaging/launcher_linux.c -o "$tdir/halo3-launcher" -lpthread -lm -ldl
+        /src/port/packaging/launcher_linux.c "$tdir/hd_map_icons_unpack.o" "$tdir/d3dx_encode.o" \
+        "$HALO3_STATIC_WEBP_LINUX" -o "$tdir/halo3-launcher" -lpthread -lm -ldl
       clang --target=x86_64-linux-gnu -O2 -Wall -Wextra \
         -fuse-ld=lld -Wl,--build-id=sha1 \
         /src/port/tools/extract-odst-dlc/extract_odst_dlc.c -o "$tdir/extract-odst-dlc"
@@ -282,8 +338,15 @@ fi
       echo "==> Cross-compiling 64-bit Windows tools & GUI launcher (Halo3.exe, xiso.exe, xex2pe.exe, shaderpack.exe, extract-odst-dlc.exe)..."
       clang --target=x86_64-pc-windows-msvc -c /src/port/packaging/win64_crt_glue.s -o "$wdir/win64_crt_glue.obj"
 
+      clang++ --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra -I"$HALO3_STATIC_WEBP_INC" \
+        -c /src/port/packaging/hd_map_icons_unpack.cpp -o "$wdir/hd_map_icons_unpack.obj"
+      clang++ --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
+        -std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra \
+        -c /src/port/sdk/d3d/d3dx_encode.cpp -o "$wdir/d3dx_encode.obj"
+
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
-        -O2 -Wall -Wextra "${launcher_defs[@]}" -c /src/port/packaging/launcher_windows.c -o "$wdir/launcher_windows.obj"
+        -O2 -Wall -Wextra -DHALO3_HAS_WEBP=1 "${launcher_defs[@]}" -c /src/port/packaging/launcher_windows.c -o "$wdir/launcher_windows.obj"
       # Import 360 Profile, a launcher button: the importer built in (port/tools/import-profile)
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -DIMPORT_PROFILE_EMBED -c /src/port/tools/import-profile/import_profile.c \
@@ -296,7 +359,9 @@ fi
         -o "$wdir/import_variants_embed.obj"
       lld-link /nologo /machine:x64 /subsystem:windows /entry:WinMainCRTStartup /nodefaultlib /Brepro \
         /out:"$wdir/Halo3.exe" "$wdir/launcher_windows.obj" "$wdir/import_profile_embed.obj" \
-        "$wdir/import_variants_embed.obj" "$wdir/import_profile_stfs.obj" "$wdir/win64_crt_glue.obj" "$res_launcher" \
+        "$wdir/import_variants_embed.obj" "$wdir/import_profile_stfs.obj" \
+        "$wdir/hd_map_icons_unpack.obj" "$wdir/d3dx_encode.obj" "$HALO3_STATIC_WEBP_WIN64" \
+        "$wdir/win64_crt_glue.obj" "$res_launcher" \
         "$MINGW64_LIB/crt2.o" "$MINGW64_LIB/libmingw32.a" "$MINGW64_LIB/libmsvcrt.a" "$MINGW64_LIB/libmingwex.a" \
         "$MINGW64_LIB/libkernel32.a" "$MINGW64_LIB/libuser32.a" "$MINGW64_LIB/libgdi32.a" \
         "$MINGW64_LIB/libshell32.a" "$MINGW64_LIB/libcomdlg32.a" "$MINGW64_LIB/libole32.a" "$MINGW64_LIB/libadvapi32.a"
@@ -464,17 +529,17 @@ fi
       cp "$LIN_BIN_STAGE/shaderpack"       "$appdir/usr/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$appdir/usr/bin/extract-odst-dlc"
       cp "$LIN_BIN_STAGE/import-profile"   "$appdir/usr/bin/import-profile"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin "$appdir/usr/bin/pipeline_keys.bin"
-        chmod 0644 "$appdir/usr/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$appdir/usr/bin"
 
       stage_fonts "$appdir/usr/bin/fonts"
+      stage_hd_map_icons "$appdir/usr/share/halo3/hd_map_icons_webp"
 
       printf "%s\n" "$version"               > "$appdir/usr/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$appdir/usr/share/halo3/SHADER_ABI"
       cp /etc/halo3-build-manifest           "$appdir/usr/share/halo3/BUILD_MANIFEST"
       cp /src/port/packaging/AppRun          "$appdir/AppRun"
+      install -m755 /src/port/packaging/install-linux.sh "$appdir/usr/share/halo3/install-linux.sh"
+      install -m755 /src/port/packaging/install-linux.sh "$dist/install-linux.sh"
       cp /src/port/packaging/halo3.desktop   "$appdir/halo3.desktop"
       cp /src/port/packaging/halo3.svg       "$appdir/halo3.svg"
       ln -sf halo3.svg                       "$appdir/.DirIcon"
@@ -534,12 +599,10 @@ EOF
       cp "$LIN_BIN_STAGE/shaderpack"       "$fpdir/files/bin/shaderpack"
       cp "$LIN_BIN_STAGE/extract-odst-dlc" "$fpdir/files/bin/extract-odst-dlc"
       cp "$LIN_BIN_STAGE/import-profile"   "$fpdir/files/bin/import-profile"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin "$fpdir/files/bin/pipeline_keys.bin"
-        chmod 0644 "$fpdir/files/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$fpdir/files/bin"
 
       stage_fonts "$fpdir/files/bin/fonts"
+      stage_hd_map_icons "$fpdir/files/share/halo3/hd_map_icons_webp"
 
       printf "%s\n" "$version"               > "$fpdir/files/share/halo3/VERSION"
       printf "%s\n" "$shader_abi"            > "$fpdir/files/share/halo3/SHADER_ABI"
@@ -629,11 +692,9 @@ EOF
       cp "$wdir/xex2pe.exe"                       "$WIN_STAGE/bin/xex2pe.exe"
       cp "$wdir/shaderpack.exe"                   "$WIN_STAGE/bin/shaderpack.exe"
       cp "$wdir/extract-odst-dlc.exe"             "$WIN_STAGE/bin/extract-odst-dlc.exe"
-      if [[ -f /src/port/data/pipeline_keys.bin ]]; then
-        cp /src/port/data/pipeline_keys.bin       "$WIN_STAGE/bin/pipeline_keys.bin"
-        chmod 0644 "$WIN_STAGE/bin/pipeline_keys.bin"
-      fi
+      stage_pipeline_keys "$WIN_STAGE/bin"
       stage_fonts "$WIN_STAGE/bin/fonts"
+      stage_hd_map_icons "$WIN_STAGE/bin/hd_map_icons_webp"
       # built-in map variants: every profile has them, read-only (port/sdk/kernel/content.c)
       install -d -m 0755 "$WIN_STAGE/bin/builtin"
       cp -R /src/port/packaging/builtin/. "$WIN_STAGE/bin/builtin/"

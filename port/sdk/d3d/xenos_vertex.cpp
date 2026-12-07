@@ -766,6 +766,10 @@ static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaratio
                                                ((element.type >> 9) & 1u) != 0 };
         }
     }
+    if (!big_endian && !requantize_count) {
+        if (out != in) memcpy(out, in, size_t(vertex_count) * stride);
+        return true;
+    }
     // the vertex as runs of words that swap alike; a single run (all words alike, as in an all-float layout, or a
     // host-order stream with nothing to swap) converts the whole range as one array
     uint32_t run_start[k_max_words], run_length[k_max_words], run_mode[k_max_words], runs = 0;

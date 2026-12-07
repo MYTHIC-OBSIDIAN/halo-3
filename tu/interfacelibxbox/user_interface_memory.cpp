@@ -29,6 +29,26 @@ unsigned int g_user_interface_memory_pool_size;
 
 // @address 0x7c1b80 ?g_user_interface_memory_allocator@@3Vc_physical_memory_allocation@@A
 c_physical_memory_allocation g_user_interface_memory_allocator = c_physical_memory_allocation((memory_stage)4);
+#ifdef HALO3_64BIT
+namespace {
+// Allocate the PC UI memory pool outside the fixed 423.5 MiB Xbox physical stage window so HD map icons never
+// shrink the tag/resource streaming page cache in multiplayer, theater, or campaign.
+class c_pc_ui_memory_allocation : public c_allocation_base
+{
+public:
+    virtual void *allocate(unsigned int size, const char *) override
+    {
+        return XPhysicalAlloc(size ? size : 4096u, ~0ul, 65536u, PAGE_READWRITE);
+    }
+    virtual void deallocate(void *allocation) override
+    {
+        if (allocation)
+            XPhysicalFree(allocation);
+    }
+};
+static c_pc_ui_memory_allocation g_pc_ui_memory_allocator;
+}
+#endif
 namespace {
 class c_user_interface_memory_scope
 {
@@ -61,21 +81,37 @@ extern "C" void user_interface_memory_initialize(e_map_memory_configuration conf
     bool use_small_pool;
     int pool_size;
     s_memory_pool *pool;
-    pool_size = 0xd00000;
 #ifdef HALO3_64BIT
+#ifdef __ANDROID__
+    pool_size = 0x2000000; // 32 MB demand-paged guest pool on Android
+#else
+    pool_size = 0x4000000; // 64 MB demand-paged guest pool on 64-bit PC for 4K HD map icons
+#endif
     // the map, game type and film lists hold k_saved_game_item_maximum items each (saved_game_item_limit.h), 151 on the
     // console: room for one of each
     pool_size += 0x600000;
+#elif !defined(_XBOX) || defined(__clang__)
+    pool_size = (configuration == 1) ? 0x2000000 : 0xd00000;
+#else
+    pool_size = 0xd00000;
 #endif
     use_small_pool = (configuration == 4) || (configuration == 5) || (configuration == 6);
     if (use_small_pool) {
 #ifdef HALO3_64BIT
-        pool_size = 0x100000;
+#ifdef __ANDROID__
+        pool_size = 0x1000000;
 #else
-        pool_size = 0x80000;
+        pool_size = 0x2000000;
+#endif
+#else
+        pool_size = (configuration == 6) ? 0x80000 : 0x100000;
 #endif
     }
+#ifdef HALO3_64BIT
+    pool = memory_pool_new(k_user_interface_memory_pool_name, pool_size, 0, (unsigned int *)&g_pc_ui_memory_allocator);
+#else
     pool = memory_pool_new(k_user_interface_memory_pool_name, pool_size, 0, (unsigned int *)&g_user_interface_memory_allocator);
+#endif
 #if defined(_XBOX) && !defined(__clang__)
     // match: 0x484da8: shared base register with g_user_interface_memory_pool_size (one lis/addi, stw -4 and 0 off it)
     ((s_memory_pool **)&g_user_interface_memory_pool_size)[-1] = pool;

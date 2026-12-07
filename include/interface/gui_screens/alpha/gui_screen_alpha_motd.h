@@ -8,6 +8,10 @@ class c_gui_screen_alpha_motd : public c_gui_screen_widget
 public:
     __forceinline c_gui_screen_alpha_motd(long name) : c_gui_screen_widget(name) {}
     virtual ~c_gui_screen_alpha_motd() {}
+#if !defined(_XBOX) || defined(__clang__)
+    virtual void reload_assets();
+    virtual c_gui_bitmap_widget *create_bitmap_widget(const s_runtime_bitmap_widget_definition *definition);
+#endif
     virtual void post_initialize();
     virtual bool handle_controller_input_message(const c_controller_input_message *message);
 

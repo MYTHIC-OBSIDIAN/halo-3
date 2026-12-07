@@ -50,6 +50,9 @@ ARG ODIN_SHA256=65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618
 ARG ZLIB_VERSION=1.3.1
 ARG ZLIB_SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
 
+ARG LIBWEBP_VERSION=1.5.0
+ARG LIBWEBP_SHA256=7d6fab70cf844bf6769077bd5d7a74893f8ffd4dfb42861745750c63c2a5c92c
+
 ARG APPIMAGE_RT_TAG=20251108
 ARG APPIMAGE_RT_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
@@ -62,7 +65,7 @@ RUN printf '%s\n' \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg \
       bash coreutils diffutils findutils gawk grep sed tar gzip xz-utils \
-      zip unzip file binutils make \
+      zip unzip file binutils make python3-pil python3-fonttools inkscape \
       libc6-dev libgcc-10-dev libstdc++-10-dev libfreetype6-dev \
       libx11-dev libdbus-1-dev \
       squashfs-tools desktop-file-utils librsvg2-bin librsvg2-common flatpak ostree faketime nsis \
@@ -139,6 +142,32 @@ RUN curl -fsSL -o /tmp/zlib.tar.gz \
  && llvm-ar rcsD /opt/static-zlib/win64/libz.a build-win/*.obj \
  && rm -rf /tmp/zlib.tar.gz /tmp/zlib-src
 
+# Build deterministic static libwebpdecoder 1.5.0 (BSD-3-Clause) for both Linux x86_64 and Windows x86_64
+# so the launchers decode bundled WebP HD map icons to JPEG with zero third-party runtime libs/DLLs.
+RUN curl -fsSL -o /tmp/libwebp.tar.gz \
+      "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${LIBWEBP_VERSION}.tar.gz" \
+ && echo "${LIBWEBP_SHA256}  /tmp/libwebp.tar.gz" | sha256sum -c - \
+ && mkdir -p /tmp/webp-src /opt/static-webp/linux /opt/static-webp/win64 /opt/static-webp/include/webp \
+ && tar -xzf /tmp/libwebp.tar.gz --strip-components=1 -C /tmp/webp-src \
+ && WEBP_CMAKE_COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+      -DWEBP_USE_THREAD=OFF -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+      -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF \
+      -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF -DWEBP_LINK_STATIC=ON" \
+ && cmake -S /tmp/webp-src -B /tmp/webp-lin ${WEBP_CMAKE_COMMON} \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS="--target=x86_64-linux-gnu -O2 -fPIC" \
+      -DCMAKE_AR=/usr/local/bin/llvm-ar -DCMAKE_RANLIB=/usr/bin/llvm-ranlib-22 \
+ && ninja -C /tmp/webp-lin webpdecoder \
+ && cp /tmp/webp-lin/libwebpdecoder.a /opt/static-webp/linux/libwebpdecoder.a \
+ && cmake -S /tmp/webp-src -B /tmp/webp-win ${WEBP_CMAKE_COMMON} \
+      -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=AMD64 \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_C_COMPILER_WORKS=1 \
+      -DCMAKE_C_FLAGS="--target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include -O2" \
+      -DCMAKE_AR=/usr/local/bin/llvm-ar -DCMAKE_RANLIB=/usr/bin/llvm-ranlib-22 \
+ && ninja -C /tmp/webp-win webpdecoder \
+ && cp /tmp/webp-win/libwebpdecoder.a /opt/static-webp/win64/libwebpdecoder.a \
+ && cp /tmp/webp-src/src/webp/decode.h /tmp/webp-src/src/webp/types.h /opt/static-webp/include/webp/ \
+ && rm -rf /tmp/libwebp.tar.gz /tmp/webp-src /tmp/webp-lin /tmp/webp-win
+
 # Pinned AppImage Type 2 static runtime (musl + libfuse3 + squashfuse + zstd; works with fusermount & fusermount3)
 RUN mkdir -p /opt/appimage \
  && curl -fsSL -o /opt/appimage/runtime-x86_64 \
@@ -160,6 +189,7 @@ RUN { echo "# halo3 PC port unified reproducible build image (Debian 11 glibc 2.
       flatpak --version; \
       ostree --version | head -1; \
       echo "zlib-static ${ZLIB_VERSION} sha256=${ZLIB_SHA256}"; \
+      echo "libwebp-static ${LIBWEBP_VERSION} sha256=${LIBWEBP_SHA256}"; \
       echo "appimage-type2-runtime ${APPIMAGE_RT_TAG} sha256=${APPIMAGE_RT_SHA256}"; \
       echo "# packages"; \
       dpkg-query -W -f='${Package}=${Version} (${Architecture})\n' | sort; \
@@ -169,6 +199,9 @@ ENV MINGW_LIB=/opt/mingw32/lib \
     MINGW64_LIB=/opt/mingw64/lib \
     HALO3_STATIC_ZLIB_LINUX=/opt/static-zlib/linux/libz.a \
     HALO3_STATIC_ZLIB_WIN64=/opt/static-zlib/win64/libz.a \
+    HALO3_STATIC_WEBP_LINUX=/opt/static-webp/linux/libwebpdecoder.a \
+    HALO3_STATIC_WEBP_WIN64=/opt/static-webp/win64/libwebpdecoder.a \
+    HALO3_STATIC_WEBP_INC=/opt/static-webp/include \
     HALO3_APPIMAGE_RUNTIME=/opt/appimage/runtime-x86_64
 
 WORKDIR /src

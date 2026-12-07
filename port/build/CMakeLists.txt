@@ -2,6 +2,7 @@
 #
 #   cmake -S port/build -B build-pc/windows -G Ninja --toolchain port/build/toolchains/x86_64-windows-msvc.cmake
 #   cmake -S port/build -B build-pc/linux   -G Ninja --toolchain port/build/toolchains/x86_64-linux-gnu.cmake
+#   cmake -S port/build -B build-pc/android -G Ninja --toolchain port/build/toolchains/aarch64-linux-android.cmake
 #   ninja -C build-pc/windows -k 0
 #
 # Stage 1: every unit in tu/ compiles directly against include/; the SDK is declared by the port's clean-room headers
@@ -27,9 +28,20 @@ project(halo3_pc C CXX)
 #     (-fno-delete-null-pointer-checks), and a defined value in every local before its first store
 #     (-ftrivial-auto-var-init=zero): the Xbox code zeroes vectors as v ^ v of an unset v, which PowerPC computes as 0
 #     but an optimizer may fold to anything (GAME-CHANGES F89).
-add_compile_options(-msse2 -mfpmath=sse -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
+add_compile_options(-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks
                     -ftrivial-auto-var-init=zero)
-option(HALO3_THINLTO "Enable ThinLTO (-flto=thin) for optimized builds" ON)
+if(HALO3_PORT_ARCH STREQUAL "aarch64")
+  set(halo3_lto_default OFF)
+  add_compile_options(-ffp-contract=off -fno-omit-frame-pointer)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+else()
+  set(halo3_lto_default ON)
+  add_compile_options(-msse2 -mfpmath=sse)
+endif()
+option(HALO3_THINLTO "Enable ThinLTO (-flto=thin) for optimized builds" ${halo3_lto_default})
+if(HALO3_PORT_TARGET STREQUAL "android" AND HALO3_THINLTO)
+  message(FATAL_ERROR "Android uses separate game and NDK compiler versions. Set HALO3_THINLTO=OFF.")
+endif()
 if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_options(-flto=thin)
 endif()
@@ -93,7 +105,7 @@ set(halo3_flags
     -fmax-type-align=4
     # Neutralize Xbox 360 MSVC decompilation hints (__assume(0) on switch defaults) so Clang keeps switch bounds checks.
     "SHELL:-include ${HALO3_PORT}/sdk/include/port_game_compat.h")
-if(HALO3_PORT_ARCH STREQUAL "x86_64")
+if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   list(APPEND halo3_defines HALO3_64BIT=1)
   if(NOT HALO3_PORT_TARGET STREQUAL "linux")
     # Stack cookies (runtime: port/probe/extra/stack_cookie.cpp): a function that writes past its stack frame is named
@@ -102,11 +114,46 @@ if(HALO3_PORT_ARCH STREQUAL "x86_64")
     list(APPEND halo3_flags -fstack-protector-strong)
   endif()
 endif()
+if(HALO3_PORT_TARGET STREQUAL "android")
+  set(halo3_game_triple aarch64-pc-windows-msvc-elf)
+  # Uncapped simulation measures frame deltas with QPC. Exclude time spent in
+  # the background from that clock while host I/O and GPU deadlines keep ticking.
+  set_property(SOURCE "${HALO3_REPO}/tu/blamlibxbox/main_time.cpp" APPEND PROPERTY
+    COMPILE_DEFINITIONS QueryPerformanceCounter=port_android_frame_counter)
+  find_program(HALO3_ANDROID_GAME_CLANG NAMES clang-22 clang NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  set(halo3_abi_check "${CMAKE_CURRENT_BINARY_DIR}/android-game-abi.cpp")
+  file(WRITE "${halo3_abi_check}"
+    "static_assert(sizeof(long)==4 && sizeof(void*)==8 && sizeof(wchar_t)==2);\n"
+    "#ifndef __ELF__\n#error Expected ELF\n#endif\nvoid port_abi_check() {}\n")
+  execute_process(COMMAND "${HALO3_ANDROID_GAME_CLANG}" --target=${halo3_game_triple}
+    -c "${halo3_abi_check}" -o "${halo3_abi_check}.o"
+    RESULT_VARIABLE halo3_abi_result ERROR_VARIABLE halo3_abi_error)
+  if(NOT halo3_abi_result STREQUAL "0")
+    message(FATAL_ERROR "Set HALO3_ANDROID_GAME_CLANG to Clang with ARM64 MS-ABI ELF support (verified with Clang 22).\n${halo3_abi_error}")
+  endif()
+  # The Windows driver rejects -fPIC even for ELF. Set the ELF PIC mode in cc1.
+  # Emulated TLS also handles game declarations fixed to local-exec for the
+  # desktop executables and Android releases before API 29.
+  list(APPEND halo3_flags --target=${halo3_game_triple} -ffixed-x18 -femulated-tls
+    "SHELL:-Xclang -mrelocation-model -Xclang pic -Xclang -pic-level -Xclang 2"
+    "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
+endif()
+if(HALO3_PORT_TARGET STREQUAL "macos")
+  if(HALO3_THINLTO)
+    message(FATAL_ERROR "The Mach-O stage-1 link requires native objects. Set HALO3_THINLTO=OFF.")
+  endif()
+  add_compile_options(-mcpu=apple-m1)
+  list(APPEND halo3_flags --target=aarch64-pc-windows-msvc-macho -fno-autolink -ffixed-x18 -femulated-tls
+    "SHELL:-Xclang -mrelocation-model -Xclang pic -Xclang -pic-level -Xclang 2"
+    "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
+  list(APPEND halo3_defines HALO3_MACHO=1)
+endif()
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # The game code needs the MS C++ ABI; on Linux it is compiled for <arch>-pc-windows-msvc-elf (MS ABI, ELF objects),
   # while the port runtime stays <arch>-linux-gnu. The later --target wins over the toolchain's.
   # SEH (__try) has no Linux runtime: port/sdk/include/port_seh.h maps it to plain blocks.
   if(HALO3_PORT_ARCH STREQUAL "x86_64")
+    list(APPEND halo3_flags "SHELL:-Xclang -mrelocation-model -Xclang pic -Xclang -pic-level -Xclang 2")
     list(APPEND halo3_flags --target=x86_64-pc-windows-msvc-elf "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
   else()
     list(APPEND halo3_flags --target=i686-pc-windows-msvc-elf "SHELL:-include ${HALO3_PORT}/sdk/include/port_seh.h")
@@ -128,9 +175,9 @@ list(SORT halo3_units)
 set(halo3_sources)
 foreach(unit IN LISTS halo3_units)
   set(path "${HALO3_REPO}/${unit}")
+  file(STRINGS "${path}" unit_flags REGEX "^// @flags" LIMIT_COUNT 1)
   list(APPEND halo3_sources "${path}")
   # Per-unit compiler flags from the unit's `// @flags` line: /TC compiles it as C, /J makes char unsigned.
-  file(STRINGS "${path}" unit_flags REGEX "^// @flags" LIMIT_COUNT 1)
   if(unit_flags MATCHES " /TC( |$)")
     set_source_files_properties("${path}" PROPERTIES LANGUAGE C)
   endif()
@@ -167,14 +214,43 @@ target_include_directories(halo3_game PRIVATE ${halo3_includes})
 target_include_directories(halo3_game SYSTEM PRIVATE ${halo3_system_includes})
 
 # The port's own code (port/sdk): host code for the toolchain's target, never the Xbox SDK headers. A file named
-# *_windows.c or *_linux.c builds for that target only; any other .c builds for both.
+# *_windows.c, *_linux.c, and *_android.c select the host. Android also uses the
+# listed Linux implementations that expose POSIX services.
 file(GLOB halo3_runtime_sources CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/*/*.c")
-list(FILTER halo3_runtime_sources EXCLUDE REGEX "_(windows|linux)\\.c$")
+list(FILTER halo3_runtime_sources EXCLUDE REGEX "_(windows|linux|android|macos)\\.c$")
 file(GLOB halo3_runtime_target_sources CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/*/*_${HALO3_PORT_TARGET}.c")
 list(APPEND halo3_runtime_sources ${halo3_runtime_target_sources})
+if(HALO3_PORT_TARGET STREQUAL "android")
+  # Android currently uses the game's original glyph atlas.
+  list(REMOVE_ITEM halo3_runtime_sources "${HALO3_PORT}/sdk/runtime/hd_font.c")
+  foreach(source IN ITEMS audio/audio kernel/fibers kernel/kernel kernel/minidump kernel/storage kernel/time
+      online/lan online/live runtime/config runtime/crash runtime/crt runtime/gpu_host
+      runtime/libc_msabi runtime/ms_printf runtime/vulkan_host xam/locale xhv/xhv_capture)
+    list(APPEND halo3_runtime_sources "${HALO3_PORT}/sdk/${source}_linux.c")
+  endforeach()
+  set(halo3_android_glue "${ANDROID_NDK}/sources/android/native_app_glue")
+  list(APPEND halo3_runtime_sources "${halo3_android_glue}/android_native_app_glue.c")
+endif()
+if(HALO3_PORT_TARGET STREQUAL "macos")
+  enable_language(OBJCXX)
+  foreach(source IN ITEMS audio/audio kernel/fibers kernel/kernel kernel/minidump kernel/storage kernel/time
+      online/lan online/live runtime/config runtime/crash runtime/crt runtime/gpu_host runtime/libc_msabi
+      runtime/ms_printf runtime/vulkan_host xam/locale xhv/xhv_capture)
+    list(APPEND halo3_runtime_sources "${HALO3_PORT}/sdk/${source}_linux.c")
+  endforeach()
+  list(APPEND halo3_runtime_sources "${HALO3_PORT}/sdk/runtime/optional_android.c")
+  file(GLOB macos_runtime CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/runtime/*_macos.mm")
+  list(APPEND halo3_runtime_sources ${macos_runtime})
+  if(macos_runtime)
+    set_source_files_properties(${macos_runtime} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  endif()
+endif()
 add_library(halo3_runtime OBJECT ${halo3_runtime_sources})
+if(HALO3_PORT_TARGET STREQUAL "android")
+  target_include_directories(halo3_runtime PRIVATE "${halo3_android_glue}")
+endif()
 # Some compiler caches omit C23 #embed inputs from their direct-mode cache key.
-foreach(face IN ITEMS halo3 halo3_body)
+foreach(face IN ITEMS halo3 halo3_tvnord)
   set(otf "${HALO3_PORT}/data/fonts/${face}.otf")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${otf}")
   file(SHA256 "${otf}" digest)
@@ -200,17 +276,23 @@ if(HALO3_THINLTO AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug" AND HALO3_PORT_TARGET
     PROPERTIES COMPILE_OPTIONS -fno-lto)
 endif()
 option(HALO3_RELEASE_BUILD "Hide debug/developer-only Guide settings and CLI options" OFF)
+include("${HALO3_PORT}/tools/keycaps.cmake")
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR HALO3_RELEASE_BUILD)
   target_compile_definitions(halo3_runtime PRIVATE HALO3_RELEASE_BUILD=1)
 endif()
-if(HALO3_PORT_ARCH STREQUAL "x86_64")
+if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   target_compile_definitions(halo3_runtime PRIVATE HALO3_64BIT=1)
+endif()
+if(HALO3_PORT_ARCH STREQUAL "x86_64")
   target_compile_options(halo3_runtime PRIVATE -Wall -Wextra -Werror)
 endif()
 target_compile_options(halo3_runtime PRIVATE -fms-extensions -fno-builtin -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # The game's MS-ABI code keeps the stack 4-byte aligned; the System V ABI promises 16. Host code realigns on entry.
   target_compile_options(halo3_runtime PRIVATE -mstackrealign)
+  if(HALO3_PORT_ARCH STREQUAL "x86_64")
+    set_property(TARGET halo3_runtime PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
   # Only the host ABI sees FreeType's headers. The shared library is optional at run time.
   find_path(HALO3_FREETYPE_INCLUDE_DIR ft2build.h PATH_SUFFIXES freetype2 REQUIRED)
   set_source_files_properties("${HALO3_PORT}/sdk/runtime/hd_font_linux.c"
@@ -222,25 +304,35 @@ endif()
 # RTTI or dynamic initializers).
 file(GLOB halo3_data_sources CONFIGURE_DEPENDS "${HALO3_PORT}/data/*.cpp")
 add_library(halo3_data OBJECT ${halo3_data_sources})
-if(HALO3_PORT_ARCH STREQUAL "x86_64")
+if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   target_compile_definitions(halo3_data PRIVATE HALO3_64BIT=1)
+endif()
+if(HALO3_PORT_ARCH STREQUAL "x86_64")
   target_compile_options(halo3_data PRIVATE -Wall -Wextra -Werror)
 endif()
 target_compile_options(halo3_data PRIVATE -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # Called from the game's MS-ABI code, whose stack is only 4-byte aligned (see halo3_runtime).
   target_compile_options(halo3_data PRIVATE -mstackrealign)
+  if(HALO3_PORT_ARCH STREQUAL "x86_64")
+    set_property(TARGET halo3_data PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
 endif()
 
 # The PC renderer (port/sdk/d3d: the Xenos GPU frontend vulkan_device.cpp and xenos_*.cpp, the backend seam gpu_*.cpp,
-# the Vulkan 1.3 backend vulkan_*.cpp, the Direct3D 12 backend d3d12_*.cpp) and the shader pack it draws with
+# and the Vulkan 1.3 backend vulkan_*.cpp; Metal on macOS) and the shader pack it draws with
 # (port/shaders): host C++ like port/data, never the Xbox SDK headers; the graphics API is loaded at run time
 # (port/sdk/runtime/vulkan_host_*.c). The zlib interface (inflating the pack) is the game's own include/zlib/zlib.h,
 # implemented by port/sdk/runtime/zlib_shim.cpp.
 file(GLOB halo3_gpu_sources CONFIGURE_DEPENDS "${HALO3_PORT}/shaders/*.cpp" "${HALO3_PORT}/sdk/d3d/vulkan_*.cpp"
-     "${HALO3_PORT}/sdk/d3d/gpu_*.cpp" "${HALO3_PORT}/sdk/d3d/xenos_*.cpp" "${HALO3_PORT}/sdk/d3d/d3d12_*.cpp")
+     "${HALO3_PORT}/sdk/d3d/gpu_*.cpp" "${HALO3_PORT}/sdk/d3d/xenos_*.cpp")
 add_library(halo3_gpu OBJECT ${halo3_gpu_sources})
-if(HALO3_PORT_ARCH STREQUAL "x86_64")
+set_target_properties(halo3_gpu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+if(HALO3_PORT_TARGET STREQUAL "macos")
+  target_sources(halo3_gpu PRIVATE "${HALO3_PORT}/sdk/d3d/metal_backend.mm")
+  set_source_files_properties("${HALO3_PORT}/sdk/d3d/metal_backend.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+if(HALO3_PORT_ARCH MATCHES "^(x86_64|aarch64)$")
   target_compile_definitions(halo3_gpu PRIVATE HALO3_64BIT=1)
 endif()
 target_compile_options(halo3_gpu PRIVATE -fno-exceptions -fno-rtti -fno-threadsafe-statics -include "${HALO3_PORT}/sdk/runtime/port_abi.h")
@@ -248,17 +340,102 @@ target_include_directories(halo3_gpu PRIVATE "${HALO3_REPO}/include")
 if(HALO3_PORT_TARGET STREQUAL "linux")
   # Called from the game's MS-ABI code, whose stack is only 4-byte aligned (see halo3_runtime).
   target_compile_options(halo3_gpu PRIVATE -mstackrealign)
+  if(HALO3_PORT_ARCH STREQUAL "x86_64")
+    set_property(TARGET halo3_gpu PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
 endif()
 
 # SDK implementations that need the SDK's own layouts (port/sdk/*/*.cpp: the D3D device the game's inline D3D code
 # reads and writes): built like the game, against the SDK headers. The renderer is host code (halo3_gpu).
 file(GLOB halo3_sdk_sources CONFIGURE_DEPENDS "${HALO3_PORT}/sdk/*/*.cpp")
-list(FILTER halo3_sdk_sources EXCLUDE REGEX "/sdk/d3d/(vulkan|gpu|xenos|d3d12)_[^/]*\\.cpp$")
+list(FILTER halo3_sdk_sources EXCLUDE REGEX "/sdk/d3d/(vulkan|gpu|xenos)_[^/]*\\.cpp$")
 add_library(halo3_sdk OBJECT ${halo3_sdk_sources})
 target_compile_definitions(halo3_sdk PRIVATE ${halo3_defines})
 target_compile_options(halo3_sdk PRIVATE ${halo3_flags} "SHELL:-include ${HALO3_PORT}/sdk/runtime/port_abi.h")
 target_include_directories(halo3_sdk PRIVATE ${halo3_includes})
 target_include_directories(halo3_sdk SYSTEM PRIVATE ${halo3_system_includes})
+
+if(HALO3_PORT_TARGET MATCHES "^(android|macos)$")
+  # Desktop probe builds supply these title-side hooks separately from stage 1.
+  foreach(extra IN ITEMS achievements_exit_flush guide_ingame_ui guide_menu high_hz_interpolation
+      invite_lobby start_menu_pc_settings ui_mouse)
+    target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/probe/extra/${extra}.cpp")
+  endforeach()
+  target_sources(halo3_sdk PRIVATE "${HALO3_PORT}/probe/android_title.cpp")
+  target_compile_options(halo3_sdk PRIVATE -iquote "${HALO3_PORT}/sdk")
+  if(CMAKE_BUILD_TYPE STREQUAL "Release" OR HALO3_RELEASE_BUILD)
+    target_compile_definitions(halo3_sdk PRIVATE HALO3_RELEASE_BUILD=1)
+  endif()
+endif()
+if(HALO3_PORT_TARGET STREQUAL "android")
+  set(halo3_game_launcher bash "${HALO3_PORT}/build/game-compiler.sh" "${HALO3_ANDROID_GAME_CLANG}")
+  set_target_properties(halo3_game halo3_sdk PROPERTIES POSITION_INDEPENDENT_CODE OFF
+    C_COMPILER_LAUNCHER "${halo3_game_launcher}" CXX_COMPILER_LAUNCHER "${halo3_game_launcher}")
+  set(halo3_object_list "")
+  foreach(group IN ITEMS game runtime data gpu sdk)
+    string(APPEND halo3_object_list "$<JOIN:$<TARGET_OBJECTS:halo3_${group}>,\n>\n")
+  endforeach()
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/android-objects.txt" CONTENT "${halo3_object_list}")
+  add_custom_target(halo3 ALL
+    COMMAND "${HALO3_PORT}/build/link-stage1.sh" android "${CMAKE_BINARY_DIR}" "${HALO3_RETAIL_PE}" aarch64
+      "${CMAKE_CXX_COMPILER}" "${CMAKE_CXX_COMPILER_TARGET}" "${CMAKE_SYSROOT}"
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/libhalo3.so"
+    DEPENDS halo3_game halo3_runtime halo3_data halo3_gpu halo3_sdk
+    USES_TERMINAL
+    COMMENT "Linking the Android NativeActivity library")
+  string(REGEX MATCH "[0-9]+$" halo3_android_api "${CMAKE_CXX_COMPILER_TARGET}")
+  if(halo3_android_api LESS 28)
+    message(FATAL_ERROR "The Android host requires API 28 or newer")
+  endif()
+  add_library(halo3_settings SHARED "${HALO3_PORT}/packaging/android/resolution_jni.c"
+                                    "${HALO3_PORT}/packaging/android/prewarm_probe.cpp")
+  target_link_libraries(halo3_settings PRIVATE vulkan)
+  target_link_options(halo3_settings PRIVATE "-Wl,-z,max-page-size=16384")
+  set(android_packager bash "${HALO3_PORT}/packaging/android/package.sh")
+  set(android_package_args "${CMAKE_BINARY_DIR}" "${halo3_android_api}" "${CMAKE_STRIP}")
+  add_custom_target(halo3_apk
+    COMMAND ${android_packager} ${android_package_args}
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/halo3-debug.apk"
+    DEPENDS halo3 halo3_settings USES_TERMINAL VERBATIM
+    COMMENT "Packaging the Android ARM64 APK")
+  add_custom_target(halo3_release_apk
+    COMMAND ${android_packager} --release ${android_package_args}
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/Halo3-Android-arm64.apk" "${CMAKE_BINARY_DIR}/Halo3-Android-arm64.apk.sha256"
+    DEPENDS halo3 halo3_settings USES_TERMINAL VERBATIM
+    COMMENT "Packaging the signed Android ARM64 release")
+  return()
+endif()
+
+if(HALO3_PORT_TARGET STREQUAL "macos")
+  find_program(HALO3_LLVM_CONFIG NAMES llvm-config-22 llvm-config NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  set(pass "${CMAKE_BINARY_DIR}/macho-game-pass${CMAKE_SHARED_MODULE_SUFFIX}")
+  add_custom_command(OUTPUT "${pass}"
+    COMMAND bash "${HALO3_PORT}/tools/macho/build-pass.sh" "${HALO3_LLVM_CONFIG}" "${CMAKE_CXX_COMPILER}"
+        "${HALO3_PORT}/tools/macho/game-pass.cpp" "${pass}"
+    DEPENDS "${HALO3_PORT}/tools/macho/build-pass.sh" "${HALO3_PORT}/tools/macho/game-pass.cpp" VERBATIM)
+  add_custom_target(macho_game_pass DEPENDS "${pass}")
+  foreach(group IN ITEMS game sdk)
+    add_dependencies(halo3_${group} macho_game_pass)
+    target_compile_options(halo3_${group} PRIVATE "-fpass-plugin=${pass}")
+  endforeach()
+  get_target_property(macos_sdk_sources halo3_sdk SOURCES)
+  set_property(SOURCE ${halo3_sources} ${macos_sdk_sources} APPEND PROPERTY OBJECT_DEPENDS "${pass}")
+  set_target_properties(halo3_game halo3_sdk PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+  add_custom_target(halo3 ALL
+    COMMAND "${HALO3_PORT}/build/link-stage1.sh" macos "${CMAKE_BINARY_DIR}" "${HALO3_RETAIL_PE}" aarch64
+      "${CMAKE_C_COMPILER}" "${CMAKE_OSX_SYSROOT}" "${CMAKE_OSX_DEPLOYMENT_TARGET}"
+    DEPENDS halo3_game halo3_sdk halo3_gpu halo3_runtime halo3_data USES_TERMINAL)
+  if(CMAKE_HOST_APPLE)
+    find_program(HALO3_PYTHON NAMES python3 NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/halo3.metallib"
+      COMMAND "${HALO3_PYTHON}" "${HALO3_PORT}/tools/metal/shaders.py" --output "${CMAKE_BINARY_DIR}/halo3.metallib"
+      DEPENDS "${HALO3_PORT}/tools/metal/shaders.py" "${HALO3_PORT}/sdk/d3d/metal_rect.metal" VERBATIM)
+    add_custom_target(halo3_app
+      COMMAND bash "${HALO3_PORT}/packaging/macos/package.sh" "${CMAKE_BINARY_DIR}"
+      DEPENDS halo3 "${CMAKE_BINARY_DIR}/halo3.metallib" VERBATIM)
+  endif()
+  return()
+endif()
 
 # Stage-1 link: a trial link lists what is undefined, port/tools/stubgen defines it, the final link makes the binary
 # (port/build/link-stage1.sh). Rerun after every change to tu/ or port/sdk.

@@ -3,7 +3,7 @@
 #   1. trial link of the game and runtime objects, keeping going past undefined symbols, to list them;
 #   2. stubgen defines each one (functions report their name and stop; data is zeroed storage, and data with retail
 #      values is poisoned: port/tools/datagen surveys this link's data stubs in RETAIL_PE, the retail image);
-#   3. the final link with the stubs: BUILD_DIR/halo3.exe (windows) or BUILD_DIR/halo3 (linux).
+#   3. the final link with the stubs: BUILD_DIR/halo3.exe (Windows), halo3 (Linux) or libhalo3.so (Android).
 # Duplicate definitions are allowed for now (the Xbox build places by address; see port/GAME-CHANGES.md).
 # Work files: BUILD_DIR/stage1/.
 set -euo pipefail
@@ -25,8 +25,14 @@ done
 stubgen=$build/tools/stubgen
 
 # The SDK units the port replaces (sdk-replaced-units.txt) compile with the game but are not linked.
-find "$build/CMakeFiles/halo3_game.dir" "$build/CMakeFiles/halo3_runtime.dir" "$build/CMakeFiles/halo3_data.dir" \
-  "$build/CMakeFiles/halo3_gpu.dir" "$build/CMakeFiles/halo3_sdk.dir" -name '*.obj' -o -name '*.o' \
+{
+  if [ "$target" = android ]; then
+    cat "$build/android-objects.txt"
+  else
+    find "$build/CMakeFiles/halo3_game.dir" "$build/CMakeFiles/halo3_runtime.dir" "$build/CMakeFiles/halo3_data.dir" \
+      "$build/CMakeFiles/halo3_gpu.dir" "$build/CMakeFiles/halo3_sdk.dir" -name '*.obj' -o -name '*.o'
+  fi
+} \
   | grep -v '/CMakeFiles/[^/]*\.dir/CMakeC' \
   | awk -v game="$build/CMakeFiles/halo3_game.dir/" '
       FNR == NR { if ($0 !~ /^#/ && NF) units["/" $1] = 1; next }
@@ -44,6 +50,7 @@ if grep -q '^CMAKE_BUILD_TYPE:STRING=Release$' "$build/CMakeCache.txt" 2>/dev/nu
   opt_level=3
 fi
 jobs=${JOBS:-8}
+stub_args=()
 has_bitcode=0
 if [ -s "$out/objects.txt" ] && grep -q 'LLVM.*bitcode' < <(file -f "$out/objects.txt" 2>/dev/null); then
   has_bitcode=1
@@ -65,7 +72,7 @@ windows)
     link() {  # link OUTPUT EXTRA...: msvcrt.dll and kernel32.dll through MinGW-w64 64-bit import libraries
       local output=$1; shift
       lld-link /nologo /machine:x64 /subsystem:console /entry:port_entry /nodefaultlib /demangle:no \
-        /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no /debug "${lto_flags[@]}" \
+        /force:multiple /debug "${lto_flags[@]}" \
         /out:"$output" @"$objects" "$@" \
         "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a"
     }
@@ -89,13 +96,49 @@ windows)
     echo "$out/forward.obj" >> "$out/objects.txt"
   fi
   ;;
-linux)
+macos)
+  stub_compiler=$5 sdk=$6 minimum=$7
+  stub_target=arm64-apple-macos$minimum
+  format=macho-arm64; exe=$build/halo3; stubs=$out/stubs.o
+  macho_ld=${LD64_LLD:-ld64.lld}
+  # Only MS objects call the LLP64 CRT. Keep Darwin libc calls in host code.
+  # Two-level namespaces retain the platform dylib ordinals at runtime.
+  awk '{print "_"$1, "_"$2}' "$port/sdk/runtime/ms_libc_linux64.map" > "$out/ms-macho.new"
+  echo '_main _port_game_main' >> "$out/ms-macho.new"
+  cmp -s "$out/ms-macho.new" "$out/ms-macho.map" || cp "$out/ms-macho.new" "$out/ms-macho.map"
+  objects=$out/objects-macho.txt
+  : > "$objects"
+  while IFS= read -r object; do
+    case "$object" in
+      */CMakeFiles/halo3_game.dir/*|*/CMakeFiles/halo3_sdk.dir/*)
+        copy="$out/macho/${object#"$build/CMakeFiles/"}"
+        if [[ ! "$copy" -nt "$object" || ! "$copy" -nt "$out/ms-macho.map" ]]; then
+          mkdir -p "$(dirname "$copy")"
+          llvm-objcopy --redefine-syms="$out/ms-macho.map" "$object" "$copy"
+        fi
+        object=$copy ;;
+    esac
+    echo "$object" >> "$objects"
+  done < "$out/objects.txt"
+  link() {
+    local output=$1; shift
+    "$macho_ld" -arch arm64 -platform_version macos "$minimum" "$sdk_version" -syslibroot "$sdk" \
+      -pie -o "$output" -filelist "$objects" "$@" -lSystem -lobjc -lc++ \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework CoreGraphics -framework CoreText \
+      -framework GameController -framework CoreHaptics -framework AudioUnit -framework AudioToolbox -framework CoreAudio
+  }
+  sdk_version=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["Version"])' "$sdk/SDKSettings.json")
+  trial_flags=(--error-limit=0)
+  ;;
+linux|android)
   # MS-mangled names carry `@`, which ELF linkers read as symbol versions: link renamed copies (elf-names.sh).
   # On x86_64 Linux, game/SDK objects use Win64 ms_abi so their libc/libm calls are redirected to __ms_* wrappers.
   # Under ThinLTO, MS-ABI bitcode runs through llvm-lto2 first (lto-ms-elf.sh), while host SysV bitcode links
   # via lld ThinLTO at the final link.
   ms_map=
-  [ "$arch" = x86_64 ] && ms_map=$port/sdk/runtime/ms_libc_linux64.map
+  if [ "$arch" = x86_64 ] || [ "$arch" = aarch64 ]; then
+    ms_map=$port/sdk/runtime/ms_libc_linux64.map
+  fi
   if [ "$has_bitcode" = 1 ]; then
     grep -E '/CMakeFiles/(halo3_game|halo3_sdk)\.dir/' "$out/objects.txt" > "$out/ms-objects.txt" || true
     grep -vE '/CMakeFiles/(halo3_game|halo3_sdk)\.dir/' "$out/objects.txt" > "$out/host-objects.txt" || true
@@ -113,7 +156,7 @@ linux)
     cat "$out/ms-elf.txt" "$out/host-objects.txt" > "$out/objects-elf.txt"
   else
     mkdir -p "$out/elf"
-    if [ "$arch" = x86_64 ]; then
+    if [ -n "$ms_map" ]; then
       sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -E '^(halo3_game|halo3_sdk)\.dir/' \
         | xargs -P"$jobs" -I{} "$port/build/elf-names.sh" "$build/CMakeFiles/{}" "$out/elf/{}" "$ms_map"
       sed "s|^$build/CMakeFiles/||" "$out/objects.txt" | grep -vE '^(halo3_game|halo3_sdk)\.dir/' \
@@ -129,7 +172,14 @@ linux)
   # port dlopens (libvulkan, the ICD, libX11). The one export glibc needs is _IO_stdin_used: on i386 libc reads it
   # to choose the current stdio ABI over the libc5-era one.
   printf '{\n  global: _IO_stdin_used;\n  local: *;\n};\n' > "$out/hide.ver"
-  if [ "$arch" = x86_64 ]; then
+  if [ "$target" = android ]; then
+    printf '{ global: ANativeActivity_onCreate; Java_io_github_summers_1aaron_halo3_PipelinePrewarm_compile; Java_io_github_summers_1aaron_halo3_PipelinePrewarm_compileChunk; local: *; };\n' > "$out/hide.ver"
+    stub_compiler="$5"
+    stub_target="$6"
+    stub_args=(--sysroot="$7")
+    format=elf-arm64
+    exe=$build/libhalo3.so
+  elif [ "$arch" = x86_64 ]; then
     stub_target=x86_64-linux-gnu
     format=elf64
   else
@@ -141,14 +191,27 @@ linux)
     mkdir -p "$out/lto-cache-host"
     lto_link_flags=(-Wl,--thinlto-jobs="$jobs",--thinlto-cache-dir="$out/lto-cache-host",--lto-O"$opt_level",--undefined=port_stub_called)
   fi
-  link() {  # link OUTPUT EXTRA...: glibc (libdl: the Vulkan loader, port/sdk/runtime/vulkan_host_linux.c); the
+  if [ "$target" = android ]; then
+    link() {
+      local output=$1; shift
+      "$stub_compiler" --target="$stub_target" "${stub_args[@]}" -shared -static-libstdc++ -o "$output" \
+        @"$objects" "$@" -landroid -llog -laaudio -lm -ldl \
+        -Wl,--no-undefined,--allow-multiple-definition,--no-dependent-libraries,-soname,libhalo3.so \
+        -Wl,-z,max-page-size=16384,--build-id=sha1,--version-script="$out/hide.ver"
+    }
+  else
+    link() {  # link OUTPUT EXTRA...: glibc (libdl: the Vulkan loader, port/sdk/runtime/vulkan_host_linux.c); the
             # wrapped main is port/sdk/runtime/entry_linux.c
     local output=$1; shift
-    clang --target="$stub_target" -fuse-ld=lld -no-pie -o "$output" @"$objects" "$@" -lpthread -lm -ldl \
+    local pie=-no-pie
+    [[ $arch != x86_64 ]] || pie=-pie
+    clang --target="$stub_target" -fuse-ld=lld "$pie" -o "$output" @"$objects" "$@" -lpthread -lm -ldl \
       -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main \
       "${lto_link_flags[@]}" -Wl,--version-script="$out/hide.ver"
-  }
-  exe=$build/halo3; stubs=$out/stubs.o
+    }
+    exe=$build/halo3
+  fi
+  stubs=$out/stubs.o
   objects=$out/objects-elf.txt
   trial_flags=(-Wl,--error-limit=0)
   ;;
@@ -158,8 +221,13 @@ esac
 
 # 1. Trial link.
 link "$out/trial" "${trial_flags[@]}" > "$out/trial.log" 2>&1 || true
-grep -o 'undefined symbol: .*' "$out/trial.log" | sed 's/undefined symbol: //' | sort -u > "$out/undefined.txt"
+sed -n 's/^.*undefined symbol: //p' "$out/trial.log" | sort -u > "$out/undefined.txt"
 echo "link-stage1: $(wc -l < "$out/undefined.txt") undefined symbols"
+
+# Invoke LLVM tools in batches, preserving complete paths from the link file list.
+objects_exec() {
+  while IFS= read -r object; do printf '%s\0' "$object"; done < "$objects" | xargs -0 "$@"
+}
 
 # 2. Stubs.
 if [ "$has_bitcode" = 1 ]; then
@@ -170,10 +238,10 @@ if [ "$has_bitcode" = 1 ]; then
     : > "$out/relocs.txt"
   fi
 else
-  xargs -a "$objects" llvm-objdump -r > "$out/relocs.txt"
+  objects_exec llvm-objdump -r > "$out/relocs.txt"
 fi
-xargs -a "$objects" llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
-if [ "$target" = linux ]; then
+objects_exec llvm-nm --defined-only --extern-only --format=just-symbols 2>/dev/null | sort -u > "$out/defined.txt"
+if [ "$target" = linux ] || [ "$target" = android ]; then
   # Host functions glibc defines with another meaning (host-deny-linux.txt) are stubbed where the game refers to them,
   # unless a port object defines the game's meaning (port/sdk/online/winsock_offline.cpp): that definition binds.
   {
@@ -197,11 +265,17 @@ awk -F'\t' '$1 == "data" { print $2 }' "$out/stubs.tsv" > "$out/data-stubs.txt"
 "$build/tools/datagen" survey "$out/data-stubs.txt" "$retail" "$port/.." > "$out/retail-data.tsv" 2> "$out/retail-data.log"
 "$stubgen" "$format" "$out/undefined.txt" "$out/relocs.txt" "$owners" "$out/defined.txt" "$out/aliases.ld" "$out/stubs.tsv" \
   "$out/retail-data.tsv" > "$out/stubs.s"
-clang --target=$stub_target -c "$out/stubs.s" -o "$stubs"
+"${stub_compiler:-clang}" --target="$stub_target" "${stub_args[@]}" -c "$out/stubs.s" -o "$stubs"
 
 # 3. Final link.
-if [ "$target" = linux ]; then
+if [ "$target" = linux ] || [ "$target" = android ]; then
   link "$exe" "$stubs" "$out/aliases.ld" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 || { tail -20 "$out/link.log"; exit 1; }
+elif [ "$target" = macos ]; then
+  alias_flags=()
+  while read -r target_name alias; do
+    alias_flags+=(-alias "$target_name" "$alias")
+  done < "$out/aliases.ld"
+  link "$exe" "$stubs" "${alias_flags[@]}" -map "$out/halo3.map" > "$out/link.log" 2>&1 || { tail -20 "$out/link.log"; exit 1; }
 else
   link "$exe" "$stubs" /map:"$out/halo3.map" > "$out/link.log" 2>&1 || { tail -20 "$out/link.log"; exit 1; }
 fi

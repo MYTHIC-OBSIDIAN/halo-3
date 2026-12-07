@@ -43,18 +43,13 @@ static void tag_resource_fixup_data_references(c_basic_buffer<void> data_to_fixu
     for (long index = 0; index < fixups.count(); index++)
     {
         const s_tag_resource_fixup_location &fixup = fixups[index];
-        uintptr_t *destination = data_to_fixup.get_as_type_from_offset<uintptr_t>(fixup.offset);
-#if defined(COLLISION_BSP_LARGE_SUPPORT)
-        // The store is pointer sized: on a 64-bit host it also clears the 4 bytes after the address, which readers
-        // of a native pointer there (the Havok shapes' MOPP code among them) rely on. Those 4 bytes keep the
-        // signature of a large collision BSP, though (its bsp3d_nodes block's definition word, after the block's
-        // address: collision_bsp_large.h), which nothing else holds there.
-        unsigned int *after = (unsigned int *)((char *)destination + 4);
-        const unsigned int following = *after;
-        *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
-        if (following == k_collision_bsp_large_signature)
-            *after = following;
+#ifdef HALO3_64BIT
+        unsigned int *destination = data_to_fixup.get_as_type_from_offset<unsigned int>(fixup.offset);
+        uintptr_t value = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
+        *destination = (fixup.value >> 29) == _tag_resource_fixup_type_value
+            ? (unsigned int)value : address_from_pointer((void *)value);
 #else
+        uintptr_t *destination = data_to_fixup.get_as_type_from_offset<uintptr_t>(fixup.offset);
         *destination = get_value_from_fixup(fixup.value, data, cache_data, optional_data);
 #endif
     }

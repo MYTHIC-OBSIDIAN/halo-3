@@ -2,6 +2,7 @@
 #pragma once
 
 #include "port_input.h"
+#include "keycap.h"
 #include "interface/user_interface_text_character_types.h"
 
 static inline unsigned port_kbm_glyph_control(long glyph)
@@ -21,4 +22,15 @@ static inline unsigned port_kbm_glyph_control(long glyph)
         glyph <= _unicode_private_font_icon_animating_right_thumbstick2)
         return PORT_XINPUT_RIGHT_THUMB;
     return 0;
+}
+
+static inline e_port_keycap_color port_kbm_control_color(unsigned control)
+{
+    switch (control) {
+    case PORT_XINPUT_A: return k_keycap_green;
+    case PORT_XINPUT_B: return k_keycap_red;
+    case PORT_XINPUT_X: return k_keycap_blue;
+    case PORT_XINPUT_Y: return k_keycap_gold;
+    default: return k_keycap_silver;
+    }
 }

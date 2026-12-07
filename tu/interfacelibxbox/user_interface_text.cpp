@@ -59,6 +59,9 @@ enum { k_number_of_users = 4 };
 #include "text/font_cache_types.h"
 #include "text/draw_string_types.h"
 #include "text/rasterizer_draw_string_types.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_cui_canvas.h"
+#endif
 #include "interface/user_interface_text_types.h"
 #include "interface/controller_inline.h"
 #include "interface/user_interface_text_character_types.h"
@@ -75,8 +78,14 @@ static inline bool user_interface_kbm_prompts_active(long user_index)
     return (user_index == -1 || user_index == controller_get(_controller0)->user_index) && port_input_last_source_is_kbm() != 0;
 }
 
-static bool format_kbm_literal(const char *label, wchar_t *out, long cap)
+static bool format_kbm_literal(const char *label, wchar_t *out, long cap, e_port_keycap_color color = k_keycap_silver)
 {
+    unsigned glyph = port_keycap_character(label, color);
+    if (glyph && cap >= 2) {
+        out[0] = (wchar_t)glyph;
+        out[1] = 0;
+        return true;
+    }
     if (!label || !label[0]) {
         if (cap < 8) return false;
         ustrnzcpy(out, L"Unbound", cap);
@@ -92,12 +101,12 @@ static bool format_kbm_literal(const char *label, wchar_t *out, long cap)
     return true;
 }
 
-static bool format_kbm_prompt(int kbm_action, wchar_t *out, long cap)
+static bool format_kbm_prompt(int kbm_action, wchar_t *out, long cap, e_port_keycap_color color)
 {
     char buf[32];
     if (!port_input_kbm_action_label(kbm_action, buf, sizeof(buf)))
         return false;
-    return format_kbm_literal(buf, out, cap);
+    return format_kbm_literal(buf, out, cap, color);
 }
 
 static const wchar_t *g_kbm_parse_context_string = 0; // the string user_interface_parse_string is parsing
@@ -135,9 +144,21 @@ static bool format_kbm_static_glyph(long character, wchar_t *out, long cap)
     }
     unsigned control = port_kbm_glyph_control(character);
     if (control)
-        return format_kbm_literal(port_input_kbm_control_label(control), out, cap);
+        return format_kbm_literal(port_input_kbm_control_label(control), out, cap, port_kbm_control_color(control));
     if (character != _ui_character_left_stick && character != _ui_character_right_stick)
         return false;
+    if (character == _ui_character_left_stick && cap >= 5) {
+        static const unsigned move[] = { k_kbm_forward, k_kbm_left, k_kbm_back, k_kbm_right };
+        static const unsigned nav[] = { PORT_XINPUT_DPAD_UP, PORT_XINPUT_DPAD_LEFT, PORT_XINPUT_DPAD_DOWN, PORT_XINPUT_DPAD_RIGHT };
+        const unsigned *controls = port_kbm_has_camera(port_input_keyboard_role()) ? move : nav;
+        for (int i = 0; i < 4; ++i) {
+            unsigned glyph = port_keycap_character(port_input_kbm_control_label(controls[i]), k_keycap_silver);
+            if (!glyph) return format_kbm_literal(NULL, out, cap);
+            out[i] = (wchar_t)glyph;
+        }
+        out[4] = 0;
+        return true;
+    }
     char label[64];
     return format_kbm_literal(port_input_kbm_stick_label(character == _ui_character_right_stick, label, sizeof(label))
         ? label : NULL, out, cap);
@@ -727,7 +748,15 @@ void parse_controller_button_string(long user_index, e_utf32 character, c_static
         wchar_t kbm_label[32];
         if (kbm_action >= 0)
         {
-            output->set(format_kbm_prompt(kbm_action, kbm_label, 32) ? kbm_label : L"Unbound");
+            e_port_keycap_color color = k_keycap_silver;
+            switch (kbm_action) {
+            case PORT_KBM_JUMP:          color = k_keycap_green; break;
+            case PORT_KBM_MELEE:         color = k_keycap_red; break;
+            case PORT_KBM_USE_EQUIPMENT: color = k_keycap_blue; break;
+            case PORT_KBM_SWITCH_WEAPON: color = k_keycap_gold; break;
+            default: break;
+            }
+            output->set(format_kbm_prompt(kbm_action, kbm_label, 32, color) ? kbm_label : L"Unbound");
             return;
         }
     }
@@ -1144,6 +1173,9 @@ static long legend_hovered_button(const s_gui_text_widget_extra_large_render_dat
 // @address 0x492c20 user_interface_text_render
 extern "C" void user_interface_text_render(const s_user_interface_text_render_data *data, const rectangle2d *viewport)
 {
+#if !defined(_XBOX) || defined(__clang__)
+    port_cui_widget_scissor scissor(*viewport, port_cui_canvas(*viewport));
+#endif
     const wchar_t *text = static_cast<const s_gui_text_widget_extra_large_render_data *>(data)->text;
     c_rasterizer_draw_string rasterizer_draw;
     c_draw_string &draw = rasterizer_draw;

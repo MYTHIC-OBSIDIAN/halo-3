@@ -885,14 +885,18 @@ extern "C" void start_menu_settings_update_preview_bitmap(s_gui_start_menu_setti
 
 // Keep the tag's rows, disabled elements and column lookups. The list skin asks
 // for display_name and the focused description by string ID.
+// Mouse & Keyboard (has_bindings) lives under Game Controls as a submenu instead.
 class c_pc_start_menu_settings_data : public c_gui_tag_datasource
 {
 public:
     explicit c_pc_start_menu_settings_data(const c_gui_tag_datasource &source) :
         c_gui_tag_datasource(source), m_native_count(c_gui_tag_datasource::get_current_item_count_internal()),
-        m_display_group(NONE)
+        m_display_group(NONE), m_category_count(0), m_total_categories(0)
     {
-        port_settings_categories(&m_category_count);
+        const port_settings_category *categories = port_settings_categories(&m_total_categories);
+        for (int i = 0; i < m_total_categories; ++i)
+            if (!categories[i].has_bindings)
+                ++m_category_count;
         for (long i = 0; i < m_native_count; ++i)
         {
             long pane;
@@ -913,23 +917,35 @@ public:
             return c_gui_tag_datasource::get_string_id_value(element, column, value);
         if (element >= get_current_item_count_internal())
             return false;
+        const int slot = element - m_native_count;
+        const int category = category_at(slot);
         if (column == _start_menu_string_name || column == _start_menu_string_display_name)
-            *value = PORT_SETTINGS_TITLE_ID + element - m_native_count;
-        else if (column == _start_menu_string_screen_name && element < m_native_count + m_category_count)
-            *value = PORT_SETTINGS_PANE_ID + element - m_native_count;
+            *value = PORT_SETTINGS_TITLE_ID + category;
+        else if (column == _start_menu_string_screen_name && slot < m_category_count)
+            *value = PORT_SETTINGS_PANE_ID + category;
         else if (column == k_display_group_column && m_display_group != NONE)
             *value = m_display_group;
         else if (column == _start_menu_string_description)
-            *value = PORT_SETTINGS_HINT_ID + element - m_native_count;
+            *value = PORT_SETTINGS_HINT_ID + category;
         else
             return false;
         return true;
     }
 private:
+    int category_at(int slot) const
+    {
+        int count = 0, seen = 0;
+        const port_settings_category *categories = port_settings_categories(&count);
+        for (int i = 0; i < count; ++i)
+            if (!categories[i].has_bindings && seen++ == slot)
+                return i;
+        return m_total_categories;
+    }
     enum { k_display_group_column = 0x10012 };
     long m_native_count;
     long m_display_group;
     int m_category_count;
+    int m_total_categories;
 };
 
 // The retail skin has nine slots. Extend its last row by one authored

@@ -13,6 +13,7 @@ package main
 // A tag reference is 0x10 bytes: group tag, then the referenced tag's datum index at +0xc.
 
 import "core:fmt"
+import "core:slice"
 import "core:os"
 import "core:strings"
 
@@ -197,6 +198,61 @@ map_read_rmdf :: proc(m: ^Map, name: string, addr: u32) -> (r: Rmdf, ok: bool) {
 	return r, true
 }
 
+// Template tuples encode option indices. DLC can extend a category, but the
+// descriptors of the indices it shares with earlier maps must agree.
+merge_rmdf :: proc(dst, src: ^Rmdf, map_path: string) -> bool {
+	if len(dst.categories) != len(src.categories) {
+		fmt.eprintfln("shaderpack: %s: %s has a different category count", map_path, src.name)
+		return false
+	}
+	for &old, c in dst.categories {
+		new := &src.categories[c]
+		if old.name != new.name || old.vs_fn != new.vs_fn || old.ps_fn != new.ps_fn {
+			fmt.eprintfln("shaderpack: %s: %s has a different category at index %d", map_path, src.name, c)
+			return false
+		}
+		common := min(len(old.options), len(new.options))
+		if !slice.equal(old.options[:common], new.options[:common]) {
+			fmt.eprintfln("shaderpack: %s: %s has conflicting option indices for category %s", map_path, src.name, old.name)
+			return false
+		}
+		if len(new.options) > len(old.options) {
+			append(&old.options, ..new.options[common:])
+			resize(&new.options, common)
+		}
+	}
+	// The first vertex type is also used to compile the pixel shader.
+	common := min(len(dst.vertex_types), len(src.vertex_types))
+	if !slice.equal(dst.vertex_types[:common], src.vertex_types[:common]) {
+		fmt.eprintfln("shaderpack: %s: %s has conflicting vertex types", map_path, src.name)
+		return false
+	}
+	if len(src.vertex_types) > len(dst.vertex_types) {
+		append(&dst.vertex_types, ..src.vertex_types[common:])
+	}
+	for ep in src.entry_points {
+		if !slice.contains(dst.entry_points[:], ep) {append(&dst.entry_points, ep)}
+	}
+	return true
+}
+
+free_rmdf :: proc(r: ^Rmdf) {
+	for cat in r.categories {
+		delete(cat.name)
+		delete(cat.vs_fn)
+		delete(cat.ps_fn)
+		for o in cat.options {
+			delete(o.name)
+			delete(o.vs_fn)
+			delete(o.ps_fn)
+		}
+		delete(cat.options)
+	}
+	delete(r.categories)
+	delete(r.entry_points)
+	delete(r.vertex_types)
+}
+
 // entry points with compiled pixel shaders in a pixl tag
 map_pixl_entry_points :: proc(m: ^Map, t: int) -> (mask: u32, ok: bool) {
 	g, addr := map_tag_group(m, t) or_return
@@ -225,11 +281,16 @@ map_read_shaders :: proc(m: ^Map, out: ^Map_Shaders) -> bool {
 				out.named[x.name] = x
 			}
 		case "rmdf":
-			if name in out.rmdfs {continue}
-			r := map_read_rmdf(m, strings.clone(name), addr) or_return
-			out.rmdfs[r.name] = r
+			r := map_read_rmdf(m, name, addr) or_return
+			if earlier, found := &out.rmdfs[name]; found {
+				merged := merge_rmdf(earlier, &r, m.path)
+				free_rmdf(&r)
+				if !merged {return false}
+			} else {
+				r.name = strings.clone(name)
+				out.rmdfs[r.name] = r
+			}
 		case "rmt2":
-			if name in out.templates {continue}
 			base := map_at(m, addr, 0x20) or_return
 			pixl := map_tag_ref(m, base + 0x10)
 			if pixl < 0 {
@@ -241,7 +302,12 @@ map_read_shaders :: proc(m: ^Map, out: ^Map_Shaders) -> bool {
 				return false
 			}
 			mask := map_pixl_entry_points(m, pixl) or_return
-			out.templates[strings.clone(name)] = Template{name = strings.clone(name), entry_points = mask, source_map = m.path}
+			if earlier, found := &out.templates[name]; found {
+				earlier.entry_points |= mask
+			} else {
+				key := strings.clone(name)
+				out.templates[key] = Template{name = key, entry_points = mask, source_map = m.path}
+			}
 		case "rasg":
 			if rasg_found {
 				fmt.eprintfln("shaderpack: %s: more than one rasterizer_globals tag", m.path)

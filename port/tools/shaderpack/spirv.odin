@@ -201,6 +201,38 @@ spv_set_descriptor_set :: proc(s: ^Spv, set: u32) {
 	}
 }
 
+// DXC numbers an entry's live varyings in declaration order. The game
+// pairs independently compiled stages, including ones with unused fields.
+spv_link_cleanroom_varyings :: proc(s: ^Spv, stage: Stage) {
+	if stage == .CS {return}
+	prefix := stage == .PS ? "in.var." : "out.var."
+	for i := 5; i < len(s.words); i += int(s.words[i] >> 16) {
+		if s.words[i] & 0xffff != Op_Decorate || s.words[i + 2] != Dec_Location {continue}
+		name := s.names[s.words[i + 1]]
+		if !strings.has_prefix(name, prefix) {continue}
+		semantic := name[len(prefix):]
+		// DXC exposes PointSize but has no HLSL input for the point sprite coordinate.
+		if stage == .PS && semantic == "POINTCOORD" {
+			s.words[i + 2] = Dec_BuiltIn
+			s.words[i + 3] = 16 // SpvBuiltInPointCoord
+			continue
+		}
+		base: u32
+		suffix: string
+		if strings.has_prefix(semantic, "TEXCOORD") {suffix = semantic[8:]}
+		else if strings.has_prefix(semantic, "COLOR") {base = 16; suffix = semantic[5:]}
+		else if strings.has_prefix(semantic, "POSITION") {base = 20; suffix = semantic[8:]}
+		else {continue}
+		end := 0
+		n: u32
+		for end < len(suffix) && suffix[end] >= '0' && suffix[end] <= '9' {
+			n = n * 10 + u32(suffix[end] - '0')
+			end += 1
+		}
+		s.words[i + 3] = base + n
+	}
+}
+
 Reflect_Param :: struct {
 	name:   string,
 	offset: u32,

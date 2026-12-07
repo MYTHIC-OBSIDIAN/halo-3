@@ -28,6 +28,9 @@
 
 static __forceinline XMVECTOR patchy_fog_vector_set(float x,float y,float z,float w)
 {
+#ifdef HALO3_64BIT
+    return port_vmx_set_f32(x, y, z, w);
+#else
     XMVECTOR xy=__lvlx(&x,0);
     XMVECTOR vy=__lvlx(&y,0);
     XMVECTOR zw=__lvlx(&z,0);
@@ -35,19 +38,28 @@ static __forceinline XMVECTOR patchy_fog_vector_set(float x,float y,float z,floa
     xy=__vrlimi(xy,vy,4,3);
     zw=__vrlimi(zw,vw,4,3);
     return __vrlimi(xy,zw,3,2);
+#endif
 }
 static __forceinline XMVECTOR patchy_fog_center_vector(float x,float y,float z,float w)
 {
+#ifdef HALO3_64BIT
+    return port_vmx_set_f32(x, y, z, w);
+#else
     XMVECTOR xy=__lvlx(&x,0);
     XMVECTOR vy=__lvlx(&y,0);
     XMVECTOR zw=__lvlx(&z,0);
     XMVECTOR vw=__lvlx(&w,0);
     zw=__vrlimi(zw,vw,4,3);
     return __vrlimi(__vrlimi(xy,vy,4,3),zw,3,2);
+#endif
 }
 static __forceinline XMVECTOR patchy_fog_vector_scale(XMVECTOR value,float scale)
 {
+#ifdef HALO3_64BIT
+    return __vmulfp(value, port_vmx_splat_f32(scale));
+#else
     return __vmulfp(value,__vspltw(__lvlx(&scale,0),0));
+#endif
 }
 
 

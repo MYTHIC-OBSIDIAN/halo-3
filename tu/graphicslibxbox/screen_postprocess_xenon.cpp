@@ -753,6 +753,14 @@ extern "C" bool screen_postprocess_render_composite(long shader, c_rasterizer::e
         globals = 0;
     if (c_rasterizer::set_explicit_shaders(shader, _vertex_type_screen, _transfer_vector_vertex_none, _entry_point_default)) {
     c_rasterizer::set_scissor_rect(scissor);
+#ifdef HALO3_64BIT
+    // Full-screen final_composite overwrites every pixel of target (surface 1). Recording a deferred clear lets
+    // Vulkan detach any pending 7e3 front-buffer snapshot via zero-copy swap and use LOAD_OP_CLEAR instead of LOAD_OP_LOAD.
+    if (!scissor || (scissor->x0 <= 0 && scissor->y0 <= 0 &&
+        scissor->x1 >= get_surface_width_inline(target) &&
+        scissor->y1 >= get_surface_height_inline(target)))
+        c_rasterizer::clear(1, 0, 1.0f, 0);
+#endif
     if (!c_screen_postprocess::x_editable_settings.primary) {
         screen_postprocess_xenon_composite_sampler_mode(0, 1);
         screen_postprocess_xenon_composite_sampler_mode(1, 1);

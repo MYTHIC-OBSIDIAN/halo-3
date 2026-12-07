@@ -7,7 +7,13 @@
 
 void *port_vk_load_library(void)
 {
+#ifdef __ANDROID__
+    return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#elif defined(__APPLE__)
+    return dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
+#else
     return dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
 }
 
 void *port_vk_get_proc_addr(void *library, const char *name)

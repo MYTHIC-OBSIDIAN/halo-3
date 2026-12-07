@@ -5,6 +5,7 @@ __declspec(dllimport) char *__cdecl getenv(const char *name);
 char *getenv(const char *name);
 #endif
 
+#include "../runtime/port_cpu.h"
 #include "invite.h"
 #include "lan.h"
 #include "live.h"
@@ -95,7 +96,7 @@ static struct {
 static void invite_lock(void)
 {
     while (__atomic_test_and_set(&g_invite.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void invite_unlock(void) { __atomic_clear(&g_invite.busy, __ATOMIC_RELEASE); }
 

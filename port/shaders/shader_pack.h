@@ -48,12 +48,15 @@ enum e_shader_pack_kind {
     k_shader_pack_kind_explicit = 0, /* rasterizer\shaders\<name>, looked up by explicit shader index or name */
     k_shader_pack_kind_template = 1, /* shaders\<type>_templates\_<options>, looked up by tag path */
     k_shader_pack_kind_function = 2, /* a reconstruction of a D3D shader function the executable embeds (by name) */
+    k_shader_pack_kind_water_patch = 3, /* companion stages of a water surface template */
 };
 
 enum e_shader_pack_stage {
     k_shader_pack_stage_vertex  = 0,
     k_shader_pack_stage_pixel   = 1,
     k_shader_pack_stage_compute = 2,
+    k_shader_pack_stage_hull    = 3,
+    k_shader_pack_stage_domain  = 4,
 };
 
 /* render_method entry points (c_render_method entry point enum; the rmdf entry point block). */
@@ -316,6 +319,8 @@ uint32_t shader_pack_hash_name(const char *name);
  * to the working directory). The file is read whole and validated (sizes, offsets, table CRC); modules are
  * decompressed on first use. Returns NULL on failure. */
 s_shader_pack *shader_pack_open(const char *path);
+/* The opened filename, owned by the pack. NULL for packs opened from memory. */
+const char *shader_pack_path(const s_shader_pack *pack);
 /* Opens a pack already in memory (copied). */
 s_shader_pack *shader_pack_open_memory(const void *data, size_t size);
 void shader_pack_close(s_shader_pack *pack);
@@ -323,6 +328,8 @@ void shader_pack_close(s_shader_pack *pack);
 const char *shader_pack_last_error(void);
 
 uint32_t shader_pack_module_count(const s_shader_pack *pack);
+/* Offline library key for this module (FNV-1a of its code). */
+uint64_t shader_pack_module_hash(const s_shader_pack *pack, uint32_t index);
 uint32_t shader_pack_shader_count(const s_shader_pack *pack);
 uint32_t shader_pack_explicit_count(const s_shader_pack *pack);
 
@@ -339,6 +346,10 @@ uint32_t shader_pack_find_template(const s_shader_pack *pack, const char *templa
 /* The generic form: kind + name + (entry point, stage, vertex type). */
 uint32_t shader_pack_find(const s_shader_pack *pack, uint32_t kind, const char *name, uint32_t entry_point,
                           uint32_t stage, uint32_t vertex_type);
+
+/* Find the vertex, hull and domain companions of a water surface vertex shader. */
+int shader_pack_find_water_patch(const s_shader_pack *pack, const struct s_shader_pack_shader_info *surface,
+                                uint32_t out_shaders[3]);
 
 int shader_pack_get_shader(const s_shader_pack *pack, uint32_t shader_index, struct s_shader_pack_shader_info *out);
 int shader_pack_get_parameter(const s_shader_pack *pack, uint32_t shader_index, uint32_t i,

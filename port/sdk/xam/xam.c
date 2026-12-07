@@ -4,8 +4,10 @@
 // (guide.c) is the console's system UI: the Guide button opens it, the sign-in UI
 // and other XShow* calls show its pages. Controllers are the window's keyboard and mouse and the host's gamepads
 // (port/sdk/input/port_input.h).
+#include "../runtime/port_cpu.h"
 #include "../input/port_input.h"
 #include "../online/live.h"
+#include "../runtime/port_config.h"
 #include "../runtime/port_window.h"
 #include "guide.h"
 #include "xam_profile.h"
@@ -102,7 +104,7 @@ static unsigned long g_suppressed[PORT_INPUT_USER_COUNT];
 static void listener_lock(void)
 {
     while (__atomic_test_and_set(&g_listener_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void listener_unlock(void) { __atomic_clear(&g_listener_busy, __ATOMIC_RELEASE); }
 
@@ -743,8 +745,9 @@ PORT_MS_ABI port_dword XamInputSetState(port_dword user_index, port_dword flags,
     if (user_index >= PORT_INPUT_USER_COUNT || vibration == 0)
         return PORT_ERROR_BAD_ARGUMENTS;
     const unsigned short *motors = (const unsigned short *)vibration;
-    const unsigned short left = port_window_is_focused() ? motors[0] : 0;
-    const unsigned short right = port_window_is_focused() ? motors[1] : 0;
+    const int allow = port_window_is_focused() && port_config_controller_rumble();
+    const unsigned short left = allow ? motors[0] : 0;
+    const unsigned short right = allow ? motors[1] : 0;
     const int has_source = port_input_hardware_vibration(user_index, left, right) || keyboard_present(user_index) ||
         __atomic_load_n(&g_sim_gamepad[user_index].active, __ATOMIC_ACQUIRE);
     return controller_attached(user_index, has_source) ? PORT_ERROR_SUCCESS : PORT_ERROR_DEVICE_NOT_CONNECTED;

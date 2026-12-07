@@ -22,7 +22,7 @@
 #ifdef HALO3_64BIT
 namespace
 {
-constexpr unsigned int k_bitmap_format_cache_size = 64;
+constexpr unsigned int k_bitmap_format_cache_size = 512;
 
 struct s_bitmap_format_cache_entry
 {
@@ -52,7 +52,6 @@ struct s_bitmap_format_cache
     const c_tag_resource_cache_file_access_cache *render_access;
     unsigned __int64 map_timestamp;
     long checksum;
-    long frame;
     unsigned __int64 generation;
     s_bitmap_format_cache_entry entries[k_bitmap_format_cache_size];
 };
@@ -63,6 +62,7 @@ thread_local __attribute__((tls_model("local-exec"))) s_bitmap_format_cache g_bi
 __declspec(thread) s_bitmap_format_cache g_bitmap_format_cache;
 #endif
 }
+
 #endif
 
 #ifdef HALO3_64BIT
@@ -93,12 +93,10 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
 
 #ifdef HALO3_64BIT
     auto &cache = g_bitmap_format_cache;
-    const long frame = c_render_globals::get_frame_index();
     const auto *header = cache_files_get_header();
-    if (cache.frame != frame || cache.tags != global_tag_instances || cache.checksum != header->checksum ||
+    if (cache.tags != global_tag_instances || cache.checksum != header->checksum ||
         cache.map_timestamp != header->timestamp328 || cache.render_access != render_cache)
     {
-        cache.frame = frame;
         cache.tags = global_tag_instances;
         cache.checksum = header->checksum;
         cache.map_timestamp = header->timestamp328;
@@ -106,8 +104,8 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
         ++cache.generation;
     }
     const auto tag_key = static_cast<unsigned long>(tag_index);
-    const auto bucket = (tag_key ^ (tag_key >> 16) ^ (static_cast<unsigned long>(index) * 37)) & (k_bitmap_format_cache_size - 1);
-    auto &cached = cache.entries[bucket];
+    const auto bucket = ((tag_key * 2654435761u) ^ (static_cast<unsigned long>(index) * 2246822519u)) >> 23;
+    auto &cached = cache.entries[bucket & (k_bitmap_format_cache_size - 1)];
 
     // Both tag storage and render snapshots can be reused. Check the current
     // tag route and the live resource row before returning the cached outputs.
@@ -124,7 +122,9 @@ inline unsigned char bitmap_group_get_xenon_hardware_format(long tag_index, long
             cached.interleaved == ((cached.bitmap->runtime_flags & 0x40) != 0) &&
             (!cached.interleaved || (cached.bitmap->interleaved_resource_index == cached.interleaved_resource_index &&
                 cached.bitmap->interleaved_texture_index == cached.interleaved_texture_index)) &&
-            textures.address == cached.texture_table && resource_index < textures.count && cached.reference->handle == cached.resource_handle)
+            textures.address == cached.texture_table && resource_index < textures.count && cached.reference->handle == cached.resource_handle &&
+            port_tag_decode(static_cast<unsigned int>(cached.texture_datum)) ==
+                cached.elements + (cached.interleaved ? cached.interleaved_texture_index * 52 : 0))
         {
             if (out_datum)
             {

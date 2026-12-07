@@ -9,6 +9,7 @@
 //
 // The file system cache. The Xbox reserves XSetFileCacheSize bytes for its own file cache; the host operating system
 // caches files itself, so there is nothing to size.
+#include "../runtime/port_cpu.h"
 #include "../runtime/port_runtime.h"
 
 typedef unsigned int port_dword;
@@ -40,7 +41,7 @@ static volatile char port_protected_busy;
 static void port_protected_lock(void)
 {
     while (__atomic_test_and_set(&port_protected_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void port_protected_unlock(void) { __atomic_clear(&port_protected_busy, __ATOMIC_RELEASE); }
 

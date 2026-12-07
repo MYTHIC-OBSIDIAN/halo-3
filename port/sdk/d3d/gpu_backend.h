@@ -10,9 +10,8 @@
  * (HALO3_RENDERER, halo3.ini [display] renderer: gpu_renderer_requested).
  *
  * Backends:
- *   vulkan_gpu.cpp    Vulkan 1.3 (Linux, Windows): the operations over vulkan_backend.h, translating the enums below
- *   d3d12_backend.cpp Direct3D 12 (Windows): the operations over ID3D12Device (d3d12_mini.h; d3d12.dll and dxgi.dll
- *                     loaded at run time), the pack's root signature as the Xenos layout
+ *   vulkan_gpu.cpp    Vulkan 1.3 (Linux, Windows, Android): the operations over vulkan_backend.h
+ *   metal_backend.mm  Metal 3 (macOS): Apple Silicon bring-up backend
  *
  * Model. The operations are those of a modern explicit API, in neutral terms: buffers, images and their views,
  * samplers, shader modules from the shader pack, pipelines (whole, or linked from library parts where the backend has
@@ -281,7 +280,7 @@ typedef void (*gpu_checkpoint_describe_function)(void *context, const void *mark
 enum e_gpu_backend_kind {
     k_gpu_backend_none = 0,
     k_gpu_backend_vulkan = 1,
-    k_gpu_backend_d3d12 = 2,
+    k_gpu_backend_metal = 2,
 };
 
 /* Window systems a surface may be created for (instance extensions or factories are chosen at creation). The values
@@ -293,6 +292,8 @@ enum e_gpu_window_system {
     k_gpu_window_system_xcb = 3,
     k_gpu_window_system_headless = 4, /* a swapchain with no window (testing) */
     k_gpu_window_system_wayland = 5,
+    k_gpu_window_system_android = 6,
+    k_gpu_window_system_metal = 7,
 };
 
 struct s_gpu_backend_create_info {
@@ -305,16 +306,19 @@ struct s_gpu_backend_create_info {
     uint32_t pipeline_cache_size;
     gpu_log_function log;             /* NULL: port_write_error (port/sdk/runtime) */
     void *log_context;
+    uint32_t presentation_only;       /* frames, shared buffers and presentation; no game draw commands */
     uint32_t xenos_features;          /* nonzero: also turn on what translated Xenos shaders use (shader pack version
                                          3 / 4) when the device has it (caps report what it got) */
+    uint32_t compile_only;            /* headless cache compiler, no frame resources */
+    uint32_t shader_abi;              /* 0 for generic rendering, 2 for Performance, 5 or 6 for Original */
 };
 
 /* What a backend and its device can do. Filled at creation, constant afterwards. */
 #define GPU_FRAMES_MAX 4u
 struct s_gpu_caps {
     uint32_t kind;                    /* e_gpu_backend_kind */
-    const char *name;                 /* the backend's log name: "vulkan", "d3d12" */
-    const char *api_name;             /* "Vulkan", "Direct3D 12" */
+    const char *name;                 /* the backend's log name: "vulkan", "metal" */
+    const char *api_name;             /* "Vulkan", "Metal" */
     uint32_t api_major, api_minor;    /* the device's API version */
     char device_name[256];
     uint32_t shader_module_format;    /* SHADER_PACK_MODULE_FORMAT_SPIRV / _DXIL (port/shaders/shader_pack.h) */
@@ -328,6 +332,7 @@ struct s_gpu_caps {
     uint32_t buffer_device_address;   /* 1: vertex fetch / memexport by device address; 0: by view + byte offset */
     uint32_t vertex_id_excludes_base_vertex;
     uint32_t point_sprites;           /* 1: points rasterized as sprites from PointSize; 0: the pack's point GS */
+    uint32_t unit_point_size_only;    /* native rasterization limited to one host pixel */
     uint32_t triangle_fans;           /* 1: k_gpu_topology_triangle_fan drawn as such; 0: fans come as triangle lists */
     uint32_t clip_distance;
     uint32_t geometry;                /* geometry shaders (rectangle lists; point lists without point_sprites) */
@@ -339,6 +344,9 @@ struct s_gpu_caps {
     /* the universal Xenos layout's bind counts must fit (gpu_xenos_layout checks them too) */
     uint32_t max_stage_samplers, max_stage_sampled_images, max_stage_uniform_buffers, max_dynamic_uniform_buffers;
     uint32_t max_bind_groups;
+    uint32_t pipeline_cache_loaded;   /* compatible initial Vulkan cache accepted by the driver */
+    uint8_t filter_to_half[k_gpu_format_count]; /* sampled formats that need float16 for linear filtering */
+    uint32_t pwl_float16;             /* gamma targets use float16 when RGBA16 UNORM cannot be filtered */
 };
 
 /* Counters since the backend was made (HALO3_FRAME_STATS, HALO3_FRAME_TRACE). */
@@ -586,6 +594,8 @@ enum e_gpu_clear_flags {
     k_gpu_clear_depth = 2,
     k_gpu_clear_stencil = 4,
     k_gpu_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
+    k_gpu_untouched_depth = 16,   // standalone pass accesses only the other aspect
+    k_gpu_untouched_stencil = 32,
 };
 
 struct s_gpu_clear {
@@ -803,14 +813,14 @@ struct s_gpu_backend {
 /* ---- selection (gpu_backend.cpp) ---- */
 
 enum e_gpu_renderer {
-    k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux; Windows with Direct3D 12 when it cannot start) */
+    k_gpu_renderer_auto = 0,   /* the platform's default: Vulkan (Linux, Windows, Android), Metal (macOS) */
     k_gpu_renderer_vulkan = 1,
-    k_gpu_renderer_d3d12 = 2,
+    k_gpu_renderer_metal = 2,
 };
 
-/* The renderer the launch asks for: HALO3_RENDERER (auto | vulkan | d3d12; port_config fills it from halo3.ini's
- * [display] renderer when the launch did not set it), auto when unset. A value it cannot take is reported and taken as
- * auto. */
+/* The renderer the launch asks for: HALO3_RENDERER (auto | vulkan, plus metal on macOS; port_config fills it from
+ * halo3.ini's [display] renderer when the launch did not set it), auto when unset. A value it cannot take is reported
+ * and taken as auto. */
 uint32_t gpu_renderer_requested(void);
 /* Whether a renderer that cannot start may fall back to the other: HALO3_RENDERER_FALLBACK=0 says no (the renderer
  * then stays off with the reason logged, as when no backend can start); anything else, or unset, yes. */
@@ -821,23 +831,23 @@ int gpu_renderer_fallback_allowed(void);
 uint32_t gpu_backend_candidates(uint32_t request, uint32_t *out_kinds);
 /* The pipeline cache data file of a backend kind ("pipeline_cache.bin" for Vulkan: its blob is the driver's). */
 const char *gpu_backend_pipeline_cache_file(uint32_t kind);
-/* The shader pack a backend kind draws with when the launch names one for it alone (HALO3_SHADER_PACK_DXIL for
- * Direct3D 12, which port_config sets to halo3_shaders_dxil.pack when it finds one), else NULL: shader_pack_open's own
- * choice (HALO3_SHADER_PACK, then the default files). */
-const char *gpu_backend_shader_pack(uint32_t kind);
-/* The log name of a backend kind ("vulkan", "d3d12"). */
+/* The log name of a backend kind ("vulkan", "metal"). */
 const char *gpu_backend_name(uint32_t kind);
 /* Makes a backend of `kind`. k_gpu_unsupported when this build or platform has none of that kind. */
 gpu_result gpu_backend_create(uint32_t kind, const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 /* The backends' own creators (gpu_backend.cpp's registry). */
+#ifdef __APPLE__
+gpu_result metal_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
+int port_metal_smoke(const char *metallib, const char *pack);
+#endif
+
 gpu_result vulkan_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 #ifdef HALO3_64BIT
 /* Fast path for a 4x EDRAM depth view. Returns 0 when the caller should use rectangle copies. */
 uint32_t gpu_cmd_gather_depth(s_gpu_backend *gpu, s_gpu_image *source, s_gpu_image *destination,
                              s_gpu_buffer *parameters, uint32_t offset, uint32_t width, uint32_t height);
 #endif
-gpu_result d3d12_gpu_backend_create(const struct s_gpu_backend_create_info *info, s_gpu_backend **out_backend);
 
 #ifdef __cplusplus
 }

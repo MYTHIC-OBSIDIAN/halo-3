@@ -210,7 +210,7 @@ public:
     {
         long reference = datum_ref;
         bool valid = reference != 0 && reference != -1;
-        return valid ? (D3DTexture *)(unsigned long long)(unsigned long)reference : 0;
+        return valid ? (D3DTexture *)port_tag_decode((unsigned int)reference) : 0;
     }
 #else
     union
@@ -1216,7 +1216,7 @@ static __forceinline D3DTexture *rasterizer_text_get_d3d_texture(long handle)
     if (rasterizer_text_handle_valid(handle))
     {
 #ifdef HALO3_64BIT
-        result = (D3DTexture *)(uintptr_t)(unsigned long)handle;
+        result = (D3DTexture *)port_tag_decode((unsigned int)handle);
 #else
         // The handle payload is either a cache texture header index or the D3D
         // texture pointer itself (c_rasterizer_texture_ref's union).

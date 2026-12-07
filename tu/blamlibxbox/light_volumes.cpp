@@ -431,6 +431,9 @@ void c_light_volume::frame_advance(float dt, c_light_volume_states *states)
 
 static __forceinline __vector4 visibility_test_set(float x, float y, float z, float w)
 {
+#ifdef HALO3_64BIT
+    return port_vmx_set_f32(x, y, z, w);
+#else
     __vector4 xyzw = __lvlx(&x, 0);
     __vector4 yv = __lvlx(&y, 0);
     __vector4 zw = __lvlx(&z, 0);
@@ -439,12 +442,17 @@ static __forceinline __vector4 visibility_test_set(float x, float y, float z, fl
     zw = __vrlimi(zw, wv, 4, 3);
     xyzw = __vrlimi(xyzw, zw, 3, 2);
     return xyzw;
+#endif
 }
 
 static __forceinline __vector4 visibility_test_replicate(float value)
 {
+#ifdef HALO3_64BIT
+    return port_vmx_splat_f32(value);
+#else
     __vector4 result = __lvlx(&value, 0);
     return __vspltw(result, 0);
+#endif
 }
 
 // @address 0x156d30 visibility_volume_test_sphere_planes

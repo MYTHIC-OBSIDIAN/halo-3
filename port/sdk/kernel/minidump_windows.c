@@ -3,6 +3,7 @@
 // them from the Xbox kernel (0x826f2c18..0x826f33f0: the process's thread list, the loader's module list, each
 // module's PE section table, the page protections of the title's address ranges); here kernel32's thread and module
 // snapshots, each module's PE headers, and VirtualQuery.
+#include "../include/port_tag_address.h"
 #include "win32_host.h"
 
 typedef unsigned int port_dword;
@@ -137,11 +138,15 @@ static int port_module_find(int module, port_module_entry32 *out)
         return 0;
     int found = 0, index = 0;
     out->dwSize = sizeof(*out);
-    for (int more = host_Module32First(snapshot, out); more; more = host_Module32Next(snapshot, out))
+    for (int more = host_Module32First(snapshot, out); more; more = host_Module32Next(snapshot, out)) {
+#ifdef _WIN64
+        if (!port_guest_lookup(out->modBaseAddr)) continue;
+#endif
         if (index++ == module) {
             found = 1;
             break;
         }
+    }
     host_CloseHandle(snapshot);
     return found;
 }
@@ -154,8 +159,12 @@ long long xenon_minidump_get_loaded_module_count(void)
     long count = 0;
     port_module_entry32 entry;
     entry.dwSize = sizeof(entry);
-    for (int more = host_Module32First(snapshot, &entry); more; more = host_Module32Next(snapshot, &entry))
+    for (int more = host_Module32First(snapshot, &entry); more; more = host_Module32Next(snapshot, &entry)) {
+#ifdef _WIN64
+        if (!port_guest_lookup(entry.modBaseAddr)) continue;
+#endif
         count++;
+    }
     host_CloseHandle(snapshot);
     return count;
 }
@@ -174,7 +183,7 @@ int xenon_minidump_get_module_info(int module, port_minidump_module_info *info)
     if (!port_module_find(module, &entry))
         return 0;
     const unsigned char *file = port_module_nt_headers(entry.modBaseAddr);
-    info->image_base = (port_dword)(__UINTPTR_TYPE__)entry.modBaseAddr;
+    info->image_base = port_tag_encode(entry.modBaseAddr);
     info->image_size = entry.modBaseSize;
     info->timestamp = *(const port_dword *)(file + 4);
     info->checksum = *(const port_dword *)(file + 20 + 64);
@@ -201,7 +210,7 @@ int tag_resource_cache_module_get_section(int module, unsigned int section_index
     if (section_index >= *(const unsigned short *)(file + 2))
         return 0;
     const unsigned char *record = file + 20 + *(const unsigned short *)(file + 16) + section_index * 40;
-    section->address = (port_dword)(__UINTPTR_TYPE__)entry.modBaseAddr + *(const port_dword *)(record + 12);
+    section->address = port_tag_encode(entry.modBaseAddr) + *(const port_dword *)(record + 12);
     section->size = *(const port_dword *)(record + 8);
     for (int i = 0; i < 8; i++)
         section->name[i] = (char)record[i];
@@ -213,6 +222,26 @@ int tag_resource_cache_module_get_section(int module, unsigned int section_index
 int tag_resource_cache_next_readable_memory_range(int address, port_memory_range *range)
 {
     range->address = range->size = range->protection = 0;
+#ifdef _WIN64
+    unsigned int cursor = (unsigned int)address, guest, length;
+    __UINTPTR_TYPE__ host;
+    while ((guest = port_guest_next_range(cursor, &host, &length)) != 0) {
+        port_memory_basic_information info;
+        if (host_VirtualQuery((void *)host, &info, sizeof(info)) != sizeof(info))
+            break;
+        __UINTPTR_TYPE__ available = (__UINTPTR_TYPE__)info.BaseAddress + info.RegionSize - host;
+        if (available < length) length = (unsigned int)available;
+        if (!length) break;
+        cursor = guest + length;
+        unsigned int protect = info.Protect & 0xffu;
+        if (info.State == 0x1000 && !(info.Protect & 0x100) && protect != 1 && protect != 0x10) {
+            range->address = guest;
+            range->size = length;
+            range->protection = 4;
+            return (int)cursor;
+        }
+    }
+#else
     port_dword at = (port_dword)address;
     port_memory_basic_information information;
     while (host_VirtualQuery((const void *)(__UINTPTR_TYPE__)at, &information, sizeof(information)) == sizeof(information)) {
@@ -234,5 +263,6 @@ int tag_resource_cache_next_readable_memory_range(int address, port_memory_range
             break;
         at = end;
     }
+#endif
     return 0;
 }

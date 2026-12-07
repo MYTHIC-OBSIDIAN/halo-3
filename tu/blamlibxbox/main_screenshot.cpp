@@ -44,7 +44,11 @@
 
 static __forceinline void main_screenshot_set_memexport_stream(s_gpu_memexport_stream_constant *stream, void *buffer, long buffer_size)
 {
+#ifdef HALO3_64BIT
+    ULONG_PTR address = port_tag_encode(buffer);
+#else
     ULONG_PTR address = (ULONG_PTR)buffer;
+#endif
     stream->address = (unsigned long)(((((address >> 20) + 0x200) & 0x1000) + (address & 0x1ffffffc)) >> 2 | 0x40000000);
     stream->format = 0x4b000000;
     stream->flags = (stream->flags & 0xc0f8) | 0x4b000000 | 0x602;

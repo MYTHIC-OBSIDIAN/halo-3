@@ -16,6 +16,20 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#ifdef __ANDROID__
+#include "../runtime/platform_android.h"
+#include <sys/syscall.h>
+#endif
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#define O_LARGEFILE 0
+#define stat64 stat
+#define fstat64 fstat
+#define pread64 pread
+#define off64_t off_t
+#endif
+
 #define PORT_ERROR_SUCCESS 0ul
 #define PORT_ERROR_ACCESS_DENIED 5ul
 #define PORT_ERROR_GEN_FAILURE 31ul
@@ -33,12 +47,22 @@ static unsigned long port_win32_from_errno(int err)
 
 int port_host_executable_directory(char *path, unsigned long size)
 {
+#ifdef __ANDROID__
+    const char *directory = port_android_content_directory();
+    int n = directory ? snprintf(path, size, "%s", directory) : -1;
+    return n > 0 && (unsigned long)n < size;
+#else
     if (size < 2)
         return 0;
+#ifdef __APPLE__
+    uint32_t capacity = size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
+    if (_NSGetExecutablePath(path, &capacity)) return 0;
+#else
     ssize_t n = readlink("/proc/self/exe", path, size - 1);
     if (n <= 0)
         return 0;
     path[n] = 0;
+#endif
     char *slash = strrchr(path, '/');
     if (slash == 0)
         return 0;
@@ -47,10 +71,18 @@ int port_host_executable_directory(char *path, unsigned long size)
     else
         *slash = 0;
     return 1;
+#endif
 }
 
 int port_host_user_data_directory(char *path, unsigned long size)
 {
+#ifdef __ANDROID__
+    const char *directory = port_android_files_directory();
+    int written = directory ? snprintf(path, size, "%s", directory) : -1;
+#elif defined(__APPLE__)
+    const char *home = getenv("HOME");
+    int written = home ? snprintf(path, size, "%s/Library/Application Support/Halo3", home) : -1;
+#else
     const char *xdg = getenv("XDG_DATA_HOME");
     int written = -1;
     if (xdg != 0 && xdg[0] != 0) {
@@ -60,6 +92,7 @@ int port_host_user_data_directory(char *path, unsigned long size)
         if (home != 0 && home[0] != 0)
             written = snprintf(path, size, "%s/.local/share/halo3", home);
     }
+#endif
     return written > 0 && (unsigned long)written < size;
 }
 
@@ -313,7 +346,17 @@ unsigned long port_host_create_file_atomic(const char *path, const void *data, u
     if (fd < 0)
         return port_file_error(errno);
     unsigned long error = write_and_close(fd, data, size);
-    if (error == PORT_ERROR_SUCCESS && renameat2(AT_FDCWD, temporary, AT_FDCWD, path, RENAME_NOREPLACE) == 0) {
+    if (error == PORT_ERROR_SUCCESS &&
+#ifdef __ANDROID__
+        // bionic declares renameat2 from API 30. Android's kernel supports the
+        // operation earlier, and app SELinux policy prohibits hard links.
+        syscall(SYS_renameat2, AT_FDCWD, temporary, AT_FDCWD, path, RENAME_NOREPLACE) == 0
+#elif defined(__APPLE__)
+        renamex_np(temporary, path, RENAME_EXCL) == 0
+#else
+        renameat2(AT_FDCWD, temporary, AT_FDCWD, path, RENAME_NOREPLACE) == 0
+#endif
+    ) {
         port_sync_parent(path);
         return PORT_ERROR_SUCCESS;
     }
@@ -326,11 +369,17 @@ unsigned long port_host_create_file_atomic(const char *path, const void *data, u
 unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size)
 {
     char temporary[PORT_STORAGE_PATH];
+#ifdef __ANDROID__
+    // The launcher and game are separate processes and can save the same cache.
+    if (snprintf(temporary, sizeof(temporary), "%s.%d.tmp", path, getpid()) >= (int)sizeof(temporary))
+        return PORT_ERROR_GEN_FAILURE;
+#else
     size_t len = strlen(path);
     if (len + 5 > sizeof(temporary))
         return PORT_ERROR_GEN_FAILURE;
     memcpy(temporary, path, len);
     memcpy(temporary + len, ".tmp", 5);
+#endif
     unsigned long err = port_host_write_file_durable(temporary, data, size);
     if (err != PORT_ERROR_SUCCESS)
         return err;

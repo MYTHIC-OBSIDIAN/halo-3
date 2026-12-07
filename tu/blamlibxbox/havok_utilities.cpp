@@ -117,8 +117,13 @@ struct s_havok_sphere_test_cache {
 // match: 0x25c1d8: retain the POD squared value and scalar wrapper lifetimes for matching stack packing.
 struct hu_simd_real {
     __vector4 m_simd_scalar;
+#ifdef HALO3_64BIT
+    __forceinline hu_simd_real(const float &value) { m_simd_scalar = port_vmx_splat_f32(value); }
+    __forceinline operator float() const { return port_vmx_get_f32_0(m_simd_scalar); }
+#else
     __forceinline hu_simd_real(const float &value) { m_simd_scalar = __vspltw(__lvlx(&value, 0), 0); }
     __forceinline operator float() const { float value; __stvewx(m_simd_scalar, &value, 0); return value; }
+#endif
 };
 struct hu_squared { union { __vector4 m_simd_scalar; float m_components[4]; }; };
 #include "items/item_definitions.h"

@@ -4,6 +4,8 @@
 //   shaderpack [--maps mainmenu,010_jungle | --all] [options]
 //     --maps-dir DIR   retail maps (default local/h3disc/maps)
 //     --hlsl DIR       the staged, patched DX11 HLSL tree (default tmp/shaders-work/hlsl; port/tools/shaderpack/stage.sh)
+//     --cleanroom      compile the checked-in cleanroom HLSL tree directly (version 2 SPIR-V)
+//     --allow-incomplete  with --cleanroom, write a diagnostic pack even when retail references have gaps
 //     --work DIR       per-shader work directories and the compile cache (default tmp/shaders-work/build)
 //     --out FILE       the pack (default tmp/shaders-work/halo3_shaders.pack); FILE.tsv is a readable manifest
 //     -j N             parallel DXC workers (default 8, at most 8)
@@ -62,15 +64,20 @@ Stage :: enum u8 {
 	VS = 0,
 	PS = 1,
 	CS = 2,
+	HS = 3,
+	DS = 4,
 }
 stage_name := [Stage]string {
 	.VS = "vs",
 	.PS = "ps",
 	.CS = "cs",
+	.HS = "hs",
+	.DS = "ds",
 }
 
 // Job.kind / pack shader kind
-kind_names := [?]string{"explicit", "template", "function"}
+WATER_PATCH_KIND :: 3
+kind_names := [?]string{"explicit", "template", "function", "water_patch"}
 
 // entry point names (e_entry_point) and the HLSL function stems pgen.sh uses for them
 entry_names := [?]string{"default", "albedo", "static_default", "static_per_pixel", "static_per_vertex", "static_sh", "static_prt_ambient", "static_prt_linear", "static_prt_quadratic", "dynamic_light", "shadow_generate", "shadow_apply", "active_camo", "lightmap_debug_mode", "static_per_vertex_color", "water_tessellation", "water_shading", "dynamic_light_cinematic"}
@@ -100,7 +107,7 @@ Status :: enum u8 {
 }
 
 Job :: struct {
-	kind:           u8, // 0 explicit, 1 template, 2 function (a reconstruction of a D3D function the executable embeds)
+	kind:           u8, // 0 explicit, 1 template, 2 function, 3 water patch
 	stage:          Stage,
 	ep:             int,
 	vt:             int,
@@ -108,7 +115,7 @@ Job :: struct {
 	ty:             string, // render method type, "explicit" for explicit shaders
 	fx:             string,
 	rmdf:           ^Rmdf,
-	function_hash:  u64, // kind 2: the microcode it implements (//@function)
+	function_hash:  u64, // dedicated embedded function or rmdf-only shared permutation
 	dir:            string,
 	// an explicit shader's extra entry point (//@entry) or extra vertex type (another //@generate line, or a vertex
 	// type the retail vtsh has its own microcode for): a failure is reported, not fatal
@@ -125,6 +132,7 @@ Job :: struct {
 }
 
 Options :: struct {
+	cleanroom, allow_incomplete: bool,
 	maps:      [dynamic]string,
 	all:       bool,
 	maps_dir:  string,
@@ -161,7 +169,7 @@ fail :: proc(msg: string, args: ..any) -> ! {
 }
 
 main :: proc() {
-	opts = Options{maps_dir = "local/h3disc/maps", hlsl = "tmp/shaders-work/hlsl", work = "tmp/shaders-work/build", out = "tmp/shaders-work/halo3_shaders.pack", jobs = 8, dxc = DXC_DEFAULT, cache_dir = "tmp/shaders-work/cas", xenos_abi = xenos.ABI_VERSION}
+	opts = Options{maps_dir = "local/h3disc/maps", jobs = 8, dxc = DXC_DEFAULT, xenos_abi = xenos.ABI_VERSION}
 	if dxc_env := os.get_env("DXC", context.allocator); dxc_env != "" {opts.dxc = dxc_env}
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
@@ -176,6 +184,8 @@ main :: proc() {
 		case "--all": opts.all = true
 		case "--maps-dir": opts.maps_dir = value(args, &i)
 		case "--dlc-dir": opts.dlc_dir = value(args, &i)
+		case "--cleanroom": opts.cleanroom = true
+		case "--allow-incomplete": opts.allow_incomplete = true
 		case "--hlsl": opts.hlsl = value(args, &i)
 		case "--work": opts.work = value(args, &i)
 		case "--out": opts.out = value(args, &i); opts.out_given = true
@@ -209,11 +219,19 @@ main :: proc() {
 				if !ok || n < 1 {fail("bad %s", a)}
 				opts.jobs = min(n, 32)
 			} else {
-				fail("unknown argument %s (usage: shaderpack [--maps a,b | --all] [--maps-dir D] [--dlc-dir D] [--hlsl D] [--work D] [--out F] [-j N] [--rebuild] [--cache-dir D] [--only a,b] [--list] [--executable F] [--xenos] [--xenos-abi 5|6] [--progress])", a)
+				fail("unknown argument %s (usage: shaderpack [--maps a,b | --all] [--maps-dir D] [--dlc-dir D] [--cleanroom [--allow-incomplete] | --hlsl D] [--work D] [--out F] [-j N] [--rebuild] [--cache-dir D] [--only a,b] [--list] [--executable F] [--xenos] [--xenos-abi 5|6] [--progress])", a)
 			}
 		}
 	}
 	if opts.all == (len(opts.maps) > 0) {fail("give either --maps a,b,... or --all")}
+
+	if opts.cleanroom && (opts.xenos || opts.dxil) {fail("--cleanroom is a source SPIR-V build")}
+	if opts.allow_incomplete && !opts.cleanroom {fail("--allow-incomplete requires --cleanroom")}
+	root := opts.cleanroom ? "tmp/work/cleanroom-shaders" : "tmp/shaders-work"
+	if opts.hlsl == "" {opts.hlsl = opts.cleanroom ? "port/shaders/cleanroom" : "tmp/shaders-work/hlsl"}
+	if opts.work == "" {opts.work = fmt.aprintf("%s/build", root)}
+	if opts.cache_dir == "" {opts.cache_dir = fmt.aprintf("%s/cas", root)}
+	if !opts.out_given {opts.out = opts.cleanroom ? "tmp/work/cleanroom-shaders/halo3_shaders_cleanroom.pack" : "tmp/shaders-work/halo3_shaders.pack"}
 
 	// maps
 	paths: [dynamic]string
@@ -305,15 +323,15 @@ main :: proc() {
 		added, no_source := 0, 0
 		for name in extra {
 			short := name[strings.last_index_byte(name, '\\') + 1:]
-			if !os.exists(strings.concatenate({opts.hlsl, "/", short, ".hlsl"})) {
-				fmt.eprintfln("shaderpack: %s: no %s.hlsl in the DX11 tree (its draws stay unknown)", name, short)
+			if !os.exists(strings.concatenate({opts.hlsl, "/", explicit_source(short)})) {
+				fmt.eprintfln("shaderpack: %s: no %s.hlsl in the source tree (its draws stay unknown)", name, short)
 				no_source += 1
 				continue
 			}
 			append(&sh.explicit, sh.named[name])
 			added += 1
 		}
-		fmt.printfln("shaderpack: %d explicit shaders outside rasterizer_globals (slots %d..), %d without DX11 source", added, len(sh.explicit) - added, no_source)
+		fmt.printfln("shaderpack: %d explicit shaders outside rasterizer_globals (slots %d..), %d without HLSL source", added, len(sh.explicit) - added, no_source)
 	}
 	if opts.executable != "" {
 		n, ok := microcode_read_executable(opts.executable, &mc)
@@ -337,15 +355,15 @@ main :: proc() {
 		switch j.kind {
 		case 0: n_explicit += 1
 		case 1: n_template += 1
-		case: n_function += 1
+		case 2: n_function += 1
 		}
 	}
-	fmt.printfln("shaderpack: %d maps, %d explicit slots, %d templates, %d render methods -> %d compile jobs (%d explicit, %d template, %d function)", len(paths), len(sh.explicit), len(sh.templates), len(sh.rmdfs), len(jobs), n_explicit, n_template, n_function)
+	fmt.printfln("shaderpack: %d maps, %d explicit slots, %d templates, %d render methods -> %d compile jobs (%d explicit, %d template, %d function, %d water patch)", len(paths), len(sh.explicit), len(sh.templates), len(sh.rmdfs), len(jobs), n_explicit, n_template, n_function, len(jobs) - n_explicit - n_template - n_function)
 	if opts.list {
 		for &j in jobs {fmt.printfln("%s\t%s\t%s\t%s", j.name, entry_names[j.ep], stage_name[j.stage], vertex_names[j.vt])}
 		return
 	}
-	if !os.exists(strings.concatenate({opts.hlsl, "/global_texture.fx"})) {fail("%s is not a staged HLSL tree (run port/tools/shaderpack/stage.sh)", opts.hlsl)}
+	if !os.exists(strings.concatenate({opts.hlsl, "/global_texture.fx"})) {fail("missing %s/global_texture.fx", opts.hlsl)}
 	opts.fingerprint = tree_fingerprint(opts.hlsl)
 	if opts.cache_dir == "none" {opts.cache_dir = ""}
 	if opts.cache_dir != "" {cas_init(opts.cache_dir, opts.hlsl)}
@@ -353,6 +371,7 @@ main :: proc() {
 	// compile
 	start := time.now()
 	run_jobs(jobs[:])
+	if opts.cleanroom {validate_water_patch_jobs(jobs[:])}
 	elapsed := time.since(start)
 
 	ok, no_entry, failed, cached := 0, 0, 0, 0
@@ -378,7 +397,7 @@ main :: proc() {
 			// a named shader no game code binds through an explicit slot: one without default_vs / default_ps
 			// (simple.hlsl: albedo / static entry points of a debug render path) is left out
 			if (x.has_ps && has[.PS] != .Ok) || (x.has_vs && has[.VS] != .Ok) {
-				fmt.eprintfln("shaderpack: %s: no default_vs / default_ps in the DX11 tree (its draws stay unknown)", x.name)
+				fmt.eprintfln("shaderpack: %s: no default entry pair; its named passes are checked separately", x.name)
 			}
 			continue
 		}
@@ -386,12 +405,13 @@ main :: proc() {
 		if x.has_vs && has[.VS] != .Ok && has[.CS] != .Ok {fmt.eprintfln("shaderpack: explicit %d %s: no vertex or compute shader", i, x.name); missing += 1}
 	}
 	for &j in jobs {
+		if opts.cleanroom && j.stage == .CS && j.status == .No_Entry {missing += 1}
 		if j.status == .Failed || j.status == .Pending {
 			fmt.eprintfln("%s %s %s %s %s: %s", j.optional ? "FAIL (optional, left out)" : "FAIL", j.name, entry_names[j.ep], stage_name[j.stage], vertex_names[j.vt], j.message)
 			if j.optional {failed -= 1}
 		}
 	}
-	if failed > 0 || missing > 0 {fail("%d shaders failed, %d explicit stages missing; no pack written", failed, missing)}
+	if (failed > 0 || missing > 0) && !opts.allow_incomplete {fail("%d shaders failed, %d explicit stages missing; no pack written", failed, missing)}
 
 	write_pack(&sh, jobs[:], &mc)
 }
@@ -415,9 +435,14 @@ make_jobs :: proc(sh: ^Map_Shaders, mc: ^Microcode_Set) -> [dynamic]Job {
 		if x.name == "" || x.name in done {continue}
 		done[x.name] = true
 		short := x.name[strings.last_index_byte(x.name, '\\') + 1:]
-		fx := strings.concatenate({short, ".hlsl"})
+		fx := explicit_source(short)
+		if opts.cleanroom && !os.exists(fmt.tprintf("%s/%s", opts.hlsl, fx)) {
+			fmt.eprintfln("shaderpack: no cleanroom source for %s", x.name)
+			continue
+		}
 		vt := explicit_vertex_type(fx)
 		for st in Stage {
+			if opts.cleanroom && st == .CS && !cleanroom_compute(fx) {continue}
 			append(&jobs, Job{kind = 0, stage = st, ep = 0, vt = vt, name = x.name, ty = "explicit", fx = fx, dir = fmt.aprintf("%s/explicit/%s/%s", opts.work, short, stage_name[st])})
 		}
 		// the other entry points the source declares (//@entry: water_ripple's ripple_apply / ripple_slope /
@@ -427,6 +452,12 @@ make_jobs :: proc(sh: ^Map_Shaders, mc: ^Microcode_Set) -> [dynamic]Job {
 			if ep == 0 {continue}
 			for st in ([]Stage{.VS, .PS}) {
 				append(&jobs, Job{kind = 0, stage = st, ep = ep, vt = vt, name = x.name, ty = "explicit", fx = fx, optional = true, dir = fmt.aprintf("%s/explicit/%s/%s.%s", opts.work, short, stage_name[st], entry_names[ep])})
+			}
+		}
+		if opts.cleanroom && cleanroom_compute(fx) {
+			for ep in explicit_entry_points(fx, "//@compute_entry ") {
+				if ep == 0 {continue}
+				append(&jobs, Job{kind = 0, stage = .CS, ep = ep, vt = vt, name = x.name, ty = "explicit", fx = fx, dir = fmt.aprintf("%s/explicit/%s/cs.%s", opts.work, short, entry_names[ep])})
 			}
 		}
 		// the vertex shader's other vertex types: every //@generate line, and each (entry point, vertex type) the
@@ -458,17 +489,32 @@ make_jobs :: proc(sh: ^Map_Shaders, mc: ^Microcode_Set) -> [dynamic]Job {
 		key, _ := strings.replace_all(tuple, "\\", "_")
 		if len(strings.split(tuple, "_")) != len(r.categories) {fail("template %s: %d options for %d categories", name, len(strings.split(tuple, "_")), len(r.categories))}
 		if len(r.vertex_types) == 0 {fail("render method %s has no vertex types", r.name)}
+		vs_fx := fx
 		for ep in r.entry_points {
 			if ep >= 32 || (t.entry_points | shared_eps[r.name]) & (1 << ep) == 0 {continue}
+			if opts.cleanroom {
+				fx, vs_fx = cleanroom_template(ty, .PS, u8(ep)), cleanroom_template(ty, .VS, u8(ep))
+			}
 			// one pixel shader per entry point (compiled for the first vertex type, as pgen.sh did), one vertex
 			// shader per entry point and vertex type
 			v0 := int(r.vertex_types[0])
 			append(&jobs, Job{kind = 1, stage = .PS, ep = int(ep), vt = v0, name = name, ty = ty, fx = fx, rmdf = r, dir = fmt.aprintf("%s/%s/%s/%s.ps.%s", opts.work, ty, key, entry_names[ep], vertex_names[v0])})
 			for v in r.vertex_types {
-				append(&jobs, Job{kind = 1, stage = .VS, ep = int(ep), vt = int(v), name = name, ty = ty, fx = fx, rmdf = r, runtime_categories = runtime_categories[r.name], dir = fmt.aprintf("%s/%s/%s/%s.vs.%s", opts.work, ty, key, entry_names[ep], vertex_names[v])})
+				vertex := Job{kind = 1, stage = .VS, ep = int(ep), vt = int(v), name = name, ty = ty, fx = vs_fx, rmdf = r, runtime_categories = runtime_categories[r.name], dir = fmt.aprintf("%s/%s/%s/%s.vs.%s", opts.work, ty, key, entry_names[ep], vertex_names[v])}
+				append(&jobs, vertex)
+				if opts.cleanroom && cleanroom_water_surface(&vertex) {
+					for stage in ([]Stage{.VS, .HS, .DS}) {
+						patch := vertex
+						patch.kind = WATER_PATCH_KIND
+						patch.stage = stage
+						patch.dir = fmt.aprintf("%s/%s/%s/%s.patch.%s.%s", opts.work, ty, key, entry_names[ep], stage_name[stage], vertex_names[v])
+						append(&jobs, patch)
+					}
+				}
 			}
 		}
 	}
+	if opts.cleanroom {cleanroom_custom_shadows(sh, mc, &jobs)}
 	// function reconstructions: one job per //@function line (stage and the microcode it implements), compiled like
 	// an explicit shader (default_vs / default_ps, vertex type from //@generate)
 	files, err := os.read_directory_by_path(opts.hlsl, -1, context.allocator)
@@ -536,13 +582,25 @@ explicit_vertex_type :: proc(fx: string) -> int {
 // ---- workers ----
 
 Pool :: struct {
-	jobs:  []Job,
+	jobs:  []^Job,
 	next:  int,
 	done:  int,
 }
 
 run_jobs :: proc(jobs: []Job) {
-	pool := Pool{jobs = jobs}
+	// The cleanroom mesh vertex entry only depends on the pass and vertex format.
+	// Keep a pack record per template while compiling each identical input once.
+	pending: [dynamic]^Job
+	shared: map[[2]int]^Job
+	for &j in jobs {
+		if cleanroom_mesh_vertex(&j) {
+			key := [2]int{j.ep, j.vt}
+			if key in shared {continue}
+			shared[key] = &j
+		}
+		append(&pending, &j)
+	}
+	pool := Pool{jobs = pending[:]}
 	threads: [dynamic]^thread.Thread
 	for _ in 0 ..< opts.jobs {
 		append(&threads, thread.create_and_start_with_poly_data(&pool, worker))
@@ -551,6 +609,11 @@ run_jobs :: proc(jobs: []Job) {
 		thread.join(t)
 		thread.destroy(t)
 	}
+	for &j in jobs {
+		if !cleanroom_mesh_vertex(&j) {continue}
+		first := shared[[2]int{j.ep, j.vt}]
+		j.status, j.spirv, j.refl, j.message = first.status, first.spirv, first.refl, first.message
+	}
 	fmt.println()
 }
 
@@ -558,7 +621,7 @@ worker :: proc(pool: ^Pool) {
 	for {
 		i := sync.atomic_add(&pool.next, 1)
 		if i >= len(pool.jobs) {return}
-		compile_job(&pool.jobs[i])
+		compile_job(pool.jobs[i])
 		free_all(context.temp_allocator)
 		d := sync.atomic_add(&pool.done, 1) + 1
 		if d % 250 == 0 || d == len(pool.jobs) {fmt.printf("\rshaderpack: %d / %d", d, len(pool.jobs))}
@@ -596,16 +659,23 @@ job_defines :: proc(j: ^Job) -> [dynamic]string {
 	defs: [dynamic]string
 	append(&defs, "-DDX_VERSION=11", "-Dpc", fmt.tprintf("-Dvertex_type=%s", vstruct), fmt.tprintf("-Ddeform=%s", deform), fmt.tprintf("-Dentry_point=%s", entry_names[j.ep]), "-DSHADER_30")
 	if vertex_names[j.vt] == "beam" {append(&defs, "-DVERTEX_TYPE_s_beam_vertex=21")} // the struct exists, the number does not (rmdf: 21)
+	if opts.cleanroom {append(&defs, "-DSC_PORT_RETAIL")}
+	if opts.cleanroom && packed_material(j) {append(&defs, "-DSHADERPACK_MATERIAL")}
+	if j.kind == WATER_PATCH_KIND {append(&defs, "-DWT_WATER_PATCH")}
 	switch j.stage {
 	case .PS: append(&defs, "-DPIXEL_SHADER")
 	case .VS: append(&defs, "-DVERTEX_SHADER")
 	case .CS: append(&defs, "-DCOMPUTE_SHADER")
+	case .HS: append(&defs, "-DVERTEX_SHADER")
+	case .DS: append(&defs, "-DVERTEX_SHADER", "-DDOMAIN_SHADER")
 	}
 	return defs
 }
 
 job_function :: proc(j: ^Job) -> string {
-	if j.kind != 1 && (j.kind != 0 || j.ep == 0 || j.stage == .CS) {return fmt.tprintf("default_%s", stage_name[j.stage])}
+	if j.kind == WATER_PATCH_KIND {return fmt.tprintf("water_patch_%s", stage_name[j.stage])}
+	if j.kind != 1 && (j.kind != 0 || j.ep == 0) {return fmt.tprintf("default_%s", stage_name[j.stage])}
+	if j.stage == .CS {return fmt.tprintf("%s_cs", entry_names[j.ep])}
 	return j.stage == .PS ? fmt.tprintf("%s_ps", entry_ps_fn[j.ep]) : fmt.tprintf("%s_vs", entry_vs_fn[j.ep])
 }
 
@@ -613,7 +683,7 @@ job_function :: proc(j: ^Job) -> string {
 job_wrapper :: proc(j: ^Job) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintfln(&b, "// generated: %s", j.name)
-	if j.kind == 1 {
+	if (j.kind == 1 && !cleanroom_mesh_vertex(j)) || (j.kind == WATER_PATCH_KIND && j.stage == .DS) {
 		r := j.rmdf
 		tuple := j.name[strings.last_index(j.name, "\\_") + 2:]
 		sel := strings.split(tuple, "_", context.temp_allocator)
@@ -711,7 +781,7 @@ emit_final :: proc(j: ^Job, params: [][2]string, samplers: [][2]string, used_p, 
 	fmt.sbprintln(&b, "{")
 	slot_type :: proc(t: string) -> string {
 		if strings.has_prefix(t, "int") {return "int4"}
-		if t == "bool" {return "bool4"}
+		if strings.has_prefix(t, "bool") {return "bool4"}
 		return "float4"
 	}
 	split_name :: proc(n: string) -> (string, string) {
@@ -784,6 +854,9 @@ dxc_compile :: proc(j: ^Job, defs: []string, src, out: string) -> (bool, string)
 	cmd: [dynamic]string
 	cmd.allocator = context.temp_allocator
 	append(&cmd, opts.dxc, "-spirv", "-T", fmt.tprintf("%s_6_0", stage_name[j.stage]), "-E", job_function(j), "-HV", "2018", "-flegacy-macro-expansion", "-Wno-return-type", "-fvk-use-dx-layout", "-fvk-b-shift", "0", "all", "-fvk-t-shift", "100", "all", "-fvk-s-shift", "200", "all", "-fvk-u-shift", "300", "all", "-fvk-auto-shift-bindings", "-fspv-target-env=vulkan1.2", "-I", hlsl_abs)
+	// Keep DXC's performance passes before injecting shared fetch/alpha helpers.
+	// min16float stays RelaxedPrecision on 32-bit SPIR-V types in this profile.
+	if opts.cleanroom {append(&cmd, "-O3")}
 	append(&cmd, ..defs)
 	append(&cmd, src, "-Fo", out)
 	return run(cmd[:])
@@ -812,7 +885,7 @@ compile_job :: proc(j: ^Job) {
 	// between its check and its mkdir, so try again until the directory exists (each attempt gets further)
 	for attempt := 0; attempt < 8 && !os.exists(j.dir); attempt += 1 {_ = os.make_directory_all(j.dir)}
 	if !os.exists(j.dir) {j.status = .Failed; j.message = "cannot create work directory"; return}
-	key := job_key(j, wrapper)
+	key := cas_key != "" ? cas_key : job_key(j, wrapper)
 	key_path := fmt.tprintf("%s/result.key", j.dir)
 	final_spv := fmt.tprintf("%s/final.spv", j.dir)
 
@@ -842,6 +915,20 @@ compile_job :: proc(j: ^Job) {
 	g := fmt.tprintf("%s/g.hlsl", j.dir)
 	if !write_file(g, wrapper) {j.status = .Failed; j.message = "cannot write wrapper"; return}
 
+	if !packed_material(j) {
+		if ok, msg := dxc_compile(j, defs[:], g, final_spv); !ok {
+			if strings.contains(msg, "missing entry point definition") {
+				j.status = .No_Entry
+				write_file(key_path, fmt.tprintf("%s\nno-entry\n", key))
+				if cas_key != "" {cas_store(j, cas_key, "none", nil)}
+			} else {
+				j.status, j.message = .Failed, msg
+			}
+			return
+		}
+		validate_job(j, final_spv, final_spv, key_path, key, cas_key)
+		return
+	}
 	// 2. declared parameters and textures; whether the entry function exists
 	pre := fmt.tprintf("%s/pre.hlsl", j.dir)
 	pcmd: [dynamic]string
@@ -865,7 +952,7 @@ compile_job :: proc(j: ^Job) {
 	if terr != nil || !pre_ok {
 		// the preprocessor failed or its output is gone: no entry function this time, but nothing is remembered (a
 		// transient failure, e.g. a second shaderpack in the same work directory, must not stick in either cache)
-		j.status = .No_Entry
+		j.status = opts.cleanroom ? .Failed : .No_Entry
 		j.message = fmt.aprintf("preprocess: %s", pre_ok ? "no output" : pre_msg)
 		return
 	}
@@ -909,9 +996,21 @@ compile_job :: proc(j: ^Job) {
 	b_spv := fmt.tprintf("%s/b.spv", j.dir)
 	write_file(f, emit_final(j, params[:], samplers[:], used_p, used_t, false, "g.hlsl"))
 	if ok, msg := dxc_compile(j, defs[:], f, b_spv); !ok {j.status = .Failed; j.message = fmt.aprintf("pass B: %s", msg); return}
+	validate_job(j, b_spv, final_spv, key_path, key, cas_key)
+}
+
+validate_job :: proc(j: ^Job, b_spv, final_spv, key_path, key, cas_key: string) {
 	code, err := os.read_entire_file(b_spv, context.allocator)
 	if err != nil {j.status = .Failed; j.message = "pass B: no output"; return}
-	os.remove(b_spv)
+	if b_spv != final_spv {os.remove(b_spv)}
+	if opts.cleanroom {
+		with_fetch := cleanroom_fetch_module(code, j.stage)
+		if raw_data(with_fetch) != raw_data(code) {delete(code); code = with_fetch}
+		if j.stage == .PS {
+			with_alpha_test := cleanroom_alpha_test_module(code)
+			if raw_data(with_alpha_test) != raw_data(code) {delete(code); code = with_alpha_test}
+		}
+	}
 	if !finish_job(j, code, true) {return}
 	// spirv-val on the final module (after the descriptor set move)
 	if os.write_entire_file(final_spv, j.spirv) != nil {j.status = .Failed; j.message = "cannot write final.spv"; return}
@@ -929,7 +1028,10 @@ finish_job :: proc(j: ^Job, code: []u8, move_set: bool) -> bool {
 	s: Spv
 	defer spv_destroy(&s)
 	if !spv_parse(code, &s) {delete(code); j.status = .Failed; j.message = "bad final SPIR-V"; return false}
-	if move_set {spv_set_descriptor_set(&s, j.stage == .PS ? 1 : 0)}
+	if move_set {
+		spv_set_descriptor_set(&s, j.stage == .PS ? 1 : 0)
+		if opts.cleanroom && (j.kind != WATER_PATCH_KIND || j.stage == .DS) {spv_link_cleanroom_varyings(&s, j.stage)}
+	}
 	r: Reflection
 	if !spv_reflect(&s, &r, j.stage) {delete(code); j.status = .Failed; j.message = "unsupported resource type in the final module"; return false}
 	// names point into the module: clone them
@@ -953,11 +1055,23 @@ tree_fingerprint :: proc(dir: string) -> u64 {
 	abs, err := os.get_absolute_path(dir, context.allocator)
 	if err != nil {fail("cannot resolve %s", dir)}
 	hlsl_abs = abs
+	seed := hash.fnv64a(transmute([]u8)cas_generator_source())
+	if opts.cleanroom {
+		seed ~= hash.fnv64a(transmute([]u8)SPIRV_SOURCE)
+		seed ~= hash.fnv64a(transmute([]u8)FETCH_SOURCE)
+		seed ~= hash.fnv64a(transmute([]u8)#load("cleanroom.odin", string))
+		seed ~= hash.fnv64a(transmute([]u8)#load("alpha_test.odin", string))
+	}
+	return directory_fingerprint(dir, seed)
+}
+
+directory_fingerprint :: proc(dir: string, seed: u64) -> u64 {
 	entries, lerr := os.read_directory_by_path(dir, -1, context.allocator)
 	if lerr != nil {fail("cannot list %s", dir)}
 	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
-	h := hash.fnv64a(transmute([]u8)BUILDER_VERSION)
+	h := hash.fnv64a(transmute([]u8)BUILDER_VERSION, seed)
 	for e in entries {
+		if e.type == .Directory && opts.cleanroom {h = directory_fingerprint(fmt.tprintf("%s/%s", dir, e.name), h)}
 		h = hash.fnv64a(transmute([]u8)e.name, h)
 		v := [2]i64{e.size, time.to_unix_nanoseconds(e.modification_time)}
 		h = hash.fnv64a(([^]u8)(&v)[:16], h)
@@ -1130,6 +1244,11 @@ write_pack :: proc(sh: ^Map_Shaders, jobs: []Job, mc: ^Microcode_Set) {
 	for &c, i in cbuffers {table_index[c.name] = i}
 	mstats: Microcode_Stats
 	micro := microcode_resolve(mc, sh, entries[:], module_of, cbuffers[:], table_index, &mstats)
+	if opts.cleanroom && !opts.allow_incomplete && len(opts.only) == 0 {
+		missing := 0
+		for &m in micro {if m.shader_index < 0 {missing += 1}}
+		if missing > 0 || mc.errors > 0 {fail("%d unresolved retail shaders, %d unreadable elements; use --allow-incomplete for a diagnostic pack", missing, mc.errors)}
+	}
 	agree, disagree := cbuffer_check_retail(cbuffers[:], micro[:], mc, entries[:])
 	gathers, samplers, micro_table, cbuffer_table: [dynamic]u8
 	ngathers, nsamplers: u32
@@ -1199,18 +1318,18 @@ write_pack :: proc(sh: ^Map_Shaders, jobs: []Job, mc: ^Microcode_Set) {
 		for x, i in r.inputs {fmt.sbprintf(&mb, "%s%s@%d", i == 0 ? "" : " ", x.semantic, x.location)}
 		fmt.sbprintln(&mb)
 	}
-	write_file(strings.concatenate({opts.out, ".tsv"}), strings.to_string(mb))
+	if !write_file(strings.concatenate({opts.out, ".tsv"}), strings.to_string(mb)) {fail("cannot write %s.tsv", opts.out)}
 
-	stages: [3]int
-	kind_entries: [3]int
-	for &e in entries {stages[e.stage] += 1; kind_entries[e.kind] += 1}
-	fmt.printfln("shaderpack: %s: %d shaders (%d explicit, %d template, %d function; vs %d, ps %d, cs %d), %d unique modules", opts.out, len(entries), kind_entries[0], kind_entries[1], kind_entries[2], stages[0], stages[1], stages[2], len(modules))
+	stages: [Stage]int
+	kind_entries: [len(kind_names)]int
+	for &e in entries {stages[Stage(e.stage)] += 1; kind_entries[e.kind] += 1}
+	fmt.printfln("shaderpack: %s: %d shaders (%d explicit, %d template, %d function, %d water patch; vs %d, ps %d, cs %d, hs %d, ds %d), %d unique modules", opts.out, len(entries), kind_entries[0], kind_entries[1], kind_entries[2], kind_entries[WATER_PATCH_KIND], stages[.VS], stages[.PS], stages[.CS], stages[.HS], stages[.DS], len(modules))
 	fmt.printfln("shaderpack: SPIR-V %.1f MB referenced, %.1f MB unique, %.2f MB compressed; pack %.2f MB", f64(raw_total) / 1e6, f64(unique_raw) / 1e6, f64(len(blob)) / 1e6, f64(len(file)) / 1e6)
 	for k in Microcode_Kind {
 		fmt.printfln("shaderpack: retail %v shaders: vs %d / %d, ps %d / %d resolved to pack shaders", k, mstats.resolved[k][.VS], mstats.resolved[k][.VS] + mstats.unresolved[k][.VS], mstats.resolved[k][.PS], mstats.resolved[k][.PS] + mstats.unresolved[k][.PS])
 	}
 	fmt.printfln("shaderpack: microcode table: %d entries; %d / %d MaterialParameters members and %d / %d textures matched to Xbox constants by name; %d vertex type mismatches, %d shared vertex shaders whose DX11 module depends on the template", len(micro), mstats.mp_matched, mstats.mp_members, mstats.textures_matched, mstats.textures, mstats.vertex_type_mismatch, mstats.template_dependent)
-	fmt.printfln("shaderpack: cbuffer gathers: %d cbuffers, %d / %d members resolved to Xbox registers (%d padding), %d without a declaration, %d layout conflicts; %d gather records; retail explicit constant tables agree %d, disagree %d", cstats.buffers, cstats.resolved, cstats.members, cstats.padding, cstats.no_declaration, cstats.layout_conflicts, ngathers, agree, disagree)
+	fmt.printfln("shaderpack: cbuffer gathers: %d cbuffers, %d / %d members resolved to Xbox registers (%d padding), %d without a declaration, %d additional reflected layouts; %d gather records; retail explicit constant tables agree %d, disagree %d", cstats.buffers, cstats.resolved, cstats.members, cstats.padding, cstats.no_declaration, cstats.layout_conflicts, ngathers, agree, disagree)
 	fmt.printfln("shaderpack: %d members resolved from the retail constant tables by name; %d per-shader register overrides in %d retail shaders", cstats.resolved_retail, mstats.cbuffer_overrides, mstats.shaders_with_overrides)
 	cb := strings.builder_make()
 	fmt.sbprintln(&cb, "# cbuffer\tsize\tgathers (dst+size<-file reg)\tunresolved members")
@@ -1221,18 +1340,18 @@ write_pack :: proc(sh: ^Map_Shaders, jobs: []Job, mc: ^Microcode_Set) {
 		for u, i in c.unresolved {fmt.sbprintf(&cb, "%s%s", i == 0 ? "" : " ", u)}
 		fmt.sbprintln(&cb)
 	}
-	write_file(strings.concatenate({opts.out, ".cbuffers.tsv"}), strings.to_string(cb))
+	if !write_file(strings.concatenate({opts.out, ".cbuffers.tsv"}), strings.to_string(cb)) {fail("cannot write %s.cbuffers.tsv", opts.out)}
 	mb2 := strings.builder_make()
 	fmt.sbprintln(&mb2, "# microcode_fnv64\tstage\tkind\tsource\tentry_point\tvertex_type\tpack_shader\tgathers\tsamplers\tunmatched\tunmatched_names")
 	for &m in micro {
 		pn := m.shader_index >= 0 ? entries[m.shader_index].name : "-"
 		fmt.sbprintfln(&mb2, "%016x\t%s\t%v\t%s\t%d\t%d\t%s\t%d\t%d\t%d\t%s", m.hash, stage_name[m.stage], m.kind, m.source, m.ep, m.vt, pn, len(m.gathers), len(m.samplers), m.unmatched, strings.join(m.unmatched_names[:], ","))
 	}
-	write_file(strings.concatenate({opts.out, ".microcode.tsv"}), strings.to_string(mb2))
+	if !write_file(strings.concatenate({opts.out, ".microcode.tsv"}), strings.to_string(mb2)) {fail("cannot write %s.microcode.tsv", opts.out)}
 }
 
 // the entry points an explicit shader's source declares (//@entry <name>, MCC's own metadata); 0 (default) always
-explicit_entry_points :: proc(fx: string) -> [dynamic]int {
+explicit_entry_points :: proc(fx: string, directive := "//@entry ") -> [dynamic]int {
 	out: [dynamic]int
 	append(&out, 0)
 	src, err := os.read_entire_file(strings.concatenate({opts.hlsl, "/", fx}), context.allocator)
@@ -1240,8 +1359,8 @@ explicit_entry_points :: proc(fx: string) -> [dynamic]int {
 	defer delete(src)
 	for line in strings.split_lines(string(src), context.temp_allocator) {
 		l := strings.trim_space(line)
-		if !strings.has_prefix(l, "//@entry ") {continue}
-		name := strings.trim_space(l[len("//@entry "):])
+		if !strings.has_prefix(l, directive) {continue}
+		name := strings.trim_space(l[len(directive):])
 		for e, i in entry_names {
 			if e != name || i == 0 {continue}
 			dup := false

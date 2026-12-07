@@ -29,10 +29,14 @@ void port_host_match_case(char *path, unsigned long root_length);
 // ERROR_PATH_NOT_FOUND when it does not exist; ERROR_INSUFFICIENT_BUFFER, *size its length, when it holds more than
 // `capacity` bytes; or another Win32 error.
 unsigned long port_host_read_file(const char *path, void *buffer, unsigned long capacity, unsigned int *size);
+#ifdef __ANDROID__
+// Read a complete asset from the installed APK. Returns the byte count, or zero on failure.
+unsigned int port_android_read_asset(const char *name, void *buffer, unsigned int capacity);
+#endif
 // Writes `size` bytes to `path` (created/truncated) and flushes them to the device (directory flushed on Linux); on
 // failure removes `path` and returns a Win32 error.
 unsigned long port_host_write_file_durable(const char *path, const void *data, unsigned long size);
-// Replaces the file with `size` bytes durably: they are written to <path>.tmp, flushed to the device, and the
+// Replaces the file with `size` bytes durably: they are written to a sibling temporary file, flushed to the device, and the
 // temporary file renamed over `path` (on Linux the directory is flushed too), so after a crash or a power loss the
 // file holds either its old contents or its new ones, never a mix. Returns 0 or a Win32 error (the temporary removed).
 unsigned long port_host_write_file_atomic(const char *path, const void *data, unsigned long size);

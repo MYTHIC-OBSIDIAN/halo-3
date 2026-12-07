@@ -16,6 +16,7 @@ __declspec(dllimport) char *__cdecl getenv(const char *name);
 char *getenv(const char *name);
 #endif
 
+#include "../runtime/port_cpu.h"
 #include "xam_profile.h"
 #include "../kernel/storage.h"
 #include "../online/live.h"
@@ -71,7 +72,7 @@ static struct {
 static void profiles_lock(void)
 {
     while (__atomic_test_and_set(&g_profiles.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void profiles_unlock(void) { __atomic_clear(&g_profiles.busy, __ATOMIC_RELEASE); }
 
@@ -317,7 +318,7 @@ static void profiles_enter(void)
             __atomic_store_n(&g_profiles.ready, 2, __ATOMIC_RELEASE);
         }
         while (__atomic_load_n(&g_profiles.ready, __ATOMIC_ACQUIRE) != 2)
-            __builtin_ia32_pause();
+            port_cpu_relax();
     }
     profiles_lock();
 }
@@ -638,7 +639,7 @@ unsigned long port_profile_create(const char *gamertag, unsigned long *index)
     record.xuid = gamertag_xuid(gamertag);
     // one create at a time: the file is rewritten (outside the state's lock) from the lines it has and this one
     while (__atomic_test_and_set(&g_profiles.creating, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
     static char text[PROFILE_CATALOG_BYTES];
     unsigned long size = sizeof(PROFILE_CATALOG_HEADER) - 1, result = PROFILE_ERROR_SUCCESS;
     __builtin_memcpy(text, PROFILE_CATALOG_HEADER, size);

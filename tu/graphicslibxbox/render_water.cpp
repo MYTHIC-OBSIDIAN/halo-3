@@ -489,6 +489,9 @@ void *g_water_ripple_update_buffer_address;
 
 static __forceinline unsigned long water_renderer_cpu_to_gpu_address(uintptr_t address)
 {
+#ifdef HALO3_64BIT
+    address = port_tag_encode((const void *)address);
+#endif
     return (unsigned long)((address & 0x1fffffff) +
         (((address >> 20) + 0x200) & 0x1000));
 }
@@ -936,6 +939,9 @@ void water_renderer_set_fetch_constant(int *fetch_constant_words, void *fetch_ve
     unsigned int fetch_component_swap, unsigned int fetch_numeric_type, unsigned int fetch_format, unsigned int fetch_endian_swap)
 {
     uintptr_t fetch_base_address = (uintptr_t)c_rasterizer_vertex_buffer_factory_interface::write_lock((c_rasterizer_vertex_buffer *)fetch_vertex_buffer);
+#ifdef HALO3_64BIT
+    fetch_base_address = port_tag_encode((const void *)fetch_base_address);
+#endif
     fetch_constant_words[0] = ((((fetch_base_address >> 20) + 0x200) & 0x1000) + (fetch_base_address & 0x1ffffffc) >> 2) |
                  0x40000000;
     fetch_constant_words[1] = 0x4b000000;

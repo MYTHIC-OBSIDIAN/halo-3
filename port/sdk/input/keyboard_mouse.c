@@ -25,6 +25,7 @@ static volatile unsigned char g_buttons[k_port_mouse_button_count];
 // Keys and mouse buttons that went down since the last poll (port_input_keyboard_state), so a tap released before it is
 // still reported once (port_input.h: taps between two polls). Set during dispatch, taken by the poll.
 static volatile unsigned char g_key_presses[k_port_key_count];
+static unsigned char g_shader_pack_toggle;
 static volatile unsigned char g_button_presses[k_port_mouse_button_count];
 // Wheel notches up / down not given to a poll yet: each is a press of one poll, and a few that come faster than the
 // polls wait for the next ones (more are dropped: a flick of the wheel is a few presses, not a queue of them).
@@ -275,14 +276,12 @@ static int port_settings_capture_key(int code)
     return 1;
 }
 
-// F9 turns HD Text and HD Assets (Settings > Graphics) on and off together, as the menu would (and saves them): on
-// when HD Text is off, else off. F9 is in no default binding, no context's fixed keys and no system shortcut; a key
-// being captured for a binding stays the capture's, and the Guide keeps the keys while open.
+// F9 turns HD Assets (Settings > Graphics: the HD fonts, logos, map icons and textures) on and off, as the menu would
+// (and saves it). F9 is in no default binding, no context's fixed keys and no system shortcut; a key being captured
+// for a binding stays the capture's, and the Guide keeps the keys while open.
 static void toggle_hd(void)
 {
-    const char *value = port_config_hd_text() ? "0" : "1";
-    port_config_set(PORT_SETTING_HD_TEXT, value);
-    port_config_set(PORT_SETTING_HD_ASSETS, value);
+    port_config_set(PORT_SETTING_HD_ASSETS, port_config_hd_assets() ? "0" : "1");
     port_config_save();
 }
 
@@ -296,12 +295,20 @@ PORT_MS_ABI void port_input_key(enum e_port_key key, int down)
         }
         if (down)
             __atomic_store_n(&g_last_source_is_kbm, 1, __ATOMIC_RELAXED);
-        if (down && !g_keys[key]) // a press, not a held key's auto-repeat
+        if (down && !g_keys[key]) { // a press, not a held key's auto-repeat
             __atomic_store_n(&g_key_presses[key], 1, __ATOMIC_RELEASE);
-        if (down && !g_keys[key] && key == k_port_key_f9)
-            toggle_hd();
+            if (key == k_port_key_f9)
+                toggle_hd();
+            if (key == k_port_key_f10)
+                __atomic_store_n(&g_shader_pack_toggle, 1, __ATOMIC_RELEASE);
+        }
         g_keys[key] = down != 0;
     }
+}
+
+PORT_MS_ABI int port_input_take_shader_pack_toggle(void)
+{
+    return __atomic_exchange_n(&g_shader_pack_toggle, 0, __ATOMIC_ACQ_REL);
 }
 
 PORT_MS_ABI void port_input_mouse_button(enum e_port_mouse_button button, int down)

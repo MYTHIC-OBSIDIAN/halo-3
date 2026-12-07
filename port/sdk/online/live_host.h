@@ -1,5 +1,5 @@
 // port/sdk/online (host code): host TCP, TLS, DNS, thread, sleep and file primitives for the Live client (live.c).
-// Implemented by live_linux.c (dlsym(RTLD_NEXT) POSIX sockets, OpenSSL, pthreads) and live_windows.c (Winsock, Schannel, Win32).
+// POSIX hosts share sockets and pthreads. TLS uses OpenSSL on desktop, JSSE on Android and Schannel on Windows.
 // Addresses and ports are numbers in host order (127.0.0.1 is 0x7f000001).
 #ifndef PORT_ONLINE_LIVE_HOST_H
 #define PORT_ONLINE_LIVE_HOST_H

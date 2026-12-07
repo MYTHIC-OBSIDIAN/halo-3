@@ -1,21 +1,34 @@
 #include "../include/port_start_menu_settings.h"
+#include "../include/port_release_notes.h"
 #include "../input/port_input.h"
+#include "../kernel/storage.h"
 #include "../xhv/xhv_voice.h"
 #include "port_config.h"
 #include "config_host.h"
 #include "menu_text.h"
+#include "resolution_choices.h"
 #include "port_runtime.h"
+#include "port_cpu.h"
 
 static xhv_voice_device g_mic_devices[XHV_VOICE_MAX_DEVICES];
 static unsigned g_mic_device_count;
 
-static const port_setting_descriptor k_display_rows[] = {
+#define PORT_SETTING_SHADER_PACK (-100)
+static port_shader_pack_info_fn g_shader_pack_info;
+static port_shader_pack_toggle_fn g_shader_pack_toggle;
+
+void port_settings_register_shader_pack(port_shader_pack_info_fn info, port_shader_pack_toggle_fn toggle)
+{
+    g_shader_pack_info = info;
+    g_shader_pack_toggle = toggle;
+}
+static port_setting_descriptor k_display_rows[] = {
     { PORT_SETTING_WINDOW_MODE, "Window Mode", "Windowed, borderless (no frame, over the work area) or fullscreen.",
       { "windowed", "borderless", "fullscreen" }, { "Windowed", "Borderless", "Fullscreen" } },
-    { PORT_SETTING_RESOLUTION, "Resolution", "The size the game renders at. 21:9 widens the view; menus and HUD stay 16:9.",
-      { "display", "native", "1280x720", "1920x1080", "2560x1440", "3840x2160", "2560x1080", "3440x1440" },
-      { "Display", "Native (1152x640)", "720p (1280x720)", "1080p (1920x1080)", "1440p (2560x1440)", "4K (3840x2160)",
-        "21:9 (2560x1080)", "21:9 (3440x1440)" } },
+    { PORT_SETTING_ASPECT_RATIO, "Aspect Ratio", "Auto matches your display, or choose 16:9, 16:10 or 21:9 ultrawide.",
+      { "auto", "16:9", "16:10", "21:9" }, { "Auto (Display)", "16:9", "16:10", "21:9 (Ultrawide)" } },
+    { PORT_SETTING_RESOLUTION, "Resolution", "The size the game renders at. Presets follow the chosen aspect ratio.",
+      { "native" }, { "Original (1152x640)" } },
     { PORT_SETTING_FPS_CAP, "FPS Cap", "Frames a second. Above 30 the frames between the game's ticks are blended.",
       { "30", "60", "120", "144", "240", "0" }, { "30", "60", "120", "144", "240", "Uncapped" } },
     { PORT_SETTING_VSYNC, "VSync", "Waits for the display's refresh. Auto: on at 30 FPS, off above.",
@@ -23,20 +36,20 @@ static const port_setting_descriptor k_display_rows[] = {
 };
 
 static const port_setting_descriptor k_graphics_rows[] = {
-    { PORT_SETTING_RES_SCALE, "Resolution Scale", "Draws the game at 1, 2 or 3 times its own resolution.",
-      { "1", "2", "3" }, { "1x (Native)", "2x (1440p)", "3x (4K)" } },
-    { PORT_SETTING_HD_TEXT, "HD Text", "Use high-resolution fonts in menus and the Guide when available.",
-      { "0", "1" }, { "Off", "On" } },
-    { PORT_SETTING_HD_ASSETS, "HD Assets", "Use high-resolution assets for weapons and vehicles when available.",
+    { PORT_SETTING_HD_ASSETS, "HD Assets", "High-resolution fonts, menu logos, map icons, weapons and vehicles (also F9).",
       { "0", "1" }, { "Off", "On" } },
     { PORT_SETTING_DRAW_DISTANCE, "Draw Distance", "Extends object and decorator visibility and keeps higher object detail farther away.",
       { "1", "2", "4" }, { "Original", "High (2x)", "Ultra (4x)" } },
     { PORT_SETTING_ANISOTROPY, "Anisotropic Filtering", "Sharpens textures viewed at oblique angles.",
       { "0", "4", "8", "16" }, { "Original", "4x", "8x", "16x" } },
+    { PORT_SETTING_ANTIALIASING, "Anti-Aliasing", "Smooths jagged 3D edges before the HUD and text are drawn.",
+      { "off", "fxaa", "smaa" }, { "Off", "FXAA", "SMAA" } },
     { PORT_SETTING_SHADOW_RES, "Shadow Resolution", "Increases dynamic shadow map resolution.",
       { "512", "1024", "2048" }, { "Original (512)", "High (1024)", "Ultra (2048)" } },
     { PORT_SETTING_SPLITSCREEN_QUALITY, "Split-Screen Quality", "Keeps full single-player graphics detail in split-screen instead of console reductions.",
       { "0", "1" }, { "Original", "Full" } },
+    { PORT_SETTING_SHADER_PACK, "Shader Pack", "Switch live between Original and Performance shaders (also F10).",
+      { "0", "1" }, { "Original", "Performance" } },
 };
 
 static const port_setting_descriptor k_gameplay_rows[] = {
@@ -53,7 +66,7 @@ static const port_setting_descriptor k_audio_network_rows[] = {
       { "1", "0" }, { "On", "Off" } },
 };
 
-// The Keyboard & Mouse page's settings ([input]): what the mouse does, the crouch key's mode and the preset the
+// The Mouse & Keyboard page's settings ([input]): what the mouse does, the crouch key's mode and the preset the
 // bindings start from. The mouse decimal rows have no list: they step by tenths (decimal_setting_step).
 static const port_setting_descriptor k_kbm_rows[] = {
     { PORT_SETTING_KBM_PRESET, "Preset",
@@ -87,11 +100,56 @@ static const port_settings_category k_categories[] = {
     { "Graphics", "Image quality, draw distance and split-screen detail.", k_graphics_rows, ROW_COUNT(k_graphics_rows), 0 },
     { "Gameplay / HUD", "Player options and split-screen HUD margins.", k_gameplay_rows, ROW_COUNT(k_gameplay_rows), 0 },
     { "Audio & Network", "Voice chat and multiplayer connectivity.", k_audio_network_rows, ROW_COUNT(k_audio_network_rows), 0 },
-    { "Keyboard & Mouse", "Mouse look, crouch behavior and key bindings.", k_kbm_rows, ROW_COUNT(k_kbm_rows), 1 },
+    { "Mouse & Keyboard", "Mouse look, crouch behavior and key bindings.", k_kbm_rows, ROW_COUNT(k_kbm_rows), 1 },
 };
+
+static void refresh_resolutions(void)
+{
+    static port_resolution_choice choices[PORT_RESOLUTION_CHOICES];
+    port_setting_descriptor *row = &k_display_rows[2];
+    unsigned w, h;
+    char aspect[PORT_CONFIG_VALUE], current[PORT_CONFIG_VALUE];
+    port_display_native_size(&w, &h);
+    port_config_value(PORT_SETTING_ASPECT_RATIO, aspect, sizeof(aspect));
+    port_config_value(PORT_SETTING_RESOLUTION, current, sizeof(current));
+    int count = port_resolution_choices_for_aspect(w, h, aspect, current, choices);
+    for (int i = 0; i < count; ++i) {
+        row->values[i] = choices[i].value;
+        row->names[i] = choices[i].label;
+    }
+    row->values[count] = 0;
+}
+
+static void prepare_resolutions(void)
+{
+    static int state; // 0 = uninitialized, 1 = populating, 2 = published
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2) return;
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) port_cpu_relax();
+        return;
+    }
+    refresh_resolutions();
+    __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+}
+
+static unsigned parse_resolution_height(const char *value)
+{
+    const char *p = value;
+    while (*p && *p != 'x' && *p != 'X') ++p;
+    if (!*p) return 0;
+    ++p;
+    unsigned h = 0;
+    while (*p >= '0' && *p <= '9') {
+        h = h * 10u + (unsigned)(*p - '0');
+        ++p;
+    }
+    return *p == 0 ? h : 0;
+}
 
 PORT_MS_ABI const port_settings_category *port_settings_categories(int *count)
 {
+    prepare_resolutions();
     *count = ROW_COUNT(k_categories);
     return k_categories;
 }
@@ -256,6 +314,8 @@ static int setting_step(const port_setting_descriptor *row, int step)
             return 0;
         return mic_setting_step(step);
     }
+    if (setting == PORT_SETTING_SHADER_PACK)
+        return g_shader_pack_toggle ? g_shader_pack_toggle() : 0;
     if (is_decimal_setting(setting))
         return decimal_setting_step(setting, step);
     char value[PORT_CONFIG_VALUE];
@@ -264,6 +324,29 @@ static int setting_step(const port_setting_descriptor *row, int step)
     const int next = index < 0 ? (step > 0 ? 0 : count - 1) : ((index + step) % count + count) % count;
     if (setting == PORT_SETTING_KBM_PRESET)
         return port_config_apply_kbm_preset(port_kbm_preset_of(row->values[next], text_length(row->values[next])));
+    if (setting == PORT_SETTING_ASPECT_RATIO) {
+        const char *next_aspect = row->values[next];
+        int changed = port_config_set(PORT_SETTING_ASPECT_RATIO, next_aspect) > 0;
+        if (!port_config_locked(PORT_SETTING_RESOLUTION)) {
+            char cur_res[PORT_CONFIG_VALUE];
+            port_config_value(PORT_SETTING_RESOLUTION, cur_res, sizeof(cur_res));
+            unsigned dw, dh;
+            port_display_native_size(&dw, &dh);
+            unsigned cur_h = parse_resolution_height(cur_res);
+            if (!cur_h) cur_h = dh >= 1080 ? 1080 : (dh ? dh : 720);
+            unsigned new_w = port_aspect_ratio_width(dw, dh, next_aspect, cur_h);
+            if (port_resolution_supported(new_w, cur_h)) {
+                char next_res[24];
+                next_res[0] = 0;
+                append_number(next_res, sizeof(next_res), new_w);
+                append(next_res, sizeof(next_res), "x");
+                append_number(next_res, sizeof(next_res), cur_h);
+                changed |= port_config_set(PORT_SETTING_RESOLUTION, next_res) > 0;
+            }
+        }
+        refresh_resolutions();
+        return changed;
+    }
     return port_config_set(setting, row->values[next]) > 0;
 }
 
@@ -275,6 +358,26 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
     item->id = PORT_ROW_SETTING;
     item->arg = (unsigned long)row->setting;
     copy(item->text, sizeof(item->text), row->label);
+    if (row->setting == PORT_SETTING_SHADER_PACK) {
+        unsigned int slot = 0;
+        int alt_ready = 0, primary_performance = 0;
+        if (g_shader_pack_info && g_shader_pack_info(&slot, &alt_ready, &primary_performance)) {
+            const int is_performance = slot ? 1 : primary_performance;
+            copy(item->detail, sizeof(item->detail), is_performance ? "Performance" : "Original");
+            item->enabled = alt_ready;
+            if (alt_ready) {
+                copy(item->hint, sizeof(item->hint), row->about);
+                append(item->hint, sizeof(item->hint), " Applies now.");
+            } else {
+                copy(item->hint, sizeof(item->hint), "Install both Original and Performance shader packs to switch during play.");
+            }
+        } else {
+            copy(item->detail, sizeof(item->detail), "Unavailable");
+            item->enabled = 0;
+            copy(item->hint, sizeof(item->hint), "Live shader-pack switching requires the Vulkan renderer.");
+        }
+        return;
+    }
     char value[PORT_CONFIG_VALUE];
     port_config_value(row->setting, value, sizeof(value));
     const int index = setting_index(row, value);
@@ -300,16 +403,6 @@ static void setting_item(const port_setting_descriptor *row, port_settings_row *
             copy(item->detail, sizeof(item->detail), "Test Voice");
             item->enabled = 0;
             copy(locked_why, why_capacity, "Set for this launch by HALO3_VOICE_TEST_TONE=1.");
-        }
-    }
-    if (row->setting == PORT_SETTING_RES_SCALE) {
-        char resolution[PORT_CONFIG_VALUE];
-        port_config_value(PORT_SETTING_RESOLUTION, resolution, sizeof(resolution));
-        if (!same_text(resolution, "native")) {
-            copy(item->detail, sizeof(item->detail), "1x (Custom Resolution)");
-
-            item->enabled = 0;
-            copy(locked_why, why_capacity, "Resolution Scale applies when Resolution is set to Native.");
         }
     }
     if (!item->enabled) return;
@@ -342,6 +435,7 @@ PORT_MS_ABI void port_settings_prepare(int category)
 
 PORT_MS_ABI int port_settings_read(int category, int index, int focused, int slot, int capturing, port_settings_row *row)
 {
+    if (category == 0) prepare_resolutions();
     if (index < 0 || index >= port_settings_row_count(category))
         return 0;
     __builtin_memset(row, 0, sizeof(*row));
@@ -392,20 +486,23 @@ PORT_MS_ABI int port_settings_change(int category, int index, int step)
     if (!port_settings_read(category, index, 0, 0, 0, &row) || !row.enabled)
         return 0;
     int changed = 0;
+    int save = 1;
     if (row.id == PORT_ROW_SETTING) {
         changed = setting_step(&k_categories[category].rows[index], step);
         if (changed && row.arg == PORT_SETTING_MIC_DEVICE)
             xhv_voice_refresh();
+        if (row.arg == PORT_SETTING_SHADER_PACK)
+            save = 0;
     } else if (row.id == PORT_ROW_RESET) {
         changed = port_config_apply_kbm_preset(port_config_kbm_preset());
         const port_settings_category *c = &k_categories[category];
         for (int i = 0; i < c->row_count; ++i) {
             int setting = c->rows[i].setting;
-            if (setting != PORT_SETTING_KBM_PRESET && !port_config_locked(setting))
+            if (setting != PORT_SETTING_KBM_PRESET && setting != PORT_SETTING_SHADER_PACK && !port_config_locked(setting))
                 changed |= port_config_set(setting, port_config_default(setting)) > 0;
         }
     }
-    if (changed) port_config_save();
+    if (changed && save) port_config_save();
     return changed;
 }
 
@@ -416,13 +513,92 @@ PORT_MS_ABI void port_settings_reset_defaults(void)
         if (k_categories[c].has_bindings) continue;
         for (int i = 0; i < k_categories[c].row_count; ++i) {
             const int setting = k_categories[c].rows[i].setting;
+            if (setting == PORT_SETTING_SHADER_PACK) continue;
             if (!port_config_locked(setting) && port_config_set(setting, port_config_default(setting)) > 0) {
                 changed = 1;
                 if (setting == PORT_SETTING_MIC_DEVICE) xhv_voice_refresh();
             }
         }
     }
-    if (changed) port_config_save();
+    if (!port_config_locked(PORT_SETTING_CONTROLLER_RUMBLE) &&
+        port_config_set(PORT_SETTING_CONTROLLER_RUMBLE, port_config_default(PORT_SETTING_CONTROLLER_RUMBLE)) > 0)
+        changed = 1;
+    if (changed) {
+        refresh_resolutions();
+        port_config_save();
+    }
+}
+
+PORT_MS_ABI int port_settings_controller_rumble_enabled(void)
+{
+    return port_config_controller_rumble();
+}
+
+PORT_MS_ABI int port_settings_controller_rumble_locked(void)
+{
+    return port_config_locked(PORT_SETTING_CONTROLLER_RUMBLE);
+}
+
+PORT_MS_ABI int port_settings_toggle_controller_rumble(void)
+{
+    if (port_config_locked(PORT_SETTING_CONTROLLER_RUMBLE))
+        return 0;
+    const int next = port_config_controller_rumble() ? 0 : 1;
+    if (port_config_set(PORT_SETTING_CONTROLLER_RUMBLE, next ? "1" : "0") > 0) {
+        port_config_save();
+        return 1;
+    }
+    return 0;
+}
+
+PORT_MS_ABI int port_release_toast_consume(char *title_out, unsigned int title_cap,
+    char *message_out, unsigned int message_cap)
+{
+    static int checked;
+    if (checked)
+        return 0;
+    checked = 1;
+
+    const char *override = port_config_host_getenv("HALO3_SHOW_UPDATE_TOAST");
+    const int force = override != 0 && same_text(override, "1");
+    if (!force) {
+        if (override != 0 && same_text(override, "0"))
+            return 0;
+        const char *headless = port_config_host_getenv("HALO3_HEADLESS");
+        const char *window = port_config_host_getenv("HALO3_WINDOW");
+        const char *script = port_config_host_getenv("HALO3_INPUT_SCRIPT");
+        const char *sim = port_config_host_getenv("HALO3_SIM");
+        if ((headless != 0 && same_text(headless, "1")) ||
+            (window != 0 && same_text(window, "0")) ||
+            (script != 0 && script[0] != 0) ||
+            (sim != 0 && sim[0] != 0))
+            return 0;
+
+        char seen[64];
+        unsigned int size = 0;
+        if (port_storage_data_read("release_notes_seen.txt", seen, sizeof(seen) - 1, &size) == 0) {
+            while (size > 0 && (seen[size - 1] == '\n' || seen[size - 1] == '\r' || seen[size - 1] == ' '))
+                size--;
+            seen[size] = 0;
+            if (same_text(seen, PORT_RELEASE_VERSION))
+                return 0;
+        }
+    }
+
+    if (title_out != 0 && title_cap > 0)
+        copy(title_out, title_cap, PORT_RELEASE_MOTD_HEADER);
+    if (message_out != 0 && message_cap > 0)
+        copy(message_out, message_cap, PORT_RELEASE_MOTD_SUBTITLE);
+    return 1;
+}
+
+PORT_MS_ABI void port_release_toast_mark_seen(void)
+{
+    const char *version = PORT_RELEASE_VERSION;
+    unsigned int vlen = 0;
+    while (version[vlen] != 0)
+        vlen++;
+    port_storage_data_write("release_notes_seen.txt", version, vlen);
 }
 
 PORT_MS_ABI int port_settings_bind(int action, int slot, int code)

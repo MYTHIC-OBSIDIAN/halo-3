@@ -41,7 +41,7 @@ void *rasterizer_texture_lock_bits(D3DTexture **texture_slot, int overwrite, lon
   bool valid = (slot == 0 || slot == -1) ? false : true;
   _D3DLOCKED_RECT locked;
   if (valid) {
-    texture = (D3DTexture *)(unsigned __int64)(unsigned long)slot;
+    texture = (D3DTexture *)port_tag_decode((unsigned int)slot);
   }
 #else
   ptrdiff_t slot = (ptrdiff_t)*texture_slot;

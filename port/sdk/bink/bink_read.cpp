@@ -68,7 +68,7 @@ void bink_set_error_string(const char *text);
 void BinkGetFrameBuffersInfo(bink_read_state *bink, s_bink_frame_buffers *buffers);
 void endframe(bink_read_state *state, unsigned int frame);
 int bink_get_priority_sound(int *callback, unsigned int priority);
-void bink_sound_callback(int context, unsigned int value);
+void bink_sound_callback(char *context, unsigned int value);
 s_callback_thread *RADCB_allocate_handler(int rate);
 void RADCB_suspend_callback(s_callback_thread *thread, s_registered_callback *registration);
 void RADCB_resume_callback(s_callback_thread *thread, s_registered_callback *registration);
@@ -83,7 +83,7 @@ binkread_sound_system_state g_bink_sound_system;
 // @address 0x11db80c g_bink_io_thread
 int g_bink_io_thread;
 // @address 0x11db810 g_bink_sound_thread
-long g_bink_sound_thread;
+decltype(g_bink_sound_thread) g_bink_sound_thread;
 }
 
 // @address 0x11db820 g_bink_sound_track_list
@@ -869,7 +869,7 @@ extern "C" bink_read_state *BinkOpen(const void *data, unsigned long flags)
             thread = RADCB_allocate_handler(-13);
             if (thread)
                 RADCB_resume_handler(thread);
-            g_bink_sound_thread = (long)(size_t)thread;
+            g_bink_sound_thread = (decltype(g_bink_sound_thread))(size_t)thread;
         }
         if (thread) {
             RADCB_register_callback(thread, sound_registration(bink), (void (*)(void *))bink_get_priority_sound,

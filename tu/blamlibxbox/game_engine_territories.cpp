@@ -83,15 +83,15 @@ public:
 
 struct territories_global_definition { char prefix[0x1a0]; long globals_index; };
 
-struct territories_globals_tag { char prefix[0x10]; struct territories_globals_runtime *runtime; };
+struct territories_globals_tag { char prefix[0x10]; TAG_POINTER(struct territories_globals_runtime) runtime; };
 
-struct territories_globals_runtime { char prefix[0x118]; struct territories_multiplayer_globals *multiplayer; };
+struct territories_globals_runtime { char prefix[0x118]; TAG_POINTER(struct territories_multiplayer_globals) multiplayer; };
 
 struct territories_multiplayer_globals { char prefix[0x180]; float territory_navpoint_offset; };
 
 struct territories_game_object_references { s_tag_reference references[6]; };
 
-struct territories_scenario_definition { char prefix[0x10]; territories_game_object_references *references; };
+struct territories_scenario_definition { char prefix[0x10]; TAG_POINTER(territories_game_object_references) references; };
 
 namespace {
 static __forceinline bool base_allow_weapon_pickup(long player_index, long object_index)

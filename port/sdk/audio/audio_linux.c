@@ -51,9 +51,13 @@ static void (*g_drain_main)(void);
 
 void * PORT_MS_ABI port_audio_thread_boost(void)
 {
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#else
     if (setpriority(PRIO_PROCESS, 0, -10) != 0) {
         // Best-effort: unprivileged processes without CAP_SYS_NICE / RLIMIT_NICE ignore this safely.
     }
+#endif
     return 0;
 }
 
@@ -68,7 +72,9 @@ static void wake_init_once(void)
 {
     pthread_condattr_t attr;
     pthread_condattr_init(&attr);
+#ifndef __APPLE__
     pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
     pthread_cond_init(&g_wake_cv, &attr);
     pthread_condattr_destroy(&attr);
 }
@@ -98,7 +104,11 @@ void port_audio_host_wake_wait(unsigned seq, unsigned timeout_ms)
 {
     pthread_once(&g_wake_once, wake_init_once);
     struct timespec ts;
+#ifdef __APPLE__
+    clock_gettime(CLOCK_REALTIME, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     ts.tv_sec += (time_t)(timeout_ms / 1000u);
     ts.tv_nsec += (long)(timeout_ms % 1000u) * 1000000L;
     if (ts.tv_nsec >= 1000000000L) {
@@ -164,6 +174,7 @@ void port_audio_host_file_update_header(void *file, const void *header, unsigned
 
 void port_audio_host_file_close(void *file) { fclose((FILE *)file); }
 
+#if !defined(__ANDROID__) && !defined(__APPLE__)
 // ---- PulseAudio (simple API) ----
 
 typedef struct {
@@ -231,7 +242,7 @@ static int open_pulse(unsigned channels, port_audio_sink *sink)
     g_pulse.channels = channels;
     sink->name = "pulse";
     sink->channels = channels;
-    sink->exact = 0;
+    sink->feed = port_audio_padded;
     sink->write = pulse_write;
     sink->close = pulse_close;
     return 1;
@@ -304,7 +315,7 @@ static int open_alsa(unsigned channels, port_audio_sink *sink)
     g_alsa.channels = channels;
     sink->name = "alsa";
     sink->channels = channels;
-    sink->exact = 0;
+    sink->feed = port_audio_padded;
     sink->write = alsa_write;
     sink->close = alsa_close;
     return 1;
@@ -414,7 +425,7 @@ static int open_pipe(unsigned channels, port_audio_sink *sink)
     }
     sink->name = "pipe";
     sink->channels = channels;
-    sink->exact = 0;
+    sink->feed = port_audio_padded;
     sink->write = pipe_write;
     sink->close = pipe_close;
     return 1;
@@ -433,3 +444,4 @@ int port_audio_host_open(const char *forced, unsigned channels, port_audio_sink 
     }
     return open_pulse(channels, sink) || open_alsa(channels, sink) || open_pipe(channels, sink);
 }
+#endif

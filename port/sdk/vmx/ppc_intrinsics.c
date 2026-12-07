@@ -1,13 +1,10 @@
 // port/sdk/vmx: the XDK's PowerPC intrinsics that are not vector operations, plus per-thread storage for the
 // /QVMXReserve register file (__VMXGetReg / __VMXSetReg) and LIBCMT _blkmov.
 #define PORT_PPC_INTRINSICS_IMPL 1
+#include "../runtime/port_cpu.h"
 #include "../runtime/port_runtime.h"
 
-// The barriers map to the x86 ordering that gives what they give (x86 is TSO: loads are not reordered with loads, nor
-// stores with stores, nor a store with an earlier load). sync orders everything, a store before a later load included:
-// a full fence (mfence). lwsync orders all but a store before a later load, and eieio orders stores: TSO already does,
-// so they only keep the compiler from moving accesses across them (the mfence they cost before was 2% of the main
-// thread, from Havok's and the game's lock-free code).
+// sync orders all memory accesses. lwsync and eieio use the host's memory ordering.
 void PORT_MS_ABI __emit(unsigned int opcode)
 {
     switch (opcode) {
@@ -15,11 +12,13 @@ void PORT_MS_ABI __emit(unsigned int opcode)
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         return;
     case 0x7c2004ac: // lwsync
+        port_cpu_lwsync();
+        return;
     case 0x7c0006ac: // eieio
-        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        port_cpu_eieio();
         return;
     case 0x7ffffb78: // or r31,r31,r31: YieldProcessor(), a low-priority hint
-        __builtin_ia32_pause();
+        port_cpu_relax();
         return;
     default:
         port_write_error("port: __emit of an unknown PowerPC instruction\n");
@@ -28,7 +27,15 @@ void PORT_MS_ABI __emit(unsigned int opcode)
 }
 
 // Scalar PowerPC instructions the XDK exposes as functions.
+#if defined(__aarch64__)
+unsigned int port_ppc_count_leading_zeros(unsigned int value) __asm__(PORT_ASM_NAME("_CountLeadingZeros"));
+unsigned int port_ppc_count_leading_zeros(unsigned int value)
+{
+    return value == 0 ? 32 : (unsigned int)__builtin_clz(value);
+}
+#else
 unsigned int PORT_MS_ABI _CountLeadingZeros(long value) { return value == 0 ? 32 : (unsigned int)__builtin_clz((unsigned int)value); }
+#endif
 void PORT_MS_ABI __dcbt(int offset, const void *base) { (void)offset; (void)base; }   // cache-line touch: a hint
 void PORT_MS_ABI __dcbst(int offset, const void *base) { (void)offset; (void)base; }  // cache-line store: coherent here
 void PORT_MS_ABI __dcbf(int offset, const void *base) { (void)offset; (void)base; }   // cache-line flush: coherent here
@@ -37,7 +44,7 @@ int PORT_MS_ABI __IsIntConst(int value) { (void)value; return 0; }              
 // lwbrx: a little-endian word, which is a plain load on a little-endian host.
 unsigned long PORT_MS_ABI __loadwordbytereverse(int offset, const void *base)
 {
-    unsigned long value;
+    unsigned int value;
     __builtin_memcpy(&value, (const char *)base + offset, sizeof(value));
     return value;
 }
@@ -47,7 +54,7 @@ unsigned long PORT_MS_ABI __loadwordbytereverse(int offset, const void *base)
 void PORT_MS_ABI __storewordupdate(unsigned long value, int offset, void *base)
 {
     if (base != 0)
-        __builtin_memcpy((char *)base + offset, &value, sizeof(value));
+        __builtin_memcpy((char *)base + offset, &value, sizeof(unsigned int));
 }
 
 // fcfid / fctidz / fctiwz / stfiwx move 64-bit or 32-bit integers through a floating-point register's bit pattern.
@@ -104,8 +111,10 @@ void *PORT_MS_ABI _blkmov(void *dst, const void *src, unsigned int size)
 // Per-thread bank of 128 x 16-byte VMX registers for /QVMXReserve (__VMXGetReg / __VMXSetReg in Havok).
 #if defined(_WIN32)
 static __declspec(thread) unsigned char port_tls_vmx_regs[128 * 16 + 16];
+#elif defined(__ELF__) && !defined(__ANDROID__)
+__thread __attribute__((aligned(16), tls_model("initial-exec"))) unsigned char port_tls_vmx_regs[128 * 16];
 #else
-static __thread __attribute__((aligned(16))) unsigned char port_tls_vmx_regs[128 * 16];
+__thread __attribute__((aligned(16))) unsigned char port_tls_vmx_regs[128 * 16];
 #endif
 
 void *PORT_MS_ABI port_vmx_reg_bank(void)

@@ -55,6 +55,16 @@ void port_physical_released(void *address);
 // success; a host without a source reports it and stops (there is no safe fallback for key material).
 int port_host_random(void *buffer, unsigned long size);
 
+// Live shader-pack status and toggle hooks registered by the GPU backend for Start Menu -> Settings -> Graphics.
+typedef int (*port_shader_pack_info_fn)(unsigned int *active_slot, int *alt_ready, int *primary_is_performance);
+typedef int (*port_shader_pack_toggle_fn)(void);
+void port_settings_register_shader_pack(port_shader_pack_info_fn info, port_shader_pack_toggle_fn toggle);
+
+// Optional HD map icon override loader: checks <HALO3_DATA>/hd_map_icons/<stem>.jpg (then .png) for a retail .blf
+// banner path (maps/images/<stem>.blf or dlc_cache/.../<stem>.blf). Returns 1 and heap buffer on hit, 0 on miss.
+int PORT_MS_ABI port_hd_map_icon_read(const char *blf_path, void **out_data, unsigned int *out_size);
+void PORT_MS_ABI port_hd_map_icon_free(void *data);
+
 #ifdef __cplusplus
 }
 #endif

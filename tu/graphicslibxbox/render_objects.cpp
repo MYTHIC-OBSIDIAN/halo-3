@@ -149,6 +149,9 @@
 #include "render/shader_extern_info_types.h"
 #include "rasterizer/rasterizer_global_definitions.h"
 #include "game/game_globals.h"
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" void port_vk_apply_antialiasing(int x0, int y0, int x1, int y1);
+#endif
 #include "rasterizer/rasterizer_state_globals.h"
 #include "render/water_renderer.h"
 #include "sky_atm/atmosphere_fog_interface.h"
@@ -2413,8 +2416,16 @@ void c_player_view::render()
         rasterizer_set_global_shader_parameter(45);
         effect_update_camera(this);
         if (render_objects_allow_ui())
+        {
             screen_postprocess_render_view(&camera_settings->values, get_rasterizer_camera(), &screen_effect, antialiasing_mode,
                 &observer_flags, view_index);
+#if !defined(_XBOX) || defined(__clang__)
+            {
+                const rectangle2d &aa_bounds = get_rasterizer_camera()->window_pixel_bounds;
+                port_vk_apply_antialiasing(aa_bounds.x0, aa_bounds.y0, aa_bounds.x1, aa_bounds.y1);
+            }
+#endif
+        }
     }
     if (render_objects_allow_ui())
     {

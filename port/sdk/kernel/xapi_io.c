@@ -12,6 +12,7 @@
 // InternalHigh hold the status and byte count, as the Xbox kernel leaves them. Every alertable wait the game makes
 // is a SleepEx (its WaitForSingleObjectEx calls are not alertable), so SleepEx is where completions are delivered.
 // Reads and writes of a cache-file header pass through the map swap hooks (map_swap.h) inside the host transfer.
+#include "../runtime/port_cpu.h"
 #include "xapi_io.h"
 
 typedef unsigned int port_dword;
@@ -55,7 +56,7 @@ static volatile char port_apc_busy;
 static void port_apc_lock(void)
 {
     while (__atomic_test_and_set(&port_apc_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void port_apc_unlock(void) { __atomic_clear(&port_apc_busy, __ATOMIC_RELEASE); }
 

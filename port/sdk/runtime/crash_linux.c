@@ -13,13 +13,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
+#include <dlfcn.h>
 
 static void port_write_hex(unsigned long value)
 {
-    char text[11] = "0x00000000";
-    for (int i = 9; i >= 2; i--, value >>= 4)
+    char text[3 + sizeof(value) * 2] = "0x";
+    for (int i = sizeof(text) - 2; i >= 2; i--, value >>= 4)
         text[i] = "0123456789abcdef"[value & 15];
     port_write_error(text);
 }
@@ -27,15 +32,55 @@ static void port_write_hex(unsigned long value)
 // A frame is followed only while its two words are mapped: mincore fails with ENOMEM on an unmapped page.
 static int port_readable(const void *address)
 {
+#ifdef __APPLE__
+    char resident;
+#else
     unsigned char resident;
-    void *page = (void *)((unsigned long)address & ~0xffful);
-    return mincore(page, 4096, &resident) == 0;
+#endif
+    unsigned long page_size = (unsigned long)getpagesize();
+    void *page = (void *)((unsigned long)address & ~(page_size - 1));
+    return mincore(page, page_size, &resident) == 0;
 }
 
+static unsigned long port_image_base;
+
+#if defined(__aarch64__)
+
+#ifdef __APPLE__
+#define PORT_ARM_PC(uc) ((uc)->uc_mcontext->__ss.__pc)
+#define PORT_ARM_SP(uc) ((uc)->uc_mcontext->__ss.__sp)
+#define PORT_ARM_FP(uc) ((uc)->uc_mcontext->__ss.__fp)
+#define PORT_ARM_LR(uc) ((uc)->uc_mcontext->__ss.__lr)
+#else
+#define PORT_ARM_PC(uc) ((uc)->uc_mcontext.pc)
+#define PORT_ARM_SP(uc) ((uc)->uc_mcontext.sp)
+#define PORT_ARM_FP(uc) ((uc)->uc_mcontext.regs[29])
+#define PORT_ARM_LR(uc) ((uc)->uc_mcontext.regs[30])
+#endif
+
+static void port_write_arm64_registers(const ucontext_t *uc)
+{
+    // The game and NDK compilers lay out their saved frame registers
+    // differently. Use the signal context for a reliable initial report.
+    port_write_error("port: PC ");
+    port_write_hex(PORT_ARM_PC(uc));
+    port_write_error(", SP ");
+    port_write_hex(PORT_ARM_SP(uc));
+    port_write_error(", X29 ");
+    port_write_hex(PORT_ARM_FP(uc));
+    port_write_error(", LR ");
+    port_write_hex(PORT_ARM_LR(uc));
+    port_write_error(", image base ");
+    port_write_hex(port_image_base);
+    port_write_error("\n");
+}
+#else
 static void port_write_frames(unsigned long eip, unsigned long ebp)
 {
     port_write_error("port: at ");
     port_write_hex(eip);
+    port_write_error(", image base ");
+    port_write_hex(port_image_base);
     port_write_error(", frames:");
     unsigned long *frame = (unsigned long *)ebp;
     for (int depth = 0; depth < 24 && frame != 0 && ((unsigned long)frame & 3) == 0 && port_readable(frame)
@@ -46,8 +91,12 @@ static void port_write_frames(unsigned long eip, unsigned long ebp)
     }
     port_write_error("\n");
 }
+#endif
 
-#ifdef __x86_64__
+#if defined(__aarch64__)
+#define PORT_CONTEXT_SP(uc) PORT_ARM_SP(uc)
+#else
+#if defined(__x86_64__)
 #define PORT_REG_IP REG_RIP
 #define PORT_REG_BP REG_RBP
 #define PORT_REG_SP REG_RSP
@@ -55,6 +104,10 @@ static void port_write_frames(unsigned long eip, unsigned long ebp)
 #define PORT_REG_IP REG_EIP
 #define PORT_REG_BP REG_EBP
 #define PORT_REG_SP REG_ESP
+#endif
+#define PORT_CONTEXT_IP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_IP])
+#define PORT_CONTEXT_BP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_BP])
+#define PORT_CONTEXT_SP(uc) ((uc)->uc_mcontext.gregs[PORT_REG_SP])
 #endif
 
 static void port_crash_handler(int signal_number, siginfo_t *info, void *context)
@@ -68,10 +121,14 @@ static void port_crash_handler(int signal_number, siginfo_t *info, void *context
     port_write_error(" at address ");
     port_write_hex((unsigned long)info->si_addr);
     port_write_error("\n");
-    port_write_frames((unsigned long)uc->uc_mcontext.gregs[PORT_REG_IP], (unsigned long)uc->uc_mcontext.gregs[PORT_REG_BP]);
+#if defined(__aarch64__)
+    port_write_arm64_registers(uc);
+#else
+    port_write_frames((unsigned long)PORT_CONTEXT_IP(uc), (unsigned long)PORT_CONTEXT_BP(uc));
+#endif
     // the words at the stack pointer: a call through a bad pointer leaves its caller's return address on top, where
     // the frame chain (EBP/RBP) has nothing to show
-    unsigned long *stack = (unsigned long *)uc->uc_mcontext.gregs[PORT_REG_SP];
+    unsigned long *stack = (unsigned long *)PORT_CONTEXT_SP(uc);
     port_write_error("port: stack:");
     for (int i = 0; i < 16 && port_readable(stack + i); i++) {
         port_write_error(" ");
@@ -89,7 +146,11 @@ static void port_sample_handler(int signal_number, siginfo_t *info, void *contex
 {
     (void)signal_number; (void)info;
     const ucontext_t *uc = (const ucontext_t *)context;
-    port_write_frames((unsigned long)uc->uc_mcontext.gregs[PORT_REG_IP], (unsigned long)uc->uc_mcontext.gregs[PORT_REG_BP]);
+#if defined(__aarch64__)
+    port_write_arm64_registers(uc);
+#else
+    port_write_frames((unsigned long)PORT_CONTEXT_IP(uc), (unsigned long)PORT_CONTEXT_BP(uc));
+#endif
 }
 
 static void *port_watchdog(void *parameter)
@@ -117,9 +178,12 @@ static void port_on_signal(int signal_number, void (*handler)(int, siginfo_t *, 
 
 void port_install_crash_handler(void)
 {
+    Dl_info image;
+    if (dladdr((const void *)port_install_crash_handler, &image))
+        port_image_base = (unsigned long)image.dli_fbase;
     // An alternate signal stack, so a stack overflow is reported too.
     static unsigned char alternate_stack[64 * 1024];
-    stack_t stack = {alternate_stack, 0, sizeof(alternate_stack)};
+    stack_t stack = {.ss_sp = alternate_stack, .ss_size = sizeof(alternate_stack)};
     sigaltstack(&stack, 0);
     port_on_signal(SIGSEGV, port_crash_handler);
     port_on_signal(SIGBUS, port_crash_handler);
@@ -143,8 +207,9 @@ void port_set_page_access(void *address, unsigned long size, int accessible)
 void port_set_page_protection(void *address, unsigned long size, int access)
 {
     // mprotect takes whole pages: round the range out.
-    unsigned long first = (unsigned long)address & ~0xffful;
-    unsigned long end = ((unsigned long)address + size + 0xfff) & ~0xffful;
+    unsigned long mask = (unsigned long)getpagesize() - 1;
+    unsigned long first = (unsigned long)address & ~mask;
+    unsigned long end = ((unsigned long)address + size + mask) & ~mask;
     int protect = access == PORT_ACCESS_NONE ? PROT_NONE : access == PORT_ACCESS_READ ? PROT_READ : PROT_READ | PROT_WRITE;
     mprotect((void *)first, end - first, protect);
 }

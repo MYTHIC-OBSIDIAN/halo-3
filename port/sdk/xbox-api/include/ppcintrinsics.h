@@ -37,7 +37,9 @@ double __fctidz(double fParam);
 double __fcfid(double i64Param);
 void __stfiwx(double fParam, int offset, void *base);
 
+#if !defined(__aarch64__)
 unsigned int _CountLeadingZeros(long val);
+#endif
 
 // The 64-bit time base register.
 unsigned __int64 __mftb();

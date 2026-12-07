@@ -164,9 +164,16 @@ static __forceinline void gui_custom_bitmap_widget_add_reference(int handle)
     internal_critical_section_leave(20);
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+namespace { void gui_custom_bitmap_widget_hd_forget(const void *widget); }
+#endif
+
 // @address 0x491f30 ?dispose@c_gui_custom_bitmap_widget@@UAAXXZ
 void c_gui_custom_bitmap_widget::dispose()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    gui_custom_bitmap_widget_hd_forget(this);
+#endif
     c_gui_widget::dispose();
     reset();
 }
@@ -330,18 +337,83 @@ void c_gui_custom_bitmap_widget::assemble_render_data(s_gui_widget_render_data *
     static_cast<s_gui_bitmap_widget_render_data *>(render_data)->custom_storage_index = m_storage_index;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int port_config_hd_text(void);
+namespace {
+struct s_widget_hd_entry { const void *widget; int hd_state; };
+constexpr int k_widget_hd_cap = 64;
+s_widget_hd_entry g_widget_hd_entries[k_widget_hd_cap];
+int g_widget_hd_next = 0;
+
+void gui_custom_bitmap_widget_hd_record(const void *widget)
+{
+    const int cur = port_config_hd_text() != 0 ? 1 : 0;
+    int free_slot = -1;
+    for (int i = 0; i < k_widget_hd_cap; i++) {
+        if (g_widget_hd_entries[i].widget == widget) {
+            g_widget_hd_entries[i].hd_state = cur;
+            return;
+        }
+        if (free_slot < 0 && g_widget_hd_entries[i].widget == 0)
+            free_slot = i;
+    }
+    const int slot = free_slot >= 0 ? free_slot : g_widget_hd_next;
+    g_widget_hd_entries[slot].widget = widget;
+    g_widget_hd_entries[slot].hd_state = cur;
+    if (free_slot < 0)
+        g_widget_hd_next = (g_widget_hd_next + 1) & (k_widget_hd_cap - 1);
+}
+
+void gui_custom_bitmap_widget_hd_forget(const void *widget)
+{
+    for (int i = 0; i < k_widget_hd_cap; i++) {
+        if (g_widget_hd_entries[i].widget == widget) {
+            g_widget_hd_entries[i].widget = 0;
+            g_widget_hd_entries[i].hd_state = 0;
+            return;
+        }
+    }
+}
+
+bool gui_custom_bitmap_widget_hd_toggled(const void *widget)
+{
+    const int cur = port_config_hd_text() != 0 ? 1 : 0;
+    for (int i = 0; i < k_widget_hd_cap; i++) {
+        if (g_widget_hd_entries[i].widget == widget) {
+            if (g_widget_hd_entries[i].hd_state != cur) {
+                g_widget_hd_entries[i].hd_state = cur;
+                return true;
+            }
+            return false;
+        }
+    }
+    gui_custom_bitmap_widget_hd_record(widget);
+    return false;
+}
+}
+#endif
+
 // @address 0x492118 ?update@c_gui_custom_bitmap_widget@@UAAXK@Z
 void c_gui_custom_bitmap_widget::update(unsigned long current_milliseconds)
 {
     c_gui_widget::update(current_milliseconds);
     if (bitmap_index == -1)
     {
+#if !defined(_XBOX) || defined(__clang__)
+        if (m_loaded_map_image[0] != '\0' && m_map_image[0] != '\0' && gui_custom_bitmap_widget_hd_toggled(this))
+        {
+            m_loaded_map_image[0] = '\0';
+        }
+#endif
         if (strncmp(m_map_image, m_loaded_map_image, sizeof(m_map_image)) != 0)
         {
             reset();
             strncpy(m_loaded_map_image, m_map_image, sizeof(m_loaded_map_image));
             if (m_loaded_map_image[0] != '\0')
             {
+#if !defined(_XBOX) || defined(__clang__)
+                gui_custom_bitmap_widget_hd_record(this);
+#endif
                 long width;
                 long height;
                 if (get_dimensions(&width, &height))

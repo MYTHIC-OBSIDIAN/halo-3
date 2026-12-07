@@ -7,7 +7,9 @@
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/resource.h>
+#ifndef __APPLE__
 #include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -89,7 +91,11 @@ void port_gpu_thread_set_low_priority(void)
     struct sched_param sp = { 0 };
     pthread_setschedparam(pthread_self(), SCHED_BATCH, &sp);
 #endif
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#else
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#endif
 }
 
 unsigned int port_gpu_cpu_count(void)

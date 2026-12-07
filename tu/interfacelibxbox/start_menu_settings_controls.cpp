@@ -40,6 +40,18 @@
 #include <new>
 #include "main/game_preferences_types.h"
 #include "main/thread_globals_lock_inlines.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_start_menu_settings.h"
+#include "text/ascii_wchar_conversion.h"
+#include "interface/c_gui_text_widget.h"
+#include "interface/c_gui_group_widget.h"
+#include "interface/c_gui_bitmap_widget.h"
+#include "interface/gui_widget_tree.h"
+#include "interface/list_widget_definition.h"
+#include "interface/group_widget_definition.h"
+#include "interface/bitmap_widget_definition.h"
+extern const s_tag_block *port_get_screen_widget_groups(long name);
+#endif
 
 
 // String ids of the settings panes' list items (cache string table, set 0 and set 1).
@@ -65,6 +77,86 @@ enum
     _string_id_voice_guide_mismatch_muted = 0x101f3,
     _string_id_voice_guide_mismatch_proximity = 0x101f4,
 };
+
+#if !defined(_XBOX) || defined(__clang__)
+static int pc_controls_kbm_category()
+{
+    int count = 0;
+    const port_settings_category *categories = port_settings_categories(&count);
+    for (int i = 0; i < count; ++i)
+        if (categories[i].has_bindings)
+            return i;
+    return -1;
+}
+
+// Appends Controller Rumble (live toggle) and Mouse & Keyboard (submenu link, like Flying Camera)
+// to the Game Controls list datasource.
+class c_pc_start_menu_controls_data : public c_gui_tag_datasource
+{
+public:
+    explicit c_pc_start_menu_controls_data(const c_gui_tag_datasource &source) :
+        c_gui_tag_datasource(source),
+        m_native_count(c_gui_tag_datasource::get_current_item_count_internal()),
+        m_display_group(NONE),
+        m_kbm_category(pc_controls_kbm_category())
+    {
+        for (long i = 0; i < m_native_count; ++i)
+        {
+            long name = NONE;
+            if (c_gui_tag_datasource::get_string_id_value(i, _string_id_name, &name) &&
+                name == _string_id_look_inversion)
+                c_gui_tag_datasource::get_string_id_value(i, k_display_group_column, &m_display_group);
+        }
+    }
+
+    virtual long get_current_item_count_internal()
+    {
+        return m_native_count + 1 + (m_kbm_category >= 0 ? 1 : 0);
+    }
+
+    virtual bool get_string_id_value(long element, long column, long *value)
+    {
+        if (element < m_native_count)
+            return c_gui_tag_datasource::get_string_id_value(element, column, value);
+        if (element >= get_current_item_count_internal())
+            return false;
+        const long extra = element - m_native_count;
+        if (extra == 0)
+        {
+            if (column == _string_id_name || column == _start_menu_string_display_name)
+                *value = PORT_CONTROLS_RUMBLE_TITLE_ID;
+            else if (column == k_display_group_column && m_display_group != NONE)
+                *value = m_display_group;
+            else if (column == _start_menu_string_description)
+                *value = PORT_CONTROLS_RUMBLE_HINT_ID;
+            else
+                return false;
+            return true;
+        }
+        if (extra == 1 && m_kbm_category >= 0)
+        {
+            if (column == _string_id_name || column == _start_menu_string_display_name)
+                *value = PORT_SETTINGS_TITLE_ID + m_kbm_category;
+            else if (column == _start_menu_string_screen_name)
+                *value = PORT_SETTINGS_PANE_ID + m_kbm_category;
+            else if (column == k_display_group_column && m_display_group != NONE)
+                *value = m_display_group;
+            else if (column == _start_menu_string_description)
+                *value = PORT_SETTINGS_HINT_ID + m_kbm_category;
+            else
+                return false;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    enum { k_display_group_column = 0x10012 };
+    long m_native_count;
+    long m_display_group;
+    int m_kbm_category;
+};
+#endif
 
 typedef bool (*t_magic_string_callback)(void *context, wchar_t *output, long capacity);
 
@@ -102,6 +194,13 @@ bool c_settings_controls_sidebar_items_datasource::get_string_id_value(long elem
         c_gui_data *base = this->get_base_datasource();
         if (base->get_string_id_value(element, _string_id_name, &name))
         {
+#if !defined(_XBOX) || defined(__clang__)
+            if (name == PORT_CONTROLS_RUMBLE_TITLE_ID)
+            {
+                *value = port_settings_controller_rumble_enabled() ? PORT_CONTROLS_RUMBLE_ON_ID : PORT_CONTROLS_RUMBLE_OFF_ID;
+                return true;
+            }
+#endif
             c_gui_data *data = start_menu_settings_find_data(this->screen, (int)name, 0);
             if (data)
             {
@@ -430,6 +529,58 @@ void c_settings_controls_sidebar_items_datasource::get_column_names(long *const 
     ++*column_count;
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static void pc_controls_add_scroll_indicators(c_gui_list_widget *list)
+{
+    // The Emblem picker has Start Menu's vertical scroll arrow art and animations.
+    const s_tag_block *groups = port_get_screen_widget_groups(_start_menu_string_start_menu_settings_appearance_emblem);
+    if (!groups)
+        return;
+    const s_group_widget_block *group = static_cast<const s_group_widget_block *>((void *)groups->address);
+    for (long i = 0; i < groups->count; ++i)
+    {
+        const s_group_widget_definition *definition = &group[i].definition;
+        if (!definition->list_widgets.count && group[i].group_widget_template.index != NONE)
+            definition = TAG_GET('grup', s_group_widget_definition, group[i].group_widget_template.index);
+        const s_list_widget_block *blocks = static_cast<const s_list_widget_block *>((void *)definition->list_widgets.address);
+        for (long j = 0; j < definition->list_widgets.count; ++j)
+        {
+            const s_list_widget_definition *donor = &blocks[j].definition;
+            if (donor->previous.index == NONE && blocks[j].list_widget_template.index != NONE)
+                donor = TAG_GET('lst3', s_list_widget_definition, blocks[j].list_widget_template.index);
+            if (donor->previous.index == NONE || donor->next.index == NONE)
+                continue;
+            list->m_definition.more_items_preceeding_bitmap_index = donor->previous.index;
+            list->m_definition.more_items_following_bitmap_index = donor->next.index;
+            list->create_and_add_additional_items_indicators_bitmaps();
+            for (c_gui_widget *item = list->get_children(); item; item = item->get_next())
+            {
+                if (item->get_type() != _gui_list_item_widget)
+                    continue;
+                const long index = static_cast<c_gui_list_item_widget *>(item)->get_list_item_index();
+                c_gui_bitmap_widget *indicator = index == 0 ? list->get_more_items_preceeding_indicator() :
+                    index == list->get_item_count(false) - 1 ? list->get_more_items_following_indicator() : 0;
+                c_gui_widget *bar = gui_widget_find_child_by_name(item, _gui_bitmap_widget);
+                if (!bar || !indicator)
+                    continue;
+                s_runtime_core_widget_definition *core = indicator->get_core_definition();
+                const real_rectangle2d &row = bar->get_core_definition()->authored_bounds;
+                real_rectangle2d &bounds = core->authored_bounds;
+                const float width = bounds.x1 - bounds.x0, height = bounds.y1 - bounds.y0;
+                bounds.x0 = row.x1 + width * 0.25f;
+                bounds.y0 = (row.y0 + row.y1 - height) * 0.5f;
+                bounds.x1 = bounds.x0 + width;
+                bounds.y1 = bounds.y0 + height;
+                core->current_bounds = bounds;
+                scale_and_position_rectangle_for_display_resolution(_gui_bitmap_widget, &core->current_bounds,
+                    static_cast<e_widget_anchoring>(core->unknown));
+            }
+            return;
+        }
+    }
+}
+#endif
+
 // @address 0x4b9600 ?initialize_datasource@c_start_menu_settings_controls@@UAAXXZ
 void c_start_menu_settings_controls::initialize_datasource()
 {
@@ -441,6 +592,18 @@ void c_start_menu_settings_controls::initialize_datasource()
         c_gui_data *widget = (c_gui_data *)get_data(_start_menu_string_start_menu_game_items, &index);
         if (widget != 0)
         {
+#if !defined(_XBOX) || defined(__clang__)
+            c_gui_tag_datasource *tag = static_cast<c_gui_tag_datasource *>(widget);
+            void *pc_memory = user_interface_malloc_tracked(sizeof(c_pc_start_menu_controls_data), 0, 0);
+            if (pc_memory != 0)
+            {
+                m_datasource[index] = new (pc_memory) c_pc_start_menu_controls_data(*tag);
+                tag->dispose();
+                tag->~c_gui_tag_datasource();
+                user_interface_free(tag);
+                widget = m_datasource[index];
+            }
+#endif
             void *memory = user_interface_malloc_tracked(sizeof(c_settings_controls_sidebar_items_datasource), 0, 0);
             if (memory != 0)
             {
@@ -451,6 +614,11 @@ void c_start_menu_settings_controls::initialize_datasource()
                 {
                     m_datasource[m_datasource_count] = datasource;
                     m_datasource_count++;
+#if !defined(_XBOX) || defined(__clang__)
+                    c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
+                    if (list && datasource->get_current_item_count() > list->get_item_count(false))
+                        pc_controls_add_scroll_indicators(list);
+#endif
                     return;
                 }
                 datasource->~c_settings_controls_sidebar_items_datasource();
@@ -459,6 +627,69 @@ void c_start_menu_settings_controls::initialize_datasource()
         }
     }
 }
+
+#if !defined(_XBOX) || defined(__clang__)
+bool c_start_menu_settings_controls::get_string_by_string_id(long id, c_static_wchar_string<1024> *text)
+{
+    const char *label = 0;
+    if (id == PORT_CONTROLS_RUMBLE_TITLE_ID)
+        label = "CONTROLLER RUMBLE";
+    else if (id == PORT_CONTROLS_RUMBLE_ON_ID)
+        label = "ON";
+    else if (id == PORT_CONTROLS_RUMBLE_OFF_ID)
+        label = "OFF";
+    else if (id == PORT_CONTROLS_RUMBLE_HINT_ID)
+        label = port_settings_controller_rumble_locked()
+            ? "Enables or disables vibration on all connected controllers. Locked by HALO3_CONTROLLER_RUMBLE."
+            : "Enables or disables vibration on all connected controllers.";
+    else if (id >= PORT_SETTINGS_TITLE_ID)
+    {
+        int count = 0;
+        const port_settings_category *categories = port_settings_categories(&count);
+        const bool hint = id >= PORT_SETTINGS_HINT_ID;
+        const long category = id - (hint ? PORT_SETTINGS_HINT_ID : PORT_SETTINGS_TITLE_ID);
+        if (category >= 0 && category < count)
+            label = hint ? categories[category].hint
+                         : (categories[category].has_bindings ? "MOUSE & KEYBOARD" : categories[category].title);
+    }
+    if (label != 0)
+    {
+        ascii_string_to_wchar_string(label, text->m_string, 1024, 0);
+        return true;
+    }
+    return c_gui_screen_widget::get_string_by_string_id(id, text);
+}
+
+void c_start_menu_settings_controls::update(unsigned long current_milliseconds)
+{
+    c_start_menu_pane_screen_widget::update(current_milliseconds);
+    c_gui_list_widget *list = get_child_list_widget(_start_menu_string_start_menu_items);
+    c_gui_group_widget *group = m_current_display_group_widgets[_display_group_type_group];
+    long hint = NONE;
+    if (list && group && list->get_data() &&
+        list->get_data()->get_string_id_value(list->get_focused_element_handle(), _start_menu_string_description, &hint) &&
+        (hint == PORT_CONTROLS_RUMBLE_HINT_ID || hint >= PORT_SETTINGS_HINT_ID))
+    {
+        c_gui_text_widget *description = static_cast<c_gui_text_widget *>(gui_widget_find_child_by_name(group, _gui_text_widget));
+        if (description)
+            description->set_text_from_string_id(this, hint);
+    }
+}
+
+bool c_start_menu_settings_controls::handle_list_item_chosen(
+    const c_controller_input_message *message, long list, c_gui_list_item_widget *item, c_gui_data *data)
+{
+    long choice = NONE;
+    if (list == _start_menu_string_start_menu_items && data &&
+        data->get_string_id_value(item->get_element_handle(), _string_id_name, &choice) &&
+        choice == PORT_CONTROLS_RUMBLE_TITLE_ID)
+    {
+        port_settings_toggle_controller_rumble();
+        return true;
+    }
+    return c_start_menu_pane_screen_widget::handle_list_item_chosen(message, list, item, data);
+}
+#endif
 
 // @address 0x4b9918 ?submenu_invoked@c_start_menu_settings_controls@@UAAXPAVc_gui_list_widget@@@Z
 void c_start_menu_settings_controls::submenu_invoked(c_gui_list_widget *list_widget)
@@ -1096,7 +1327,20 @@ bool c_start_menu_settings_controls::handle_controller_input_message(const c_con
     if ((unsigned long)controller <= 3 && controller_get(controller)->in_use())
     {
         c_player_profile_interface *profile = controller_get(controller)->get_player_profile_interface();
-        if (list && data && type == _event_type_button_press && button == 0)
+#if !defined(_XBOX) || defined(__clang__)
+        if (list && data && list->m_name == _start_menu_string_start_menu_items &&
+            (type == _event_type_tab_left || type == _event_type_tab_right))
+        {
+            long choice = NONE;
+            if (data->get_string_id_value(list->get_focused_element_handle(), _string_id_name, &choice) &&
+                choice == PORT_CONTROLS_RUMBLE_TITLE_ID)
+            {
+                port_settings_toggle_controller_rumble();
+                handled = true;
+            }
+        }
+#endif
+        if (!handled && list && data && type == _event_type_button_press && button == 0)
         {
             long value = -1;
             if (data->get_integer_value((list)->get_focused_element_handle(), _string_id_value, &value))

@@ -31,6 +31,7 @@
 // OPENALWAYS; a CREATENEW finds them (ERROR_ALREADY_EXISTS); CREATEALWAYS, TRUNCATEEXISTING, XContentDelete and any
 // write through the drive are ERROR_ACCESS_DENIED. A name found in several places is the first: the type directory's
 // package directories, its STFS files, then the drop-in directory's.
+#include "../runtime/port_cpu.h"
 #include "content.h"
 #include "stfs.h"
 #include "storage.h"
@@ -74,7 +75,7 @@ static volatile char port_content_busy;
 static void port_content_lock(void)
 {
     while (__atomic_test_and_set(&port_content_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 
 static void port_content_unlock(void)

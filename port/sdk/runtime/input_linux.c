@@ -11,14 +11,16 @@
 //
 // Rumble: the joystick API has no force feedback, so it goes through the event device of the same input device
 // (evdev force feedback), found beside the joystick in sysfs (/sys/class/input/js<n>/device/event<m>) and opened for
-// writing when the joystick opens. Each controller has one FF_RUMBLE effect: the left motor (the low-frequency, strong
-// one) drives strong_magnitude and the right motor (high-frequency) weak_magnitude. A change of speed updates the
-// effect in place (EVIOCSFF with its id) and starts it (an EV_FF write); both motors 0 stops it. The effect lasts its
-// longest (65.535 s) and is started again every 30 s while the speeds hold. Without a writable event device (no
-// uaccess ACL and not in the input group) or without FF_RUMBLE the controller plays without rumble. The kernel stops
-// and erases a file's effects when it is closed, so the motors stop when the process ends however it ends;
-// port_input_hardware_shutdown stops them first on an orderly exit.
+// writing when the joystick opens (retrying briefly if udev has not yet applied ACLs). Each controller has one
+// FF_RUMBLE effect: the left motor (the low-frequency, strong one) drives strong_magnitude and the right motor
+// (high-frequency) weak_magnitude. A background worker thread coalesces updates via rumble_filter.h so the game thread
+// never blocks on evdev/Bluetooth I/O and 60-240 FPS updates across 4 controllers never flood the HID queue. Starts
+// and stops send immediately; continuous modulation is rate-limited with a deadband; transient errors retry instead of
+// killing rumble; steady rumble restarts every 2 s for Bluetooth controllers whose HID duration expires around 2.5 s.
+// The kernel stops and erases a file's effects when it is closed, so the motors stop when the process ends however it
+// ends; port_input_hardware_shutdown stops them first on an orderly exit.
 #include "../input/port_input.h"
+#include "../input/rumble_filter.h"
 #include "port_runtime.h"
 
 #include <dirent.h>
@@ -26,6 +28,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/joystick.h>
+#include <pthread.h>
 #include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
@@ -63,15 +66,31 @@ static struct {
     long long last_poll; // monotonic ms of the last poll, 0 before the first
     unsigned int button_bits[PORT_JS_BUTTON_MAX]; // joystick button index -> XInput bit (or PORT_JS_DIGITAL_*)
     signed char axis_roles[ABS_CNT];             // joystick axis index -> k_axis_*
-    int ff_fd;                                   // the event device for rumble; -1: none
-    short ff_id;                                 // the uploaded FF_RUMBLE effect; -1: none yet
-    unsigned short ff_left, ff_right;            // the speeds playing (0, 0: stopped)
-    long long ff_started;                        // monotonic ms the effect was last started
+    int ff_open_retries;                         // remaining retries if event<m> was not ready on connect
+    long long ff_next_open;                      // monotonic ms of next open_rumble retry
 } g_pads[PORT_INPUT_USER_COUNT];
 static int g_pads_initialized;
 
+// Lock order: g_rumble[user].io_mutex -> g_rumble_mutex (never the reverse).
+static struct {
+    pthread_mutex_t io_mutex; // protects ff_fd/ff_id during ioctl/write and close_rumble
+    int ff_fd;                // the event device for rumble; -1: none
+    short ff_id;              // the uploaded FF_RUMBLE effect; -1: none yet
+    unsigned int gen;         // incremented on open/close so worker ignores stale completions
+    port_rumble_slot state;   // protected by g_rumble_mutex
+} g_rumble[PORT_INPUT_USER_COUNT];
+
+static pthread_mutex_t g_rumble_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rumble_cond;
+static int g_rumble_cond_ready;
+static pthread_t g_rumble_thread;
+static int g_rumble_thread_started;
+static int g_rumble_shutdown;
+
 #define PORT_FF_LENGTH_MS 0xffff
-#define PORT_FF_RESTART_MS 30000
+#define PORT_FF_RESTART_MS 2000
+#define PORT_FF_OPEN_RETRY_MAX 10
+#define PORT_FF_OPEN_RETRY_MS 1000
 
 static long long now_ms(void)
 {
@@ -306,19 +325,190 @@ static int write_ff(int fd, unsigned short code, int value)
     return write(fd, &event, sizeof(event)) == (ssize_t)sizeof(event);
 }
 
-// Opens the event device of joystick `user` for rumble, if it is writable and has FF_RUMBLE.
-static void open_rumble(unsigned long user)
+static int is_transient_ff_error(int err)
 {
-    g_pads[user].ff_fd = -1;
-    g_pads[user].ff_id = -1;
-    g_pads[user].ff_left = g_pads[user].ff_right = 0;
+    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR || err == EBUSY || err == ENOSPC || err == ETIMEDOUT;
+}
+
+static void close_rumble_fd_locked(unsigned long user, int report_refused)
+{
+    // Caller holds g_rumble[user].io_mutex (and NOT g_rumble_mutex).
+    pthread_mutex_lock(&g_rumble_mutex);
+    const int fd = g_rumble[user].ff_fd;
+    const short id = g_rumble[user].ff_id;
+    g_rumble[user].ff_fd = -1;
+    g_rumble[user].ff_id = -1;
+    g_rumble[user].gen++;
+    port_rumble_reset(&g_rumble[user].state);
+    pthread_mutex_unlock(&g_rumble_mutex);
+    if (fd >= 0) {
+        if (id >= 0) {
+            write_ff(fd, (unsigned short)id, 0);
+            ioctl(fd, EVIOCRMFF, (int)id);
+        }
+        close(fd);
+    }
+    if (report_refused)
+        report_rumble(user, ": rumble stopped (the event device refused the effect)", "", "");
+}
+
+static void send_rumble_slot(unsigned long user, unsigned short left, unsigned short right, unsigned int expected_gen)
+{
+    pthread_mutex_lock(&g_rumble[user].io_mutex);
+    const int fd = g_rumble[user].ff_fd;
+    short id = g_rumble[user].ff_id;
+    if (fd < 0 || g_rumble[user].gen != expected_gen) {
+        pthread_mutex_unlock(&g_rumble[user].io_mutex);
+        return;
+    }
+
+    int ok = 1;
+    int err = 0;
+    const int on = left != 0 || right != 0;
+    if (on) {
+        struct ff_effect effect;
+        __builtin_memset(&effect, 0, sizeof(effect));
+        effect.type = FF_RUMBLE;
+        effect.id = id;
+        effect.u.rumble.strong_magnitude = left;
+        effect.u.rumble.weak_magnitude = right;
+        effect.replay.length = PORT_FF_LENGTH_MS;
+        int uploaded = ioctl(fd, EVIOCSFF, &effect) >= 0;
+        if (!uploaded) {
+            err = errno;
+            if (id >= 0 && (err == EINVAL || err == ENOENT)) {
+                // The effect was evicted (e.g. device reset): allocate a fresh effect id.
+                effect.id = -1;
+                uploaded = ioctl(fd, EVIOCSFF, &effect) >= 0;
+                if (!uploaded)
+                    err = errno;
+            }
+        }
+        if (uploaded) {
+            g_rumble[user].ff_id = effect.id;
+            if (!write_ff(fd, (unsigned short)effect.id, 1)) {
+                ok = 0;
+                err = errno;
+            }
+        } else {
+            ok = 0;
+        }
+    } else if (id >= 0) {
+        if (!write_ff(fd, (unsigned short)id, 0)) {
+            ok = 0;
+            err = errno;
+        }
+    }
+
+    if (ok) {
+        const long long sent_at = now_ms();
+        pthread_mutex_lock(&g_rumble_mutex);
+        if (g_rumble[user].gen == expected_gen)
+            port_rumble_mark_sent(&g_rumble[user].state, left, right, sent_at);
+        pthread_mutex_unlock(&g_rumble_mutex);
+    } else if (is_transient_ff_error(err)) {
+        const long long failed_at = now_ms();
+        pthread_mutex_lock(&g_rumble_mutex);
+        if (g_rumble[user].gen == expected_gen)
+            port_rumble_mark_failed(&g_rumble[user].state, failed_at);
+        pthread_mutex_unlock(&g_rumble_mutex);
+    } else {
+        close_rumble_fd_locked(user, 1);
+    }
+    pthread_mutex_unlock(&g_rumble[user].io_mutex);
+}
+
+static void *rumble_worker_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int due[PORT_INPUT_USER_COUNT] = { 0 };
+        unsigned short send_left[PORT_INPUT_USER_COUNT] = { 0 };
+        unsigned short send_right[PORT_INPUT_USER_COUNT] = { 0 };
+        unsigned int send_gen[PORT_INPUT_USER_COUNT] = { 0 };
+        int any_due = 0;
+        long long min_wait_ms = -1;
+
+        pthread_mutex_lock(&g_rumble_mutex);
+        if (__atomic_load_n(&g_rumble_shutdown, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_unlock(&g_rumble_mutex);
+            return 0;
+        }
+        const long long now = now_ms();
+        for (unsigned long user = 0; user < PORT_INPUT_USER_COUNT; user++) {
+            if (g_rumble[user].ff_fd < 0)
+                continue;
+            long long wait_ms = -1;
+            if (port_rumble_next_action(&g_rumble[user].state, now, PORT_FF_RESTART_MS, &wait_ms)) {
+                due[user] = 1;
+                send_left[user] = g_rumble[user].state.target_left;
+                send_right[user] = g_rumble[user].state.target_right;
+                send_gen[user] = g_rumble[user].gen;
+                any_due = 1;
+            } else if (wait_ms > 0 && (min_wait_ms < 0 || wait_ms < min_wait_ms)) {
+                min_wait_ms = wait_ms;
+            }
+        }
+        if (!any_due) {
+            if (min_wait_ms > 0) {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                ts.tv_sec += min_wait_ms / 1000;
+                ts.tv_nsec += (min_wait_ms % 1000) * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&g_rumble_cond, &g_rumble_mutex, &ts);
+            } else {
+                pthread_cond_wait(&g_rumble_cond, &g_rumble_mutex);
+            }
+            pthread_mutex_unlock(&g_rumble_mutex);
+            continue;
+        }
+        pthread_mutex_unlock(&g_rumble_mutex);
+
+        for (unsigned long user = 0; user < PORT_INPUT_USER_COUNT; user++) {
+            if (due[user])
+                send_rumble_slot(user, send_left[user], send_right[user], send_gen[user]);
+        }
+    }
+}
+
+static void ensure_rumble_worker_started(void)
+{
+    if (g_rumble_thread_started)
+        return;
+    if (!g_rumble_cond_ready) {
+        pthread_condattr_t attr;
+        pthread_condattr_init(&attr);
+        pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_rumble_cond, &attr);
+        pthread_condattr_destroy(&attr);
+        g_rumble_cond_ready = 1;
+    }
+    if (pthread_create(&g_rumble_thread, 0, rumble_worker_main, 0) == 0)
+        g_rumble_thread_started = 1;
+}
+
+// Opens the event device of joystick `user` for rumble, if it is writable and has FF_RUMBLE.
+// When `is_retry` is 0, transient EACCES/ENOENT (e.g. Bluetooth udev ACL race) schedules periodic retries.
+static void open_rumble(unsigned long user, int is_retry)
+{
     if (g_pads[user].js_index < 0)
         return;
     char device[64];
     format_js_path(device, sizeof(device), "/sys/class/input/js", g_pads[user].js_index, "/device");
     DIR *directory = opendir(device);
-    if (directory == 0)
+    if (directory == 0) {
+        if (!is_retry)
+            g_pads[user].ff_open_retries = PORT_FF_OPEN_RETRY_MAX;
+        else if (g_pads[user].ff_open_retries > 0)
+            g_pads[user].ff_open_retries--;
+        if (g_pads[user].ff_open_retries > 0)
+            g_pads[user].ff_next_open = now_ms() + PORT_FF_OPEN_RETRY_MS;
         return;
+    }
     char path[64] = "";
     for (struct dirent *entry; path[0] == 0 && (entry = readdir(directory)) != 0;) {
         const char *name = entry->d_name;
@@ -329,10 +519,30 @@ static void open_rumble(unsigned long user)
         }
     }
     closedir(directory);
-    if (path[0] == 0)
+    if (path[0] == 0) {
+        if (!is_retry)
+            g_pads[user].ff_open_retries = PORT_FF_OPEN_RETRY_MAX;
+        else if (g_pads[user].ff_open_retries > 0)
+            g_pads[user].ff_open_retries--;
+        if (g_pads[user].ff_open_retries > 0)
+            g_pads[user].ff_next_open = now_ms() + PORT_FF_OPEN_RETRY_MS;
         return;
+    }
     const int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
+        const int err = errno;
+        if (err == EACCES || err == ENOENT || err == EAGAIN) {
+            if (!is_retry)
+                g_pads[user].ff_open_retries = PORT_FF_OPEN_RETRY_MAX;
+            else if (g_pads[user].ff_open_retries > 0)
+                g_pads[user].ff_open_retries--;
+            if (g_pads[user].ff_open_retries > 0) {
+                g_pads[user].ff_next_open = now_ms() + PORT_FF_OPEN_RETRY_MS;
+                return;
+            }
+        } else {
+            g_pads[user].ff_open_retries = 0;
+        }
         report_rumble(user, ": no rumble (cannot write ", path, ")");
         return;
     }
@@ -341,27 +551,37 @@ static void open_rumble(unsigned long user)
     const unsigned bits = 8 * sizeof(unsigned long);
     if (ioctl(fd, EVIOCGBIT(EV_FF, sizeof(features)), features) < 0
         || ((features[FF_RUMBLE / bits] >> (FF_RUMBLE % bits)) & 1) == 0) {
+        g_pads[user].ff_open_retries = 0;
         report_rumble(user, ": no rumble (no FF_RUMBLE on ", path, ")");
         close(fd);
         return;
     }
-    g_pads[user].ff_fd = fd;
+    g_pads[user].ff_open_retries = 0;
+    ensure_rumble_worker_started();
+    pthread_mutex_lock(&g_rumble[user].io_mutex);
+    pthread_mutex_lock(&g_rumble_mutex);
+    g_rumble[user].ff_fd = fd;
+    g_rumble[user].ff_id = -1;
+    g_rumble[user].gen++;
+    g_rumble[user].state.sent_left = 0;
+    g_rumble[user].state.sent_right = 0;
+    g_rumble[user].state.sent_valid = 0;
+    g_rumble[user].state.last_send_ms = 0;
+    g_rumble[user].state.retry_after_ms = 0;
+    if (g_rumble_cond_ready)
+        pthread_cond_signal(&g_rumble_cond);
+    pthread_mutex_unlock(&g_rumble_mutex);
+    pthread_mutex_unlock(&g_rumble[user].io_mutex);
     report_rumble(user, ": rumble through ", path, "");
 }
 
 // Stops the effect and closes the event device (the kernel erases the file's effects).
 static void close_rumble(unsigned long user)
 {
-    if (g_pads[user].ff_fd < 0)
-        return;
-    if (g_pads[user].ff_id >= 0) {
-        write_ff(g_pads[user].ff_fd, (unsigned short)g_pads[user].ff_id, 0);
-        ioctl(g_pads[user].ff_fd, EVIOCRMFF, (int)g_pads[user].ff_id);
-    }
-    close(g_pads[user].ff_fd);
-    g_pads[user].ff_fd = -1;
-    g_pads[user].ff_id = -1;
-    g_pads[user].ff_left = g_pads[user].ff_right = 0;
+    g_pads[user].ff_open_retries = 0;
+    pthread_mutex_lock(&g_rumble[user].io_mutex);
+    close_rumble_fd_locked(user, 0);
+    pthread_mutex_unlock(&g_rumble[user].io_mutex);
 }
 
 static void close_pad(unsigned long user)
@@ -389,8 +609,13 @@ static int update_pad(unsigned long user)
         for (unsigned long i = 0; i < PORT_INPUT_USER_COUNT; i++) {
             g_pads[i].fd = -1;
             g_pads[i].js_index = -1;
-            g_pads[i].ff_fd = -1;
-            g_pads[i].ff_id = -1;
+            g_pads[i].ff_open_retries = 0;
+            g_pads[i].ff_next_open = 0;
+            pthread_mutex_init(&g_rumble[i].io_mutex, 0);
+            g_rumble[i].ff_fd = -1;
+            g_rumble[i].ff_id = -1;
+            g_rumble[i].gen = 0;
+            port_rumble_reset(&g_rumble[i].state);
             reset_state(i);
         }
         g_pads_initialized = 1;
@@ -436,7 +661,9 @@ static int update_pad(unsigned long user)
         g_pads[user].js_index = chosen_js;
         reset_state(user);
         build_maps(user);
-        open_rumble(user);
+        open_rumble(user, 0);
+    } else if (g_pads[user].ff_open_retries > 0 && now_ms() >= g_pads[user].ff_next_open) {
+        open_rumble(user, 1);
     }
     struct js_event events[32];
     for (;;) {
@@ -523,39 +750,11 @@ int port_input_hardware_vibration(unsigned long user, unsigned short left, unsig
 {
     if (user >= PORT_INPUT_USER_COUNT || !g_pads_initialized || g_pads[user].fd < 0)
         return 0;
-    const int fd = g_pads[user].ff_fd;
-    if (fd < 0)
-        return 1; // connected, without rumble
-    const long long now = now_ms();
-    const int on = left != 0 || right != 0;
-    if (left == g_pads[user].ff_left && right == g_pads[user].ff_right
-        && (!on || now - g_pads[user].ff_started < PORT_FF_RESTART_MS))
-        return 1;
-    if (on) {
-        struct ff_effect effect;
-        __builtin_memset(&effect, 0, sizeof(effect));
-        effect.type = FF_RUMBLE;
-        effect.id = g_pads[user].ff_id;
-        effect.u.rumble.strong_magnitude = left;
-        effect.u.rumble.weak_magnitude = right;
-        effect.replay.length = PORT_FF_LENGTH_MS;
-        int uploaded = ioctl(fd, EVIOCSFF, &effect) >= 0;
-        if (!uploaded && g_pads[user].ff_id >= 0) { // the effect is gone (the device was reset): a new one
-            effect.id = -1;
-            uploaded = ioctl(fd, EVIOCSFF, &effect) >= 0;
-        }
-        if (!uploaded || !write_ff(fd, (unsigned short)effect.id, 1)) {
-            report_rumble(user, ": rumble stopped (the event device refused the effect)", "", "");
-            close_rumble(user);
-            return 1;
-        }
-        g_pads[user].ff_id = effect.id;
-        g_pads[user].ff_started = now;
-    } else if (g_pads[user].ff_id >= 0) {
-        write_ff(fd, (unsigned short)g_pads[user].ff_id, 0);
-    }
-    g_pads[user].ff_left = left;
-    g_pads[user].ff_right = right;
+    pthread_mutex_lock(&g_rumble_mutex);
+    const int has_ff = g_rumble[user].ff_fd >= 0;
+    if (port_rumble_set_target(&g_rumble[user].state, left, right) && has_ff && g_rumble_cond_ready)
+        pthread_cond_signal(&g_rumble_cond);
+    pthread_mutex_unlock(&g_rumble_mutex);
     return 1;
 }
 
@@ -563,6 +762,34 @@ void port_input_hardware_shutdown(void)
 {
     if (!g_pads_initialized)
         return;
-    for (unsigned long user = 0; user < PORT_INPUT_USER_COUNT; user++)
-        close_rumble(user);
+    __atomic_store_n(&g_rumble_shutdown, 1, __ATOMIC_RELEASE);
+    if (g_rumble_cond_ready && pthread_mutex_trylock(&g_rumble_mutex) == 0) {
+        pthread_cond_broadcast(&g_rumble_cond);
+        pthread_mutex_unlock(&g_rumble_mutex);
+    }
+    for (unsigned long user = 0; user < PORT_INPUT_USER_COUNT; user++) {
+        // Crash/watchdog exit paths may run while the worker holds io_mutex; trylock avoids deadlock
+        // (and the kernel erases all FF effects when the process closes its file descriptors anyway).
+        if (pthread_mutex_trylock(&g_rumble[user].io_mutex) != 0)
+            continue;
+        int fd = -1;
+        short id = -1;
+        if (pthread_mutex_trylock(&g_rumble_mutex) == 0) {
+            fd = g_rumble[user].ff_fd;
+            id = g_rumble[user].ff_id;
+            g_rumble[user].ff_fd = -1;
+            g_rumble[user].ff_id = -1;
+            g_rumble[user].gen++;
+            port_rumble_reset(&g_rumble[user].state);
+            pthread_mutex_unlock(&g_rumble_mutex);
+        }
+        if (fd >= 0) {
+            if (id >= 0) {
+                write_ff(fd, (unsigned short)id, 0);
+                ioctl(fd, EVIOCRMFF, (int)id);
+            }
+            close(fd);
+        }
+        pthread_mutex_unlock(&g_rumble[user].io_mutex);
+    }
 }

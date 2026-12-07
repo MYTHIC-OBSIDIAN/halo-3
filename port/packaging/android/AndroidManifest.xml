@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.summers_aaron.halo3">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <application android:label="Halo 3" android:icon="@mipmap/halo3" android:appCategory="game"
+        android:debuggable="false" android:allowBackup="false" android:extractNativeLibs="false" android:hasCode="true"
+        android:networkSecurityConfig="@xml/network_security" android:theme="@style/LauncherTheme">
+        <activity android:name=".Halo3LauncherActivity" android:exported="true" android:launchMode="singleTop" android:alwaysRetainTaskState="true"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".Halo3GameActivity" android:exported="false" android:process=":game" android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode">
+            <meta-data android:name="android.app.lib_name" android:value="halo3" />
+        </activity>
+        <activity android:name=".InstallResultActivity" android:exported="false"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".PrewarmService" android:exported="false" android:process=":prewarm" />
+    </application>
+</manifest>

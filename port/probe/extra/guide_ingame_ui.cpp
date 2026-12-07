@@ -185,8 +185,6 @@ const long k_hint_lines = 3;
 const float k_fit_min_row_height = 24.0f;    // a page that shows every row (shows_every_row): rows shrink to this
 const float k_fit_card_height = 608.0f;      // ... and its card grows to this
 const unsigned long k_bracket = 0xb0a8c4e4;  // Halo 2-inspired corner brackets
-const unsigned long k_keycap_bg = 0x801c2c44;
-const unsigned long k_keycap_border = 0x998aa8cf;
 
 // ---- the frame being drawn ----
 
@@ -754,9 +752,7 @@ struct s_hd_atlas
 
 static s_hd_atlas g_hd_atlas, g_sdf_atlas;
 
-// A failed atlas allocation waits this long before the next try. Texture memory has to sit below 4 GB (the fetch
-// constants hold 32-bit addresses), and finding no 16 MB gap there walks the whole range with VirtualQuery: retried
-// for every glyph, that cost whole frames.
+// Retry a failed atlas allocation after a delay instead of once per glyph.
 const unsigned long k_hd_atlas_retry_milliseconds = 10000;
 
 static bool create_hd_atlas_texture(s_hd_atlas &atlas, const char *name)
@@ -776,8 +772,8 @@ static bool create_hd_atlas_texture(s_hd_atlas &atlas, const char *name)
     if (!atlas.reported_failure) {
         atlas.reported_failure = true;
         port_write_error(name[0] == 'S'
-            ? "port: HD text: no room below 4 GB for the 16 MB SDF glyph atlas; the Guide uses the game's font\n"
-            : "port: HD text: no room below 4 GB for the 16 MB HD glyph atlas; menus use the game's font\n");
+            ? "port: HD text: could not allocate the 16 MB SDF glyph atlas; the Guide uses the game's font\n"
+            : "port: HD text: could not allocate the 16 MB HD glyph atlas; menus use the game's font\n");
     }
     return false;
 }
@@ -972,13 +968,14 @@ static bool layout_sdf_text(const s_frame *frame, const wchar_t *string, long fo
         character = { code, 0.0f, NULL };
         if (code == '\r' || code == '\n')
             continue;
-        if (code >= 0xe100 && code <= 0xe1ff) {
+        if ((code >= 0xe100 && code <= 0xe1ff) ||
+            (code >= k_keycap_first && code < k_keycap_first + k_keycap_stride * k_keycap_color_count)) {
             const wchar_t button[] = { code, 0 };
             float button_height;
             measure_bitmap(frame, button, font, 0.0f, &character.advance, &button_height);
             character.advance *= frame->scale;
         } else {
-            character.entry = hd_atlas_glyph(g_sdf_atlas, true, PORT_HD_FONT_DISPLAY, pixel_height, code);
+            character.entry = hd_atlas_glyph(g_sdf_atlas, true, PORT_HD_FONT_CONDUIT, pixel_height, code);
             if (!character.entry)
                 return false;
             character.advance = character.entry->advance;
@@ -1483,50 +1480,33 @@ static void draw_card_brackets(const s_frame *frame, float x0, float y0, float x
     fill(frame, x1 - t, y1 - lv, x1, y1, k_bracket);
 }
 
-// A crisp keyboard keycap badge ("ENTER", "ESC", "Q", "E"); returns its width.
-static float draw_keycap(const s_frame *frame, const char *key, float x, float y_center, unsigned long text_color)
+static wchar_t guide_prompt_character(bool kbm, wchar_t button)
 {
-    wchar_t wide[32];
-    to_wide(key, wide, 32, true);
-    const float w = text_width(frame, wide, k_font_small);
-    const float pad_x = 7.0f;
-    const float box_w = w + pad_x * 2.0f;
-    const float box_h = 22.0f;
-    const float y0 = y_center - box_h * 0.5f;
-    fill(frame, x, y0, x + box_w, y0 + box_h, k_keycap_bg);
-    outline(frame, x, y0, x + box_w, y0 + box_h, k_keycap_border);
-    text(frame, wide, k_font_small, x, y0 + (box_h - k_line_small) * 0.5f - 1.0f, x + box_w, y0 + box_h + 2.0f,
-         text_color, _text_justification_center, false);
-    return box_w;
+    if (!kbm) return button;
+    unsigned control = port_kbm_glyph_control(button);
+    return (wchar_t)port_keycap_character(port_input_guide_button_label(k_kbm_guide, control),
+        port_kbm_control_color(control));
 }
 
-// A legend's button glyph (gamepad) or keycap (KBM) and its label; returns total width.
 static float draw_prompt(const s_frame *frame, bool kbm, wchar_t glyph, const char *label, float x,
     float y_center, unsigned long color, wchar_t glyph2 = 0)
 {
     const float line_top = y_center - k_line_body * 0.5f - 1.0f;
-    if (!kbm) {
-        wchar_t wide[GUIDE_LABEL + 3];
-        long at = 0;
-        wide[at++] = glyph;
-        if (glyph2 != 0)
-            wide[at++] = glyph2;
-        wide[at++] = ' ';
-        to_wide(label, wide + at, GUIDE_LABEL, true);
-        const float width = text_width(frame, wide, k_font_body);
-        text(frame, wide, k_font_body, x, line_top, x + width + 8.0f, line_top + k_line_body + 4.0f, color,
-             _text_justification_left, false);
-        return width;
+    wchar_t wide[GUIDE_LABEL + 3];
+    wchar_t code = guide_prompt_character(kbm, glyph);
+    wchar_t code2 = glyph2 != 0 ? guide_prompt_character(kbm, glyph2) : 0;   // a second glyph (left / right: Sort)
+    int prefix = 0;
+    if (code) {
+        wide[prefix++] = code;
+        if (code2)
+            wide[prefix++] = code2;
+        wide[prefix++] = ' ';
     }
-    const char *key = port_input_guide_button_label(k_kbm_guide, port_kbm_glyph_control(glyph));
-    const float cap_w = draw_keycap(frame, key, x, y_center, color);
-    wchar_t wide[GUIDE_LABEL];
-    to_wide(label, wide, GUIDE_LABEL, true);
-    const float label_w = text_width(frame, wide, k_font_body);
-    const float gap = 8.0f;
-    text(frame, wide, k_font_body, x + cap_w + gap, line_top, x + cap_w + gap + label_w + 8.0f,
-         line_top + k_line_body + 4.0f, color, _text_justification_left, false);
-    return cap_w + gap + label_w;
+    to_wide(label, wide + prefix, GUIDE_LABEL, true);
+    const float width = text_width(frame, wide, k_font_body);
+    text(frame, wide, k_font_body, x, line_top, x + width + 8.0f, line_top + k_line_body + 4.0f, color,
+         _text_justification_left, false);
+    return width;
 }
 
 // The card's footer: minimal, non-redundant prompts matching the active input device (Gamepad or Keyboard & Mouse).
@@ -1564,24 +1544,14 @@ static void draw_tabs(const s_frame *frame, const guide_view_pane *pane, float x
     const bool kbm = port_input_last_source_is_kbm() != 0;
     const float left = x0 + k_padding, right = x1 - k_padding;
     const float y_center = (y0 + y1) * 0.5f;
-    float lb_width = 0.0f, rb_width = 0.0f;
-    if (!kbm) {
-        const wchar_t lb[] = { _ui_character_left_bumper, 0 }, rb[] = { _ui_character_right_bumper, 0 };
-        lb_width = text_width(frame, lb, k_font_body);
-        rb_width = text_width(frame, rb, k_font_body);
-        const float glyph_top = y0 + (k_tabs_height - k_line_body) * 0.5f - 1.0f;
-        text(frame, lb, k_font_body, left, glyph_top, left + lb_width + 8.0f, glyph_top + k_line_body + 4.0f, k_white,
-             _text_justification_left, false);
-        text(frame, rb, k_font_body, right - rb_width - 4.0f, glyph_top, right + 4.0f, glyph_top + k_line_body + 4.0f,
-             k_white, _text_justification_right, false);
-    } else {
-        lb_width = draw_keycap(frame, port_input_guide_button_label(k_kbm_guide, PORT_XINPUT_LEFT_SHOULDER), left, y_center, k_hilite);
-        const char *next = port_input_guide_button_label(k_kbm_guide, PORT_XINPUT_RIGHT_SHOULDER);
-        wchar_t wide[32];
-        to_wide(next, wide, 32, true);
-        const float next_width = text_width(frame, wide, k_font_small) + 14.0f;
-        rb_width = draw_keycap(frame, next, right - next_width, y_center, k_hilite);
-    }
+    const wchar_t lb[] = { guide_prompt_character(kbm, _ui_character_left_bumper), 0 };
+    const wchar_t rb[] = { guide_prompt_character(kbm, _ui_character_right_bumper), 0 };
+    const float lb_width = text_width(frame, lb, k_font_body), rb_width = text_width(frame, rb, k_font_body);
+    const float glyph_top = y0 + (k_tabs_height - k_line_body) * 0.5f - 1.0f;
+    text(frame, lb, k_font_body, left, glyph_top, left + lb_width + 8.0f, glyph_top + k_line_body + 4.0f, k_white,
+         _text_justification_left, false);
+    text(frame, rb, k_font_body, right - rb_width - 4.0f, glyph_top, right + 4.0f, glyph_top + k_line_body + 4.0f,
+         k_white, _text_justification_right, false);
     add_hit(frame, left - 8.0f, y0, left + lb_width + 8.0f, y1, GUIDE_TARGET_PREVIOUS_TAB, -1, -1);
     add_hit(frame, right - rb_width - 8.0f, y0, right + 8.0f, y1, GUIDE_TARGET_NEXT_TAB, -1, -1);
     const float inner0 = left + lb_width + 12.0f, inner1 = right - rb_width - 12.0f;
@@ -2386,7 +2356,7 @@ bool port_ui_hd_text_prepare_atlas()
 
 void port_ui_hd_text_reserve_atlases()
 {
-    // At shell start, before maps fill the memory below 4 GB; drawing packs glyphs in later.
+    // At shell start, reserve storage for glyphs added during drawing.
     create_hd_atlas_texture(g_hd_atlas, "HD");
     create_hd_atlas_texture(g_sdf_atlas, "SDF");
 }
@@ -2401,9 +2371,9 @@ D3DTexture *port_ui_hd_text_atlas_texture()
 D3DTexture *port_ui_hd_text_glyph(unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv)
 {
-    D3DTexture *texture = port_ui_hd_text_glyph(PORT_HD_FONT_DISPLAY, pixel_height, codepoint, out_glyph, uv);
+    D3DTexture *texture = port_ui_hd_text_glyph(PORT_HD_FONT_CONDUIT, pixel_height, codepoint, out_glyph, uv);
     if (texture) {
-        const s_hd_atlas_glyph *entry = hd_atlas_glyph(g_hd_atlas, false, PORT_HD_FONT_DISPLAY, pixel_height, codepoint);
+        const s_hd_atlas_glyph *entry = hd_atlas_glyph(g_hd_atlas, false, PORT_HD_FONT_CONDUIT, pixel_height, codepoint);
         out_glyph->bearing_x = entry ? entry->glyph.bearing_x : 0;
         out_glyph->advance = entry ? entry->advance : 0.0f;
     }

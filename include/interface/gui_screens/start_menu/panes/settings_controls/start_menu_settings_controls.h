@@ -107,6 +107,12 @@ public:
     virtual bool handle_controller_input_message(const c_controller_input_message *message);
     virtual void initialize_datasource();
     virtual void submenu_invoked(c_gui_list_widget *list_widget);
+#if !defined(_XBOX) || defined(__clang__)
+    virtual void update(unsigned long current_milliseconds);
+    virtual bool get_string_by_string_id(long id, c_static_wchar_string<1024> *text);
+    virtual bool handle_list_item_chosen(
+        const c_controller_input_message *message, long list, c_gui_list_item_widget *item, c_gui_data *data);
+#endif
 
 protected:
     virtual bool controller_event_should_go_to_parent(const c_controller_input_message *message) { return false; }

@@ -982,7 +982,11 @@ static __forceinline const unsigned short *geometry_sampling_index_buffer_read_l
         if (restricted_region_locked_for_current_thread(2))
             result = D3DIndexBuffer_Lock(buffer->get_d3d_buffer(), 0, 0, 17);
         else
+#ifdef HALO3_64BIT
+            result = port_tag_decode(buffer->get_d3d_buffer()->Address);
+#else
             result = (const void *)(UINT_PTR)buffer->get_d3d_buffer()->Address;
+#endif
     }
     return (const unsigned short *)result;
 }

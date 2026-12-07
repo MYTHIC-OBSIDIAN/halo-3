@@ -10,7 +10,8 @@ Op :: enum u16 {
 	TypePointer = 32, TypeFunction = 33, ConstantTrue = 41, ConstantFalse = 42, Constant = 43, ConstantComposite = 44,
 	SpecConstantTrue = 48, SpecConstantFalse = 49, SpecConstant = 50, SpecConstantOp = 52, Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62,
 	AccessChain = 65, Decorate = 71, MemberDecorate = 72, VectorExtractDynamic = 77, VectorShuffle = 79, CompositeConstruct = 80, CompositeExtract = 81,
-	CompositeInsert = 82, SampledImage = 86, ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88,
+	CompositeInsert = 82, CopyObject = 83, SampledImage = 86, ImageSampleImplicitLod = 87, ImageSampleExplicitLod = 88,
+	ImageSampleProjImplicitLod = 91, ImageSampleProjExplicitLod = 92, ImageFetch = 95, Image = 100,
 	ImageQuerySizeLod = 103, ImageQueryLod = 105, ConvertFToU = 109, ConvertFToS = 110, ConvertSToF = 111,
 	ConvertUToF = 112, Bitcast = 124, SNegate = 126, FNegate = 127, IAdd = 128, FAdd = 129, ISub = 130, FSub = 131,
 	IMul = 132, FMul = 133, UDiv = 134, FDiv = 136, UMod = 137, VectorTimesScalar = 142, Dot = 148, IAddCarry = 149, Any = 154, All = 155,
@@ -45,7 +46,7 @@ Decoration :: enum u32 {
 
 BuiltIn :: enum u32 {
 	Position = 0, PointSize = 1, VertexIndex = 42, InstanceIndex = 43, FragCoord = 15, PointCoord = 16,
-	FrontFacing = 17, FragDepth = 22, GlobalInvocationId = 28,
+	FrontFacing = 17, FragDepth = 22, WorkgroupId = 26, LocalInvocationId = 27, GlobalInvocationId = 28,
 }
 
 Type_Key :: struct {

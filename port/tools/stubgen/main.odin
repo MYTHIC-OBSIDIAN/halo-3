@@ -58,11 +58,13 @@ main :: proc() {
 		return
 	}
 	if len(os.args) < 5 || len(os.args) > 9 ||
-	   (os.args[1] != "coff" && os.args[1] != "elf" && os.args[1] != "coff64" && os.args[1] != "elf64") {
-		fmt.eprintln("usage: stubgen coff|elf|coff64|elf64 UNDEFINED.txt RELOCS.txt DATA_OWNERS.tsv [DEFINED.txt [ALIASES.ld [MANIFEST.tsv [RETAIL_DATA.tsv]]]] > stubs.s")
+	   (os.args[1] != "coff" && os.args[1] != "elf" && os.args[1] != "coff64" && os.args[1] != "elf64" && os.args[1] != "elf-arm64" && os.args[1] != "macho-arm64") {
+		fmt.eprintln("usage: stubgen coff|elf|coff64|elf64|elf-arm64|macho-arm64 UNDEFINED.txt RELOCS.txt DATA_OWNERS.tsv [DEFINED.txt [ALIASES.ld [MANIFEST.tsv [RETAIL_DATA.tsv]]]] > stubs.s")
 		os.exit(2)
 	}
-	is64 := os.args[1] == "coff64" || os.args[1] == "elf64"
+	macho := os.args[1] == "macho-arm64"
+	arm64 := macho || os.args[1] == "elf-arm64"
+	is64 := os.args[1] == "coff64" || os.args[1] == "elf64" || arm64
 	coff := os.args[1] == "coff" || os.args[1] == "coff64"
 	have_defined := len(os.args) >= 6
 	undefined := read_lines(os.args[2])
@@ -113,13 +115,16 @@ main :: proc() {
 		referenced[sym] = true
 		switch fields[1] {
 		case "IMAGE_REL_I386_REL32", "R_386_PC32", "R_386_PLT32",
-		     "IMAGE_REL_AMD64_REL32", "R_X86_64_PLT32":
+		     "IMAGE_REL_AMD64_REL32", "R_X86_64_PLT32", "R_AARCH64_CALL26", "R_AARCH64_JUMP26", "ARM64_RELOC_BRANCH26":
 			called[sym] = true
 		case "IMAGE_REL_I386_SECREL", "IMAGE_REL_AMD64_SECREL":
 			if !debug_section do thread_local[sym] = true
 		case "R_386_TLS_LE", "R_386_TLS_LE_32", "R_386_TLS_IE", "R_386_TLS_GOTIE", "R_386_TLS_GD", "R_386_TLS_LDM",
 		     "R_386_TLS_LDO_32", "R_386_TLS_GOTDESC",
 		     "R_X86_64_TPOFF32", "R_X86_64_GOTTPOFF", "R_X86_64_TLSGD", "R_X86_64_TLSLD", "R_X86_64_DTPOFF32":
+			thread_local[sym] = true
+		}
+		if arm64 && (strings.contains(fields[1], "TLS") || strings.contains(fields[1], "TPREL") || strings.contains(fields[1], "TLVP")) {
 			thread_local[sym] = true
 		}
 	}
@@ -153,7 +158,7 @@ main :: proc() {
 	cpp_by_base := make(map[string][dynamic]string)
 	if have_defined {
 		for name in read_lines(os.args[5]) {
-			ms := ms_name(name, coff)
+			ms := ms_name(name, coff, macho)
 			if strings.has_prefix(ms, "?") {
 				at := strings.index(ms, "@@3")
 				if at > 1 && !strings.contains(ms[1:at], "@") {
@@ -201,7 +206,7 @@ main :: proc() {
 	defined_at := make(map[u64][dynamic]string)
 	if have_defined {
 		for name in read_lines(os.args[5]) {
-			va, ok := lookup_va(ms_name(name, coff), c_prefix, va_of)
+			va, ok := lookup_va(ms_name(name, coff, macho), c_prefix, va_of)
 			if !ok || (va >= IMAGE_BASE + 0x80000 && va < IMAGE_BASE + 0x720000) do continue // code
 			list := defined_at[va]
 			append(&list, name)
@@ -248,7 +253,11 @@ main :: proc() {
 
 	aliases := strings.builder_make()
 	alias_count := 0
-	add_alias := proc(aliases: ^strings.Builder, coff: bool, name, target: string) {
+	add_alias := proc(aliases: ^strings.Builder, coff, macho: bool, name, target: string) {
+		if macho {
+			fmt.sbprintf(aliases, "%s %s\n", target, name)
+			return
+		}
 		if coff do fmt.sbprintf(aliases, " /alternatename:%s=%s", name, target)
 		else do fmt.sbprintf(aliases, "\"%s\" = \"%s\";\n", name, target)
 	}
@@ -257,6 +266,14 @@ main :: proc() {
 	poison_table := strings.builder_make()
 	handler := (coff && !is64) ? "_port_stub_called" : "port_stub_called"
 	rodata := coff ? ".rdata,\"dr\"" : ".rodata"
+	table_section := !coff && is64 ? ".data.rel.ro,\"aw\",@progbits" : rodata
+	if macho {
+		handler = "_port_stub_called"
+		rodata = "__TEXT,__const"
+		table_section = "__DATA_CONST,__const"
+	}
+	page_size: u64 = arm64 ? 16384 : 4096
+	page_align := arm64 ? 14 : 12
 	ptr_dir := is64 ? ".quad" : ".long"
 	ptr_align := is64 ? 3 : 2
 	b := strings.builder_make()
@@ -264,7 +281,7 @@ main :: proc() {
 	functions, data, constants, poisoned, imports := 0, 0, 0, 0, 0
 	aliased: map[string]bool // names the link defines through aliases.ld rather than here
 	for name, i in undefined {
-		ms := ms_name(name, coff) // the analysis reads the MS spelling; the assembly keeps the linker's
+		ms := ms_name(name, coff, macho) // the analysis reads the MS spelling; the assembly keeps the linker's
 		neutral := strings.has_prefix(ms, "?") ? ms : strings.trim_prefix(ms, c_prefix) // the manifest's spelling
 		if neutral == "port_poison_table" || neutral == "port_poison_count" do continue // defined below
 		if target := strings.trim_prefix(name, "__imp_"); coff && target != name {
@@ -286,7 +303,11 @@ main :: proc() {
 			if is_quiet(ms, c_prefix, quiet_prefixes[:]) {
 				quiet += 1
 				fmt.sbprintf(&manifest, "quiet\t%s\n", neutral)
-				if is64 {
+				if macho {
+					fmt.sbprintf(&b, "\t.text\n\t.globl \"%s\"\n\t.p2align 2\n\"%s\":\n\tmov x0, #0\n\tmovi v0.16b, #0\n\tret\n", name, name)
+				} else if arm64 {
+					fmt.sbprintf(&b, "\t.text\n\t.globl\t\"%s\"\n\t.p2align\t2\n\t.type\t\"%s\", %%function\n\"%s\":\n\tmov x0, #0\n\tmovi v0.16b, #0\n\tret\n", name, name, name)
+				} else if is64 {
 					fmt.sbprintf(&b, "\t.text\n\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\txorl\t%%eax, %%eax\n\tretq\n", name, name)
 				} else {
 					fmt.sbprintf(&b, "\t.text\n\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\txorl\t%%eax, %%eax\n\txorl\t%%edx, %%edx\n\tretl\n", name, name)
@@ -298,7 +319,19 @@ main :: proc() {
 			free_function := !mangled || strings.contains(ms, "@@YA")
 			no_arg_member := mangled && !free_function && strings.has_suffix(ms, "XZ")
 			can_return := is64 || free_function || no_arg_member
-			if is64 {
+			if arm64 {
+				fmt.sbprintf(&b, "\t.text\n\t.globl \"%s\"\n\t.p2align 2\n", name)
+				if !macho do fmt.sbprintf(&b, "\t.type \"%s\", %%function\n", name)
+				fmt.sbprintf(&b, "\"%s\":\n\tstp x0, x30, [sp, #-16]!\n", name)
+				if macho {
+					fmt.sbprintf(&b, "\tadrp x0, Lstub_name_%d@PAGE\n\tadd x0, x0, Lstub_name_%d@PAGEOFF\n", i, i)
+				} else {
+					fmt.sbprintf(&b, "\tadrp x0, .Lstub_name_%d\n\tadd x0, x0, :lo12:.Lstub_name_%d\n", i, i)
+				}
+				fmt.sbprintf(&b, "\tmov w1, #%d\n\tbl %s\n\tldp x0, x30, [sp], #16\n", can_return ? 1 : 0, handler)
+				if !no_arg_member do fmt.sbprintf(&b, "\tmov x0, #0\n")
+				fmt.sbprintf(&b, "\tmovi v0.16b, #0\n\tret\n")
+			} else if is64 {
 				if coff {
 					fmt.sbprintf(&b, "\t.text\n\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\tpushq\t%%rcx\n\tsubq\t$32, %%rsp\n\tleaq\t.Lstub_name_%d(%%rip), %%rcx\n\tmovl\t$%d, %%edx\n\tcallq\t%s\n\taddq\t$32, %%rsp\n\tpopq\t%%rcx\n", name, name, i, can_return ? 1 : 0, handler)
 				} else {
@@ -310,11 +343,11 @@ main :: proc() {
 				fmt.sbprintf(&b, "\t.text\n\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\tpushl\t%%ecx\n\tpushl\t$%d\n\tpushl\t$.Lstub_name_%d\n\tcalll\t%s\n\taddl\t$8, %%esp\n\tpopl\t%%ecx\n", name, name, can_return ? 1 : 0, i, handler)
 				fmt.sbprintf(&b, no_arg_member ? "\tmovl\t%%ecx, %%eax\n\tretl\n" : "\txorl\t%%eax, %%eax\n\txorl\t%%edx, %%edx\n\tretl\n")
 			}
-			fmt.sbprintf(&b, "\t.section\t%s\n.Lstub_name_%d:\n\t.asciz\t\"%s\"\n", rodata, i, ms)
+			fmt.sbprintf(&b, "\t.section\t%s\n%sstub_name_%d:\n\t.asciz\t\"%s\"\n", rodata, macho ? "L" : ".L", i, ms)
 			continue
 		}
 		if target, ok := alias_target(ms, c_prefix, cpp_by_base); ok {
-			add_alias(&aliases, coff, name, target)
+			add_alias(&aliases, coff, macho, name, target)
 			aliased[name] = true
 			alias_count += 1
 			fmt.sbprintf(&manifest, "alias\t%s\n", neutral)
@@ -322,7 +355,7 @@ main :: proc() {
 		}
 		if va, ok := lookup_va(ms, c_prefix, va_of); ok && !thread_local[name] {
 			if list := defined_at[va]; len(list) == 1 {
-				add_alias(&aliases, coff, name, list[0])
+				add_alias(&aliases, coff, macho, name, list[0])
 				aliased[name] = true
 				alias_count += 1
 				fmt.sbprintf(&manifest, "alias\t%s\n", neutral)
@@ -342,6 +375,10 @@ main :: proc() {
 			// TLS globals are mostly pointers; every thread copies the block.
 			data += 1
 			fmt.sbprintf(&manifest, "tls\t%s\n", neutral)
+			if macho {
+				fmt.sbprintf(&b, "\t.tbss Ltls_%d, %d, 4\n\t.section __DATA,__thread_vars,thread_local_variables\n\t.globl \"%s\"\n\t.p2align 3\n\"%s\":\n\t.quad __tlv_bootstrap, 0, Ltls_%d\n", i, min(size, 64), name, name, i)
+				continue
+			}
 			fmt.sbprintf(&b, "%s\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\t.zero\t%d\n",
 				coff ? "\t.section\t.tls$PORT,\"dw\"\n" : "\t.section\t.tbss,\"awT\",@nobits\n", name, name, min(size, 64))
 			continue
@@ -349,33 +386,39 @@ main :: proc() {
 		if retail_valued[neutral] {
 			// Pages of its own, protected at startup: the first access names it.
 			poisoned += 1
-			pages := (size + 4095) / 4096 * 4096
+			pages := (size + page_size - 1) / page_size * page_size
 			fmt.sbprintf(&manifest, "poisoned\t%s\n", neutral)
-			fmt.sbprintf(&b, "%s\t.globl\t\"%s\"\n\t.p2align\t12\n\"%s\":\n\t.zero\t%d\n",
-				coff ? "\t.section\t.bss$port_poison,\"bw\"\n" : "\t.section\t.bss.port_poison,\"aw\",@nobits\n", name, name, pages)
+			fmt.sbprintf(&b, "%s\t.globl\t\"%s\"\n\t.p2align\t%d\n\"%s\":\n\t.zero\t%d\n",
+				macho ? "\t.section __DATA,__port_poison\n" : coff ? "\t.section\t.bss$port_poison,\"bw\"\n" : "\t.section\t.bss.port_poison,\"aw\",@nobits\n", name, page_align, name, pages)
 			fmt.sbprintf(&b, "\t.section\t%s\n.Lpoison_name_%d:\n\t.asciz\t\"%s\"\n", rodata, i, ms)
 			fmt.sbprintf(&poison_table, "\t%s\t\"%s\", %d, .Lpoison_name_%d\n", ptr_dir, name, pages, i)
 			continue
 		}
 		data += 1
 		fmt.sbprintf(&manifest, "data\t%s\n", neutral)
+		if macho {
+			fmt.sbprintf(&b, "\t.globl \"%s\"\n\t.zerofill __DATA,__bss,\"%s\",%d,4\n", name, name, size)
+			continue
+		}
 		fmt.sbprintf(&b, "\t.bss\n\t.globl\t\"%s\"\n\t.p2align\t4\n\"%s\":\n\t.zero\t%d\n", name, name, size)
 	}
 	// ELF: the stubs are the game's placeholders and must never interpose on a shared library (the executable would
 	// otherwise export, say, its stub `socket` to libvulkan's ICDs, which glibc's dynamic linker would bind to it).
-	if !coff {
+	if !coff && !macho {
 		for name in undefined {
 			if aliased[name] do continue
 			fmt.sbprintf(&b, "\t.hidden\t\"%s\"\n", name)
 		}
 	}
 	// port_poison_table: { address, size, name } per poisoned datum; port_poison_count rows.
-	table, count := (coff && !is64) ? "_port_poison_table" : "port_poison_table", (coff && !is64) ? "_port_poison_count" : "port_poison_count"
-	fmt.sbprintf(&b, "\t.section\t%s\n\t.globl\t%s\n\t.p2align\t%d\n%s:\n%s\t%s\t0, 0, 0\n", rodata, table, ptr_align, table,
+	table, count := (macho || (coff && !is64)) ? "_port_poison_table" : "port_poison_table", (macho || (coff && !is64)) ? "_port_poison_count" : "port_poison_count"
+	fmt.sbprintf(&b, "\t.section\t%s\n\t.globl\t%s\n\t.p2align\t%d\n%s:\n%s\t%s\t0, 0, 0\n", table_section, table, ptr_align, table,
 		strings.to_string(poison_table), ptr_dir)
 	fmt.sbprintf(&b, "\t.globl\t%s\n\t.p2align\t%d\n%s:\n\t%s\t%d\n", count, ptr_align, count, ptr_dir, poisoned)
 	if coff {
 		if alias_count > 0 do fmt.sbprintf(&b, "\t.section\t.drectve,\"yn\"\n\t.ascii\t\"%s \"\n", strings.to_string(aliases))
+	} else if macho {
+		if len(os.args) >= 7 do write_file(os.args[6], strings.to_string(aliases))
 	} else {
 		fmt.sbprintf(&b, "\t.section\t.note.GNU-stack,\"\",@progbits\n")
 		if len(os.args) >= 7 {
@@ -398,7 +441,8 @@ write_file :: proc(path, text: string) {
 }
 
 // The MS spelling of a linker name: ELF objects spell `@` as `!` (port/build/elf-names.sh).
-ms_name :: proc(name: string, coff: bool) -> string {
+ms_name :: proc(name: string, coff, macho: bool) -> string {
+	if macho do return strings.trim_prefix(name, "_")
 	if coff || !strings.contains(name, "!") do return name
 	result, _ := strings.replace_all(name, "!", "@")
 	return result

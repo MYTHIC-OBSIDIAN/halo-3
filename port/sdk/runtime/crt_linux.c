@@ -19,7 +19,50 @@ extern long long strtoll(const char *, char **, int);
 
 typedef unsigned short port_wchar; // the game's wchar_t
 
-#ifdef __x86_64__
+#if defined(__aarch64__)
+// Windows ARM64 passes the allocation in x15 as a count of 16-byte slots.
+// Use the smallest supported Android page size and keep x15 and sp intact.
+__asm__(
+    ".text\n"
+#ifdef __APPLE__
+    ".globl ___chkstk\n"
+    "___chkstk:\n"
+#else
+    ".globl __chkstk\n"
+    ".type __chkstk, %function\n"
+    "__chkstk:\n"
+#endif
+    "mov x16, sp\n"
+    "lsl x17, x15, #4\n"
+    "1:\n"
+    "cmp x17, #4096\n"
+    "b.lo 2f\n"
+    "sub x16, x16, #4096\n"
+    "ldr wzr, [x16]\n"
+    "sub x17, x17, #4096\n"
+    "b 1b\n"
+    "2:\n"
+    "sub x16, x16, x17\n"
+    "ldr wzr, [x16]\n"
+    "ret\n"
+#ifndef __APPLE__
+    ".size __chkstk, .-__chkstk\n"
+#endif
+);
+
+__UINTPTR_TYPE__ __security_cookie;
+
+__attribute__((constructor(100))) static void port_init_security_cookie(void)
+{
+    port_host_random(&__security_cookie, sizeof(__security_cookie));
+}
+
+__attribute__((noreturn)) void PORT_MS_ABI __security_check_cookie(__UINTPTR_TYPE__ cookie)
+{
+    (void)cookie;
+    __builtin_trap();
+}
+#elif defined(__x86_64__)
 // Win64 __chkstk: %rax holds byte count; probes pages downward from %rsp without modifying %rsp or %rax.
 __asm__(
     "\t.text\n"
@@ -221,7 +264,7 @@ char *PORT_MS_ABI _ctime64(const long long *when)
 
 // 16-bit wide strings. Use asm labels on names that clang recognizes as C library builtins
 // (wcslen/wcschr/wcscmp/wcsncmp) so clang does not ignore ms_abi on builtin functions.
-size_t PORT_MS_ABI port_ms_wcslen(const port_wchar *text) __asm__("wcslen");
+size_t PORT_MS_ABI port_ms_wcslen(const port_wchar *text) __asm__(PORT_ASM_NAME("wcslen"));
 size_t PORT_MS_ABI port_ms_wcslen(const port_wchar *text)
 {
     size_t length = 0;
@@ -230,7 +273,7 @@ size_t PORT_MS_ABI port_ms_wcslen(const port_wchar *text)
     return length;
 }
 
-port_wchar *PORT_MS_ABI port_ms_wcschr(const port_wchar *text, port_wchar character) __asm__("wcschr");
+port_wchar *PORT_MS_ABI port_ms_wcschr(const port_wchar *text, port_wchar character) __asm__(PORT_ASM_NAME("wcschr"));
 port_wchar *PORT_MS_ABI port_ms_wcschr(const port_wchar *text, port_wchar character)
 {
     for (;; text++) {
@@ -241,7 +284,7 @@ port_wchar *PORT_MS_ABI port_ms_wcschr(const port_wchar *text, port_wchar charac
     }
 }
 
-int PORT_MS_ABI port_ms_wcscmp(const port_wchar *first, const port_wchar *second) __asm__("wcscmp");
+int PORT_MS_ABI port_ms_wcscmp(const port_wchar *first, const port_wchar *second) __asm__(PORT_ASM_NAME("wcscmp"));
 int PORT_MS_ABI port_ms_wcscmp(const port_wchar *first, const port_wchar *second)
 {
     while (*first != 0 && *first == *second)
@@ -249,7 +292,7 @@ int PORT_MS_ABI port_ms_wcscmp(const port_wchar *first, const port_wchar *second
     return (int)*first - (int)*second;
 }
 
-int PORT_MS_ABI port_ms_wcsncmp(const port_wchar *first, const port_wchar *second, size_t count) __asm__("wcsncmp");
+int PORT_MS_ABI port_ms_wcsncmp(const port_wchar *first, const port_wchar *second, size_t count) __asm__(PORT_ASM_NAME("wcsncmp"));
 int PORT_MS_ABI port_ms_wcsncmp(const port_wchar *first, const port_wchar *second, size_t count)
 {
     for (; count > 0; count--, first++, second++) {

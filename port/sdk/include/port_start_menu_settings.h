@@ -11,7 +11,8 @@ extern "C" {
 #define PORT_SETTINGS_RESET_LABEL "Reset PC Defaults"
 #define PORT_SETTINGS_RESET_HINT "Restore PC options to their defaults. Keyboard & Mouse has its own preset-aware reset."
 
-#define PORT_SETTING_VALUES 8
+#include "../runtime/resolution_presets.h"
+#define PORT_SETTING_VALUES PORT_RESOLUTION_CHOICES
 
 typedef struct {
     int setting;   // port_setting
@@ -27,10 +28,14 @@ typedef struct {
     int row_count, has_bindings; // a binding per port_kbm_action follows the settings on this card
 } port_settings_category;
 
-// Returns immutable, process-lifetime descriptors in menu order and writes their number to count.
+// Returns process-lifetime descriptors in menu order and writes their number to count.
 PORT_MS_ABI const port_settings_category *port_settings_categories(int *count);
 
 #define PORT_SETTINGS_PANE_ID 0x72000000
+#define PORT_CONTROLS_RUMBLE_TITLE_ID 0x72100000
+#define PORT_CONTROLS_RUMBLE_HINT_ID  0x72100001
+#define PORT_CONTROLS_RUMBLE_ON_ID    0x72100002
+#define PORT_CONTROLS_RUMBLE_OFF_ID   0x72100003
 enum { PORT_SETTINGS_KIND_COLUMN = 0x73000000, PORT_SETTINGS_ARG_COLUMN, PORT_SETTINGS_ENABLED_COLUMN };
 enum { PORT_ROW_SETTING, PORT_ROW_BINDING, PORT_ROW_RESET };
 typedef struct {
@@ -49,6 +54,12 @@ PORT_MS_ABI void port_settings_cancel(int owner);
 PORT_MS_ABI int port_settings_take_key(int owner);
 PORT_MS_ABI int port_settings_listening(int owner);
 PORT_MS_ABI void port_settings_reset_defaults(void);
+PORT_MS_ABI int port_settings_controller_rumble_enabled(void);
+PORT_MS_ABI int port_settings_controller_rumble_locked(void);
+PORT_MS_ABI int port_settings_toggle_controller_rumble(void);
+PORT_MS_ABI int port_release_toast_consume(char *title_out, unsigned int title_cap,
+    char *message_out, unsigned int message_cap);
+PORT_MS_ABI void port_release_toast_mark_seen(void);
 
 #ifdef __cplusplus
 }

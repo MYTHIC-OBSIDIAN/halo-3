@@ -40,6 +40,7 @@ Cbuffer_Table :: struct {
 	name:       string,
 	stage:      Stage,
 	layout:     ^Reflect_Cbuffer,
+	variants:   map[^Reflect_Cbuffer][]Gather,
 	size:       u32,
 	gathers:    [dynamic]Gather,
 	members:    int,
@@ -269,34 +270,39 @@ cb_enumerators :: proc(text: string, names: ^map[string]int) {
 
 // ---- the tables ----
 
+same_cbuffer_layout :: proc(a, b: ^Reflect_Cbuffer) -> bool {
+	if a.size != b.size || len(a.members) != len(b.members) {return false}
+	for m, i in a.members {
+		if m.name != b.members[i].name || !slice.equal(m.slots[:], b.members[i].slots[:]) {return false}
+	}
+	return true
+}
+
 cbuffer_build :: proc(jobs: []Job, mc: ^Microcode_Set, stats: ^Cbuffer_Stats) -> (tables: [dynamic]Cbuffer_Table, ok: bool) {
 	retail := retail_registers(mc)
-	// layouts by cbuffer name, from every compiled graphics shader (they must agree)
-	layouts := make(map[string]^Reflect_Cbuffer)
-	defer delete(layouts)
-	layout_stage := make(map[string]Stage)
-	defer delete(layout_stage)
+	// A v2 pack names each global cbuffer once. Keep gathers shared by every
+	// reflected layout there and bind the remaining copies per retail shader.
+	layouts: map[string][dynamic]^Reflect_Cbuffer
+	representative: map[^Reflect_Cbuffer]^Reflect_Cbuffer
+	layout_stage: map[string]Stage
 	for &j in jobs {
-		if j.status != .Ok {continue}
+		if j.status != .Ok || j.kind == WATER_PATCH_KIND {continue}
+		stage := j.stage == .CS ? Stage.VS : j.stage
 		for &c in j.refl.cbuffers {
-			// a compute shader's cbuffers (the DX11 memexport updates: Beam, ParticleUpdateVS, ContrailState, ..)
-			// carry the constants the Xbox update vertex shader read: vertex registers
-			stage := j.stage == .CS ? Stage.VS : j.stage
-			if old_stage, seen := layout_stage[c.name]; seen && old_stage != stage {continue}
+			if &c in representative {continue}
+			if prev, seen := layout_stage[c.name]; seen && prev != stage {continue}
 			layout_stage[c.name] = stage
-			old, seen := layouts[c.name]
-			if !seen {layouts[c.name] = &c; continue}
-			same := old.size == c.size && len(old.members) == len(c.members)
-			for m, mi in c.members {
-				if !same {break}
-				om := old.members[mi]
-				same = om.name == m.name && len(om.slots) == len(m.slots)
-				for sl, si in m.slots {if same {same = sl == om.slots[si]}}
+			if !(c.name in layouts) {layouts[c.name] = {}}
+			for variant in layouts[c.name] {
+				if same_cbuffer_layout(variant, &c) {representative[&c] = variant; break}
 			}
-			if !same {
+			if &c in representative {continue}
+			if len(layouts[c.name]) > 0 {
 				stats.layout_conflicts += 1
-				fmt.eprintfln("shaderpack: cbuffer %s: layout differs between shaders (%s)", c.name, j.name)
+				if !opts.cleanroom {continue}
 			}
+			append(&layouts[c.name], &c)
+			representative[&c] = &c
 		}
 	}
 
@@ -336,53 +342,94 @@ cbuffer_build :: proc(jobs: []Job, mc: ^Microcode_Set, stats: ^Cbuffer_Stats) ->
 	for k in layouts {append(&keys, k)}
 	slice.sort(keys[:])
 	for k in keys {
-		c := layouts[k]
-		t := Cbuffer_Table{name = c.name, size = c.size, stage = layout_stage[c.name], layout = c}
-		for &m in c.members {
-			t.members += 1
-			d, has := decls[strings.concatenate({c.name, ".", m.name}, context.temp_allocator)]
-			if !has {
-				stats.no_declaration += 1
+		parts: [dynamic]Cbuffer_Table
+		for c in layouts[k] {
+			t := Cbuffer_Table{name = c.name, size = c.size, stage = layout_stage[c.name], layout = c}
+			for &m in c.members {
+				t.members += 1
+				d, has := decls[strings.concatenate({c.name, ".", m.name}, context.temp_allocator)]
+				if !has && opts.cleanroom {
+					// Cleanroom cbuffers can declare ordinary HLSL fields. The retail
+					// constant table supplies register numbers for matching names.
+					d = Cb_Decl{buffer = c.name, name = m.name}
+					has = true
+				}
+				if !has {
+					stats.no_declaration += 1
+					append(&t.unresolved, m.name)
+					continue
+				}
+				if strings.has_suffix(m.name, "_pad") || strings.has_suffix(d.kname, "_pad") {stats.padding += 1; t.resolved += 1; continue}
+				if kr, kok := kregs[d.kname]; kok {
+					file := kr.file
+					if file == 0 {
+						file = 'c'
+						if strings.has_prefix(d.type, "bool") {file = 'b'}
+					}
+					member_gathers(&m, u32(kr.value), file, &t.gathers)
+					t.resolved += 1
+					continue
+				}
+				// a member the DX9 branch has no register name for: the retail shaders' constant tables, by name
+				if rc, rok := retail_register(retail, layout_stage[c.name], m.name); rok {
+					member_gathers(&m, u32(rc.reg), rc.set == REGSET_BOOL ? 'b' : rc.set == REGSET_INT4 ? 'i' : 'c', &t.gathers)
+					t.resolved += 1
+					stats.resolved_retail += 1
+					continue
+				}
+				// a member known only through aliases of its parts (ViewVS View_Projection: k_viewproj_xform_x ..)
+				if list, aok := aliases[strings.concatenate({c.name, ".", d.kname}, context.temp_allocator)]; aok && len(m.slots) > 0 {
+					all := true
+					base := m.slots[0].offset
+					for a in list {
+						kr, kok := kregs[a.kname]
+						if !kok {all = false; continue}
+						append(&t.gathers, Gather{dst = base + a.offset, size = 16, src = .Float, reg = u32(kr.value)})
+					}
+					if all {t.resolved += 1; continue}
+				}
 				append(&t.unresolved, m.name)
-				continue
 			}
-			if strings.has_suffix(m.name, "_pad") || strings.has_suffix(d.kname, "_pad") {stats.padding += 1; t.resolved += 1; continue}
-			if kr, kok := kregs[d.kname]; kok {
-				file := kr.file
-				if file == 0 {
-					file = 'c'
-					if strings.has_prefix(d.type, "bool") {file = 'b'}
-				}
-				member_gathers(&m, u32(kr.value), file, &t.gathers)
-				t.resolved += 1
-				continue
-			}
-			// a member the DX9 branch has no register name for: the retail shaders' constant tables, by name
-			if rc, rok := retail_register(retail, layout_stage[c.name], m.name); rok {
-				member_gathers(&m, u32(rc.reg), rc.set == REGSET_BOOL ? 'b' : rc.set == REGSET_INT4 ? 'i' : 'c', &t.gathers)
-				t.resolved += 1
-				stats.resolved_retail += 1
-				continue
-			}
-			// a member known only through aliases of its parts (ViewVS View_Projection: k_viewproj_xform_x ..)
-			if list, aok := aliases[strings.concatenate({c.name, ".", d.kname}, context.temp_allocator)]; aok && len(m.slots) > 0 {
-				all := true
-				base := m.slots[0].offset
-				for a in list {
-					kr, kok := kregs[a.kname]
-					if !kok {all = false; continue}
-					append(&t.gathers, Gather{dst = base + a.offset, size = 16, src = .Float, reg = u32(kr.value)})
-				}
-				if all {t.resolved += 1; continue}
-			}
-			append(&t.unresolved, m.name)
+			stats.members += t.members
+			stats.resolved += t.resolved
+			slice.sort_by(t.gathers[:], proc(a, b: Gather) -> bool {return a.dst < b.dst})
+			append(&parts, t)
 		}
+		t := parts[0]
 		stats.buffers += 1
-		stats.members += t.members
-		stats.resolved += t.resolved
-		slice.sort_by(t.gathers[:], proc(a, b: Gather) -> bool {return a.dst < b.dst})
+		if len(parts) > 1 {
+			counts: map[Gather]int
+			for part in parts {for g in part.gathers {counts[g] += 1}}
+			t.gathers = {}
+			for g in parts[0].gathers {if counts[g] == len(parts) {append(&t.gathers, g)}}
+			unresolved: map[string]bool
+			for part in parts {
+				for name in part.unresolved {unresolved[name] = true}
+				t.size = max(t.size, part.size)
+				extra: [dynamic]Gather
+				for g in part.gathers {if counts[g] != len(parts) {append(&extra, g)}}
+				t.variants[part.layout] = extra[:]
+			}
+			t.unresolved = {}
+			for name in unresolved {append(&t.unresolved, name)}
+			slice.sort(t.unresolved[:])
+			delete(unresolved)
+			delete(counts)
+		}
 		append(&tables, t)
+		delete(parts)
 	}
+	by_name: map[string]int
+	for t, i in tables {by_name[t.name] = i}
+	defer delete(by_name)
+	defer delete(layout_stage)
+	defer delete(representative)
+	defer delete(layouts)
+	for c, variant in representative {
+		t := &tables[by_name[c.name]]
+		if variant != c && len(t.variants) > 0 {t.variants[c] = t.variants[variant]}
+	}
+
 	return tables, true
 }
 
@@ -464,6 +511,7 @@ k_member_renames := [?][2]string{
 
 retail_name :: proc(member: string) -> string {
 	for r in k_member_renames {if r[0] == member {return r[1]}}
+	if opts.cleanroom {return strings.to_lower(member, context.temp_allocator)}
 	return member
 }
 
@@ -509,11 +557,19 @@ microcode_cbuffer_overrides :: proc(constants: []Xbox_Constant, refl: ^Reflectio
 		ti, ok := index[c.name]
 		if !ok {continue}
 		t := &tables[ti]
+		extra := t.variants[&c]
+		for g in extra {
+			x := g
+			x.buffer = u32(ti)
+			append(out, x)
+		}
+		overrides += len(extra)
 		for &m in c.members {
 			if len(m.slots) == 0 {continue}
 			want := retail_name(m.name)
 			for k in constants {
-				if k.name != want || k.set == REGSET_SAMPLER {continue}
+				if k.set == REGSET_SAMPLER {continue}
+				if k.name != want && !(opts.cleanroom && want == "simple_light_count" && k.name == "simple_light_count_int") {continue}
 				file: u8 = k.set == REGSET_BOOL ? 'b' : k.set == REGSET_INT4 ? 'i' : 'c'
 				mine: [dynamic]Gather
 				defer delete(mine)
@@ -521,7 +577,9 @@ microcode_cbuffer_overrides :: proc(constants: []Xbox_Constant, refl: ^Reflectio
 				differs := false
 				for g in mine {
 					found := false
-					for tg in t.gathers {if tg.dst == g.dst && tg.reg == g.reg && tg.src == g.src {found = true; break}}
+					for group in ([2][]Gather{t.gathers[:], extra}) {
+						for tg in group {if tg == g {found = true; break}}
+					}
 					if !found {differs = true}
 				}
 				if differs {

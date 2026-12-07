@@ -658,6 +658,11 @@ extern "C" int network_storage_cache_handle_bitmap_load_task(s_network_storage_b
 // @address 0x3ada60 ?network_blf_find_chunk_in_file@@YAPAXPBDKJFW4e_blf_file_authentication_type@@PAK@Z
 
 
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int port_hd_map_icon_read(const char *blf_path, void **out_data, unsigned int *out_size);
+extern "C" void port_hd_map_icon_free(void *data);
+#endif
+
 // @address 0x492960 network_storage_cache_load_bitmap_file
 extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_load_operation *operation)
 {
@@ -698,7 +703,24 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
 #endif
         if (!abort) {
             char path[256];
-            operation->mounted = content_catalogue_make_ready_for_path(file_reference_get_name(operation->file, 13, path, 256), true);
+            const char *name = file_reference_get_name(operation->file, 13, path, 256);
+#if !defined(_XBOX) || defined(__clang__)
+            void *hd_data = 0;
+            unsigned int hd_size = 0;
+            if (name && port_hd_map_icon_read(name, &hd_data, &hd_size)) {
+                bool decoded = network_storage_cache_load_bitmap_slot(
+                    &g_gui_custom_bitmap_storage_data, operation->destination,
+                    hd_data, (long)hd_size, operation->context);
+                port_hd_map_icon_free(hd_data);
+                if (decoded) {
+                    progress = true;
+                    complete = true;
+                    operation->state = 3;
+                }
+            }
+            if (!complete) {
+#endif
+            operation->mounted = content_catalogue_make_ready_for_path(name, true);
             unsigned long error;
             if (file_open(operation->file, 1, &error)) {
                 if (file_get_size(operation->file, &operation->file_size) && operation->file_size < operation->capacity) {
@@ -708,6 +730,9 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
                 if (!progress)
                     file_close(operation->file);
             }
+#if !defined(_XBOX) || defined(__clang__)
+            }
+#endif
         }
     } else if (operation->state == 1) {
         if (!abort && file_read(operation->file, operation->file_size, true, operation->buffer)) {
@@ -728,9 +753,9 @@ extern "C" e_async_completion network_storage_cache_load_bitmap_file(s_cache_loa
                     operation->buffer, operation->file_size, 0x6d617069, 1, _blf_file_authentication_none, &chunk_size));
             // the chunk payload's version and size are big-endian file data, which the Xbox loads natively;
             // a little-endian host must swap them (0x59c2 would read as 0xc2590000 and reject the image)
-            const long chunk_version = chunk ? (long)byte_swap_long((unsigned long)chunk->version) : 0;
-            const long chunk_data_size = chunk ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
-            if (chunk && (long)chunk_size > 8 && chunk_data_size == (long)chunk_size - 8 &&
+            const long chunk_version = (chunk && chunk_size > 8u) ? (long)byte_swap_long((unsigned long)chunk->version) : -1;
+            const long chunk_data_size = (chunk && chunk_size > 8u) ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
+            if (chunk && (long)chunk_size > 8 && chunk_data_size > 0 && chunk_data_size == (long)chunk_size - 8 &&
                 chunk_version >= 0 && chunk_version < 2 &&
                 network_storage_cache_load_bitmap_slot(&g_gui_custom_bitmap_storage_data, operation->destination,
                     chunk->data, chunk_data_size, operation->context))

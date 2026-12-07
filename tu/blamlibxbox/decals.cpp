@@ -1257,7 +1257,11 @@ __forceinline unsigned short *c_rasterizer_index_buffer::write_lock()
     unsigned short *locked = 0;
     if (c_rasterizer::get_device()) {
         if (g_restricted_address[2]) locked = (unsigned short *)D3DIndexBuffer_Lock(m_d3d_buffer, 0, 0, 0);
+#ifdef HALO3_64BIT
+        else locked = (unsigned short *)port_tag_decode(m_d3d_buffer->Address);
+#else
         else locked = (unsigned short *)(UINT_PTR)m_d3d_buffer->Address;
+#endif
     }
     return locked;
 }

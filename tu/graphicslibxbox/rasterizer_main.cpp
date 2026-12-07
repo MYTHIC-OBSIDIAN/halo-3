@@ -545,23 +545,29 @@ bool c_rasterizer::m_use_floating_point_z_buffer;
 #if defined(__clang__) && defined(_MSC_VER)
 // The Windows and Linux ports both use the MSVC ABI. Legacy render callers
 // reach these members through C symbols until they can use c_rasterizer directly.
+#if defined(HALO3_MACHO)
+#define PORT_RASTERIZER_CPP_PREFIX "_"
+#else
+#define PORT_RASTERIZER_CPP_PREFIX ""
+#endif
 __asm__(
     ".globl " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_device\n"
     ".set " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_device, "
 #if defined(_WIN64)
-    "\"?g_device@c_rasterizer@@0PEAUD3DDevice@@EA\"\n"
+    "\"" PORT_RASTERIZER_CPP_PREFIX "?g_device@c_rasterizer@@0PEAUD3DDevice@@EA\"\n"
 #else
-    "\"?g_device@c_rasterizer@@0PAUD3DDevice@@A\"\n"
+    "\"" PORT_RASTERIZER_CPP_PREFIX "?g_device@c_rasterizer@@0PAUD3DDevice@@A\"\n"
 #endif
     ".globl " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_current_z_buffer_mode\n"
     ".set " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_current_z_buffer_mode, "
-    "\"?g_current_z_buffer_mode@c_rasterizer@@0W4e_z_buffer_mode@1@A\"\n"
+    "\"" PORT_RASTERIZER_CPP_PREFIX "?g_current_z_buffer_mode@c_rasterizer@@0W4e_z_buffer_mode@1@A\"\n"
     ".globl " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_alpha_blend_mode\n"
     ".set " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_alpha_blend_mode, "
-    "\"?g_current_alpha_blend_mode@c_rasterizer@@0W4e_alpha_blend_mode@1@A\"\n"
+    "\"" PORT_RASTERIZER_CPP_PREFIX "?g_current_alpha_blend_mode@c_rasterizer@@0W4e_alpha_blend_mode@1@A\"\n"
     ".globl " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_use_floating_point_z_buffer\n"
     ".set " _CRT_STRINGIZE(__USER_LABEL_PREFIX__) "g_rasterizer_use_floating_point_z_buffer, "
-    "\"?m_use_floating_point_z_buffer@c_rasterizer@@0_NA\"\n");
+    "\"" PORT_RASTERIZER_CPP_PREFIX "?m_use_floating_point_z_buffer@c_rasterizer@@0_NA\"\n");
+#undef PORT_RASTERIZER_CPP_PREFIX
 #endif
 
 // @address 0x17bf18 ?rasterizer_main_setup_hdr_render_targets@@YAX_N0@Z
@@ -2747,7 +2753,7 @@ void c_rasterizer::shell_initialize(bool, bool)
                 rasterizer_main_initialize_memory();
                 rasterizer_main_lens_flares_reset();
                 g_lens_flare_globals.frame = 0;
-                port_ui_hd_text_reserve_atlases(); // port: before maps take the memory below 4 GB
+                port_ui_hd_text_reserve_atlases();
             }
             g_rasterizer_main_initialized = true;
         }

@@ -12,6 +12,7 @@
 // seq order, a frame that is missing or late is concealed (the decoder's extrapolation, faded to silence over
 // 100 ms), frames that arrive after their turn are dropped, and a buffer that holds more than it needs (its low point
 // over a second above 40 ms, or 240 ms at any time) is decoded ahead without playing to bring the delay back.
+#include "../runtime/port_cpu.h"
 #include "xhv_voice.h"
 #include "xhv_host.h"
 #include "xhv_codec.h"
@@ -224,7 +225,7 @@ static volatile char g_capture_lock;
 static void capture_lock(void)
 {
     while (__atomic_test_and_set(&g_capture_lock, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void capture_unlock(void) { __atomic_clear(&g_capture_lock, __ATOMIC_RELEASE); }
 

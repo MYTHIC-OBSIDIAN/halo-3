@@ -12,6 +12,9 @@
 //             reports the new value and the writer's return addresses, then the run goes on. Finds who overwrites a
 //             datum (the reports name the instruction after the write).
 #include "port_runtime.h"
+#ifdef HALO3_64BIT
+#include "../include/port_tag_address.h"
+#endif
 #include "../kernel/win32_host.h"
 
 typedef long(__stdcall *port_exception_handler)(void *exception_pointers);
@@ -119,6 +122,10 @@ static void port_find_image(void)
         return;
     port_image_base = base;
     port_image_size = *(const unsigned long *)(pe + 24 + 56); // OptionalHeader.SizeOfImage
+#ifdef HALO3_64BIT
+    if (!port_tag_map(base, port_image_size))
+        __builtin_trap();
+#endif
 }
 
 static int port_in_image(port_addr address)

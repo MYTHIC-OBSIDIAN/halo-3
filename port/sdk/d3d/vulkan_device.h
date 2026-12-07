@@ -58,6 +58,12 @@ static inline int port_vulkan_device_active_fast(void) { return __atomic_load_n(
 /* Waits for the GPU and releases every GPU object (tests; the game never shuts the device down). */
 void PORT_MS_ABI port_vulkan_device_shutdown(void);
 
+/* Finish the current frame, then select slot 0 (primary) or 1 (HALO3_SHADER_PACK_ALT).
+ * One request can be pending. Poll once per engine frame for the result. switch_ms measures
+ * the selection itself. after_frame is the last submitted frame before the selection. */
+const char *port_vk_request_shader_pack(unsigned int slot);
+int port_vk_poll_shader_pack(unsigned int *slot, const char **path, double *switch_ms, unsigned int *after_frame);
+
 /* ---- register shadows (the D3DDevice's m_Constants) ---- */
 
 struct s_port_vk_shadows {
@@ -403,7 +409,7 @@ uint32_t PORT_MS_ABI port_vk_frame_rate(void);
 /* The rate of the D3D device's vertical blanks (D3DDevice_SetVerticalBlankCallback), which pace the game's frames:
  * 60 Hz (the console's display) at HALO3_FPS=30, else HALO3_FPS (1000 for 0). The video mode keeps reporting 60 Hz: the
  * game derives its 30 Hz tick rate from it (game_options_initialize_default). */
-uint32_t PORT_MS_ABI port_vk_vertical_blank_rate(void);
+uint32_t PORT_MS_ABI port_vk_vertical_blank_rate(int clock_thread);
 
 /* Whether the game interpolates the frames between two 30 Hz ticks (its render-side interpolation): above HALO3_FPS=30,
  * unless HALO3_INTERPOLATE=0 (the frames between two ticks are then drawn as
@@ -497,6 +503,8 @@ void PORT_MS_ABI port_vk_end_export(uint32_t index);
  * like port_vulkan_storage_read. Returns 1 on success, 0 when the memory has no export storage or the range is outside
  * it. */
 int PORT_MS_ABI port_vk_export_read(const void *base, uint32_t record, uint32_t count, void *out, uint32_t *out_stride);
+/* Pre-HUD post-tonemap anti-aliasing (FXAA / SMAA) on the currently bound color render target 0 over [x0,y0,x1,y1). */
+void PORT_MS_ABI port_vk_apply_antialiasing(int x0, int y0, int x1, int y1);
 
 #ifdef __cplusplus
 }

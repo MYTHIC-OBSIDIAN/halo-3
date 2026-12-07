@@ -2,6 +2,10 @@
 // initializers; the C library through gpu_crt.h; Vulkan through vulkan_mini.h and the loader opened at run time.
 #include "vulkan_internal.h"
 #include "vulkan_host.h"
+#include "vulkan_bc.h"
+#include "vulkan_profile.h"
+#include "gpu_fastpath.h"
+#include "gpu_host.h"
 #include "../runtime/port_runtime.h"
 
 #include <stdarg.h>
@@ -13,28 +17,89 @@ using vulkan_recording::recording_command_buffer;
 
 static void bindless_forget(s_vulkan_backend *backend, uint32_t binding, uint64_t identity);
 
-struct s_memexport_sync_range {
-    uint64_t base, end;
-    bool write;
-};
-
 struct s_memexport_batch {
-    static constexpr uint32_t capacity = 512;
+    static constexpr uint32_t capacity = 4096;
     uint32_t count;
     bool active;
-    s_memexport_sync_range ranges[capacity];
+    bool has_buf_read;
+    bool has_buf_write;
+    bool has_bda_read;
+    bool has_bda_write;
+    bool read_bloom_all;
+    bool write_bloom_all;
+    uint64_t read_bloom[4];
+    uint64_t write_bloom[4];
+    s_gpu_fp_memexport_range ranges[capacity];
+    struct {
+        uint32_t *indices;
+        uint32_t count;
+        const s_vulkan_pipeline *pipeline;
+        uint64_t epoch;
+        size_t command_end;
+        s_gpu_fp_descriptor bindings[7];
+    } particles;
+
+    void reset_ranges()
+    {
+        count = 0;
+        has_buf_read = false;
+        has_buf_write = false;
+        has_bda_read = false;
+        has_bda_write = false;
+        read_bloom_all = false;
+        write_bloom_all = false;
+        read_bloom[0] = read_bloom[1] = read_bloom[2] = read_bloom[3] = 0;
+        write_bloom[0] = write_bloom[1] = write_bloom[2] = write_bloom[3] = 0;
+    }
+
+    void record_range(const s_gpu_fp_memexport_range &r)
+    {
+        ranges[count++] = r;
+        if (r.buffer) {
+            if (r.write) has_buf_write = true;
+            else has_buf_read = true;
+        } else {
+            if (r.write) has_bda_write = true;
+            else has_bda_read = true;
+        }
+        const uint64_t p0 = r.base >> 12;
+        const uint64_t p1 = (r.end > r.base ? r.end - 1u : r.base) >> 12;
+        if (p1 - p0 >= 32u) {
+            if (r.write) write_bloom_all = true;
+            else read_bloom_all = true;
+            return;
+        }
+        uint64_t *bloom = r.write ? write_bloom : read_bloom;
+        const uint64_t tag = r.buffer ? ((uint64_t)(uintptr_t)r.buffer >> 4) : 0u;
+        for (uint64_t p = p0; p <= p1; ++p) {
+            const uint32_t h = (uint32_t)((p ^ tag) & 255u);
+            bloom[h >> 6] |= 1ull << (h & 63u);
+        }
+    }
 };
 
 // Private recording state, allocated with each backend.
 struct s_vulkan_backend_storage {
     s_vulkan_backend backend;
     s_memexport_batch memexport;
+    s_port_gpu_monitor *source_layouts;
 };
 static_assert(__is_standard_layout(s_vulkan_backend_storage), "backend storage must share its first member's address");
 
 static s_memexport_batch &memexport_batch(s_vulkan_backend *backend)
 {
     return reinterpret_cast<s_vulkan_backend_storage *>(backend)->memexport;
+}
+
+// Source pipeline workers share the growable descriptor and pipeline layout tables with render passes.
+s_source_layout_guard::s_source_layout_guard(s_vulkan_backend *backend)
+    : monitor(reinterpret_cast<s_vulkan_backend_storage *>(backend)->source_layouts)
+{
+    if (monitor) port_gpu_monitor_lock(monitor);
+}
+s_source_layout_guard::~s_source_layout_guard()
+{
+    if (monitor) port_gpu_monitor_unlock(monitor);
 }
 
 // ---- logging ----
@@ -272,7 +337,8 @@ static void command_checkpoint(s_vulkan_backend *backend, VkCommandBuffer comman
         return;
     backend->command_serial = (backend->command_serial + 1u) & 0x7fffffffu;
     backend->command_names[backend->command_serial & 8191u] = name;
-    backend->vk.vkCmdSetCheckpointNV(command_buffer, (const void *)(size_t)(0x80000000u | backend->command_serial));
+    backend->commands.emit(backend->vk.vkCmdSetCheckpointNV, command_buffer,
+                           (const void *)(size_t)(0x80000000u | backend->command_serial));
 }
 
 static bool load_device_functions(s_vulkan_backend *backend)
@@ -290,6 +356,23 @@ static bool load_device_functions(s_vulkan_backend *backend)
 #define LOAD_OPTIONAL(name) vk.name = (PFN_##name)vk.vkGetDeviceProcAddr(backend->device, #name);
     VULKAN_MINI_DEVICE_OPTIONAL_FUNCTIONS(LOAD_OPTIONAL)
 #undef LOAD_OPTIONAL
+    backend->commands.dispatch = {
+        vk.vkCmdPushConstants,
+        vk.vkCmdBindVertexBuffers2,
+        vk.vkCmdBindIndexBuffer,
+        vk.vkCmdDrawIndexed,
+        vk.vkCmdDraw,
+        vk.vkCmdBindPipeline,
+        vk.vkCmdBindDescriptorSets,
+        vk.vkCmdSetCullMode,
+        vk.vkCmdSetFrontFace,
+        vk.vkCmdSetDepthBiasEnable,
+        vk.vkCmdSetDepthBias,
+        vk.vkCmdSetDepthTestEnable,
+        vk.vkCmdSetDepthWriteEnable,
+        vk.vkCmdSetDepthCompareOp,
+        vk.vkCmdSetStencilTestEnable,
+    };
     return complete;
 }
 
@@ -310,6 +393,7 @@ static const char *window_system_extension(uint32_t window_system)
     case k_vulkan_window_system_xlib: return VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_xcb: return VK_KHR_XCB_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_wayland: return VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+    case k_vulkan_window_system_android: return VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
     case k_vulkan_window_system_headless: return VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME;
     default: return 0;
     }
@@ -347,6 +431,10 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
             backend->window_system = info->window_system;
         } else {
             vulkan_log(backend, "vulkan: %s is not available: no presentation", surface_extension);
+            if (info->window_system == k_vulkan_window_system_android) {
+                free(extensions);
+                return VK_ERROR_EXTENSION_NOT_PRESENT;
+            }
         }
     }
 
@@ -411,29 +499,10 @@ static VkResult create_instance(s_vulkan_backend *backend, const s_vulkan_backen
 
 // ---- physical device ----
 
-struct s_device_features {
-    VkPhysicalDeviceFeatures2 features;
-    VkPhysicalDeviceVulkan11Features vulkan11;
-    VkPhysicalDeviceVulkan12Features vulkan12;
-    VkPhysicalDeviceVulkan13Features vulkan13;
-};
-
-static void chain_features(s_device_features *features)
-{
-    memset(features, 0, sizeof(*features));
-    features->features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features->features.pNext = &features->vulkan11;
-    features->vulkan11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
-    features->vulkan11.pNext = &features->vulkan12;
-    features->vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    features->vulkan12.pNext = &features->vulkan13;
-    features->vulkan13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-}
-
 // Whether a device can run the backend: Vulkan 1.3, scalar block layout (the shaders' D3D buffer packing), dynamic
 // rendering, and a queue family with graphics and compute. *out_reason says why not.
 static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice device,
-                               const VkPhysicalDeviceProperties &properties, uint32_t *out_family,
+                               const VkPhysicalDeviceProperties &properties, uint32_t abi, uint32_t *out_family,
                                const char **out_reason)
 {
     s_vulkan_functions &vk = backend->vk;
@@ -444,13 +513,29 @@ static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice devic
     s_device_features features;
     chain_features(&features);
     vk.vkGetPhysicalDeviceFeatures2(device, &features.features);
-    if (!features.vulkan12.scalarBlockLayout) {
-        *out_reason = "no scalarBlockLayout";
+    VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
+    if (abi == XE_ABI_VERSION_BINDLESS) {
+        indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+        VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &indexing};
+        vk.vkGetPhysicalDeviceProperties2(device, &props);
+    }
+    if (const char *missing = vulkan_profile::requirement(features, properties.limits, indexing, abi)) {
+        *out_reason = missing;
         return false;
     }
-    if (!features.vulkan13.dynamicRendering) {
-        *out_reason = "no dynamicRendering";
+    if (const char *missing = vulkan_profile::format_requirement(device, vk.vkGetPhysicalDeviceFormatProperties)) {
+        *out_reason = missing;
         return false;
+    }
+    if (backend->window_system == k_vulkan_window_system_android) {
+        uint32_t count = 0;
+        vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
+        auto *extensions = (VkExtensionProperties *)calloc(count + 1, sizeof(VkExtensionProperties));
+        if (!extensions) { *out_reason = "out of memory"; return false; }
+        bool present = vk.vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions) == VK_SUCCESS &&
+                       has_extension(extensions, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        free(extensions);
+        if (!present) { *out_reason = "screen presentation (VK_KHR_swapchain)"; return false; }
     }
     uint32_t family_count = 0;
     vk.vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, 0);
@@ -463,8 +548,7 @@ static bool device_is_suitable(s_vulkan_backend *backend, VkPhysicalDevice devic
     vk.vkGetPhysicalDeviceQueueFamilyProperties(device, &family_count, families);
     bool found = false;
     for (uint32_t i = 0; i < family_count && !found; i++) {
-        const uint32_t needed = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
-        if ((families[i].queueFlags & needed) == needed && families[i].queueCount > 0) {
+        if (vulkan_profile::graphics_compute(families[i])) {
             *out_family = i;
             found = true;
         }
@@ -486,7 +570,7 @@ static uint32_t device_type_rank(uint32_t type)
     }
 }
 
-static VkResult select_physical_device(s_vulkan_backend *backend, int32_t forced_index)
+static VkResult select_physical_device(s_vulkan_backend *backend, int32_t forced_index, uint32_t abi)
 {
     s_vulkan_functions &vk = backend->vk;
     uint32_t count = 0;
@@ -508,7 +592,7 @@ static VkResult select_physical_device(s_vulkan_backend *backend, int32_t forced
         vk.vkGetPhysicalDeviceProperties(devices[i], &properties);
         uint32_t family = 0;
         const char *reason = "";
-        bool suitable = device_is_suitable(backend, devices[i], properties, &family, &reason);
+        bool suitable = device_is_suitable(backend, devices[i], properties, abi, &family, &reason);
         vulkan_log(backend, "vulkan: device %u: %s (%s, Vulkan %u.%u.%u)%s%s", i, properties.deviceName,
                    device_type_name(properties.deviceType), VK_API_VERSION_MAJOR(properties.apiVersion),
                    VK_API_VERSION_MINOR(properties.apiVersion), VK_API_VERSION_PATCH(properties.apiVersion),
@@ -541,7 +625,14 @@ static VkResult select_physical_device(s_vulkan_backend *backend, int32_t forced
         vulkan_log(backend, "vulkan: no suitable device");
         return VK_ERROR_INCOMPATIBLE_DRIVER;
     }
-    vk.vkGetPhysicalDeviceProperties(backend->physical_device, &backend->properties);
+    VkPhysicalDeviceDriverProperties driver = {};
+    driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties = {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &driver;
+    vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &properties);
+    backend->properties = properties.properties;
+    backend->driver_id = driver.driverID;
     vk.vkGetPhysicalDeviceMemoryProperties(backend->physical_device, &backend->memory_properties);
     return VK_SUCCESS;
 }
@@ -561,6 +652,7 @@ static const size_t k_optional_core_features[] = {
     offsetof(VkPhysicalDeviceFeatures, depthClamp),
     offsetof(VkPhysicalDeviceFeatures, depthBiasClamp),
     offsetof(VkPhysicalDeviceFeatures, fillModeNonSolid),
+    offsetof(VkPhysicalDeviceFeatures, largePoints),
     offsetof(VkPhysicalDeviceFeatures, samplerAnisotropy),
     offsetof(VkPhysicalDeviceFeatures, textureCompressionBC),
     offsetof(VkPhysicalDeviceFeatures, occlusionQueryPrecise),
@@ -574,48 +666,49 @@ static const size_t k_optional_core_features[] = {
     offsetof(VkPhysicalDeviceFeatures, shaderInt16),
 };
 
-static uint32_t choose_depth_format(s_vulkan_backend *backend)
-{
-    static const uint32_t candidates[] = { VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT };
-    for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        VkFormatProperties properties;
-        backend->vk.vkGetPhysicalDeviceFormatProperties(backend->physical_device, (VkFormat)candidates[i], &properties);
-        if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0)
-            return candidates[i];
-    }
-    return VK_FORMAT_UNDEFINED;
-}
-
 static bool supports_xenos_abi6(s_vulkan_backend *backend, const s_device_features &features)
 {
-    const VkPhysicalDeviceVulkan12Features &v12 = features.vulkan12;
-    if (!v12.bufferDeviceAddress || !features.features.features.shaderSampledImageArrayDynamicIndexing ||
-        !v12.runtimeDescriptorArray || !v12.descriptorBindingSampledImageUpdateAfterBind ||
-        !v12.descriptorBindingPartiallyBound || !v12.descriptorBindingUpdateUnusedWhilePending)
-        return false;
-
     VkPhysicalDeviceDescriptorIndexingProperties indexing = {};
     indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
     VkPhysicalDeviceProperties2 query = {};
     query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     query.pNext = &indexing;
     backend->vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &query);
-    const VkPhysicalDeviceLimits &limits = query.properties.limits;
-    constexpr uint32_t constants = 4;
-    return indexing.maxDescriptorSetUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
-           indexing.maxDescriptorSetUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
-           indexing.maxPerStageDescriptorUpdateAfterBindSampledImages >= XE_V6_IMAGES &&
-           indexing.maxPerStageDescriptorUpdateAfterBindSamplers >= XE_V6_SAMPLERS &&
-           indexing.maxPerStageUpdateAfterBindResources >= XE_V6_IMAGES + XE_V6_SAMPLERS + constants &&
-           indexing.maxUpdateAfterBindDescriptorsInAllPools >= XE_V6_IMAGES + XE_V6_SAMPLERS &&
-           limits.maxBoundDescriptorSets >= 2 && limits.maxPerStageDescriptorUniformBuffers >= constants &&
-           limits.maxDescriptorSetUniformBuffersDynamic >= constants && limits.maxPerStageResources >= constants &&
-           limits.maxPushConstantsSize >= sizeof(xe_push_v6);
+    return !vulkan_profile::requirement(features, query.properties.limits, indexing, XE_ABI_VERSION_BINDLESS);
 }
 
 extern "C" uint32_t vulkan_backend_supports_xenos_abi6(const s_vulkan_backend *backend)
 {
     return backend != 0 && backend->xenos_abi6_supported;
+}
+
+static constexpr VkDescriptorType k_source_types[] = {
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER
+};
+
+static void create_source_layouts(s_vulkan_backend *backend)
+{
+    for (uint32_t stage = 0; stage < 2; ++stage) {
+        VkDescriptorSetLayoutBinding bindings[3] = {};
+        VkDescriptorBindingFlags flags[3];
+        for (uint32_t i = 0; i < 3; ++i) {
+            bindings[i] = {i, k_source_types[i], backend->source_page_size,
+                           static_cast<VkShaderStageFlags>(stage ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT), nullptr};
+            flags[i] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+        }
+        const VkDescriptorSetLayoutBindingFlagsCreateInfo indexed = {
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO, nullptr, 3, flags
+        };
+        const VkDescriptorSetLayoutCreateInfo layout = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            &indexed, VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, 3, bindings };
+        VkDescriptorSetLayoutSupport support = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+        backend->vk.vkGetDescriptorSetLayoutSupport(backend->device, &layout, &support);
+        if (!support.supported || backend->vk.vkCreateDescriptorSetLayout(backend->device, &layout, nullptr,
+                                                                         &backend->source_tables[stage]) != VK_SUCCESS) {
+            backend->source_indexing = false;
+            return;
+        }
+    }
 }
 
 static VkResult create_device(s_vulkan_backend *backend)
@@ -630,6 +723,19 @@ static VkResult create_device(s_vulkan_backend *backend)
         *(VkBool32 *)((uint8_t *)&enabled.features.features + offset) =
             *(const VkBool32 *)((const uint8_t *)&supported.features.features + offset);
     }
+    int32_t no_bc = 0;
+    if (environment_integer("HALO3_VULKAN_NO_BC", &no_bc) && no_bc)
+        enabled.features.features.textureCompressionBC = VK_FALSE;
+    backend->image_gather_extended = enabled.features.features.shaderImageGatherExtended != 0;
+    backend->has_bc = enabled.features.features.textureCompressionBC != 0;
+    backend->fill_mode_non_solid = enabled.features.features.fillModeNonSolid != 0;
+    backend->large_points = enabled.features.features.largePoints != 0;
+    backend->independent_blend = enabled.features.features.independentBlend != 0;
+    if (!backend->has_bc)
+        vulkan_log(backend, "vulkan: decoding BC1-BC5 textures on the CPU");
+    int32_t no_clip = 0;
+    if (environment_integer("HALO3_VULKAN_NO_CLIP_DISTANCE", &no_clip) && no_clip)
+        enabled.features.features.shaderClipDistance = VK_FALSE;
     enabled.vulkan11.shaderDrawParameters = supported.vulkan11.shaderDrawParameters;
     enabled.vulkan12.scalarBlockLayout = VK_TRUE;
     enabled.vulkan12.uniformBufferStandardLayout = supported.vulkan12.uniformBufferStandardLayout;
@@ -648,11 +754,16 @@ static VkResult create_device(s_vulkan_backend *backend)
         enabled.vulkan12.bufferDeviceAddress = VK_TRUE;
         backend->buffer_addresses = 1;
     }
-    // translated Xenos shaders (shader pack version 3, xenos_spirv_abi.h): vertex streams and memexport by buffer device
-    // address (core in 1.3), the water's tessellation, rectangle lists through a geometry shader, user clip planes
+    // Both the performance and translated packs can tessellate water.
+    enabled.features.features.tessellationShader = enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
+    // translated Xenos shaders: vertex streams and memexport by buffer device address, rectangle lists through
+    // a geometry shader (shader pack version 3, xenos_spirv_abi.h)
     if (backend->xenos_requested) {
         enabled.vulkan12.bufferDeviceAddress = supported.vulkan12.bufferDeviceAddress;
-        enabled.features.features.tessellationShader = supported.features.features.tessellationShader;
+        if (backend->driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && supported.features.features.shaderInt64) {
+            enabled.features.features.shaderInt64 = VK_TRUE;
+            backend->xenos_scalar_addresses = true;
+        }
         enabled.features.features.geometryShader = supported.features.features.geometryShader;
         if (!supported.vulkan12.bufferDeviceAddress)
             vulkan_log(backend, "vulkan: the device has no bufferDeviceAddress: translated Xenos shaders cannot fetch vertices");
@@ -663,6 +774,37 @@ static VkResult create_device(s_vulkan_backend *backend)
             enabled.vulkan12.descriptorBindingPartiallyBound = VK_TRUE;
             enabled.vulkan12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
             backend->xenos_abi6_supported = true;
+        }
+    }
+    int32_t source_tables = 1;
+    environment_integer("HALO3_VULKAN_SOURCE_TABLES", &source_tables);
+    if (source_tables && supported.features.features.shaderUniformBufferArrayDynamicIndexing &&
+        supported.features.features.shaderSampledImageArrayDynamicIndexing &&
+        supported.vulkan12.descriptorBindingUniformBufferUpdateAfterBind &&
+        supported.vulkan12.descriptorBindingSampledImageUpdateAfterBind && supported.vulkan12.descriptorBindingPartiallyBound) {
+        VkPhysicalDeviceDescriptorIndexingProperties limits = {};
+        limits.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES;
+        VkPhysicalDeviceProperties2 props = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits };
+        vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &props);
+        // The two stage tables can coexist with ordinary reflected sets in a mixed pipeline.
+        if (!enabled.features.features.robustBufferAccess || limits.robustBufferAccessUpdateAfterBind) {
+            const uint32_t candidates[] = { k_source_page_size, 4096u, 2048u, 1024u, 512u, 256u };
+            for (uint32_t n : candidates) {
+                if (n > k_source_page_size)
+                    continue;
+                if (vulkan_profile::source_table_limits(props.properties.limits, limits, n,
+                        4*(k_source_vertex_indices + k_source_pixel_indices),
+                        6*n*backend->frame_count + (backend->xenos_abi6_supported ? XE_V6_IMAGES + XE_V6_SAMPLERS : 0))) {
+                    enabled.features.features.shaderUniformBufferArrayDynamicIndexing = VK_TRUE;
+                    enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+                    enabled.vulkan12.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+                    enabled.vulkan12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    enabled.vulkan12.descriptorBindingPartiallyBound = VK_TRUE;
+                    backend->source_indexing = true;
+                    backend->source_page_size = n;
+                    break;
+                }
+            }
         }
     }
     backend->device_address = enabled.vulkan12.bufferDeviceAddress != 0;
@@ -676,7 +818,7 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
-    const char *extensions[4];
+    const char *extensions[5];
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT pipeline_library = {};
     pipeline_library.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
     uint32_t extension_count = 0;
@@ -697,6 +839,10 @@ static VkResult create_device(s_vulkan_backend *backend)
                 vulkan_log(backend, "vulkan: the device has no %s: no presentation", VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         }
         backend->presentation = extension_count != 0;
+        if (has_extension(available, count, "VK_EXT_load_store_op_none")) {
+            extensions[extension_count++] = "VK_EXT_load_store_op_none";
+            backend->load_op_none = true;
+        }
         if (want_checkpoints) {
             if (has_extension(available, count, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME)) {
                 extensions[extension_count++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
@@ -706,11 +852,11 @@ static VkResult create_device(s_vulkan_backend *backend)
                            VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
             }
         }
-        // translated Xenos shaders: graphics pipeline libraries (each shader compiled once, pipelines linked from the
+        // Graphics pipeline libraries (each shader compiled once, pipelines linked from the
         // parts; vulkan_pipeline_library_*), unless HALO3_PIPELINE_LIBRARY=0
         int32_t library_setting = 1;
         environment_integer("HALO3_PIPELINE_LIBRARY", &library_setting);
-        if (backend->xenos_requested && library_setting != 0 &&
+        if (library_setting != 0 &&
             has_extension(available, count, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
             has_extension(available, count, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME)) {
             VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT supported_library = {};
@@ -761,7 +907,9 @@ static VkResult create_device(s_vulkan_backend *backend)
     if (backend->checkpoints && (vk.vkCmdSetCheckpointNV == 0 || vk.vkGetQueueCheckpointDataNV == 0))
         backend->checkpoints = 0;
     vk.vkGetDeviceQueue(backend->device, backend->queue_family, 0, &backend->queue);
-    backend->depth_format = choose_depth_format(backend);
+    backend->pwl_float16 = !vulkan_format_blendable_filterable(backend, VK_FORMAT_R16G16B16A16_UNORM) ||
+                           !vulkan_format_storage(backend, VK_FORMAT_R16G16B16A16_UNORM);
+    backend->depth_format = vulkan_profile::depth_format(backend->physical_device, vk.vkGetPhysicalDeviceFormatProperties);
     if (backend->depth_format == VK_FORMAT_UNDEFINED)
         vulkan_log(backend, "vulkan: no depth/stencil attachment format (D32_SFLOAT_S8_UINT, D24_UNORM_S8_UINT)");
     return VK_SUCCESS;
@@ -976,7 +1124,7 @@ static void cmd_image_barriers(s_vulkan_backend *backend, VkCommandBuffer comman
         dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
         dependency.imageMemoryBarrierCount = count;
         dependency.pImageMemoryBarriers = barrier;
-        backend->vk.vkCmdPipelineBarrier2(command_buffer, &dependency);
+        backend->commands.barrier(backend->vk.vkCmdPipelineBarrier2, command_buffer, dependency);
     } else {
         // one pair of stage masks for the command: the union of the barriers' (each waits on at least its own)
         [[clang::uninitialized]] VkImageMemoryBarrier barrier[k_max_image_barriers];
@@ -999,7 +1147,8 @@ static void cmd_image_barriers(s_vulkan_backend *backend, VkCommandBuffer comman
         }
         src = src != 0 ? src : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
         dst = dst != 0 ? dst : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-        backend->vk.vkCmdPipelineBarrier(command_buffer, src, dst, 0, 0, 0, 0, 0, count, barrier);
+        backend->commands.emit(backend->vk.vkCmdPipelineBarrier, command_buffer, src, dst, 0, 0, nullptr, 0, nullptr,
+                               count, command_array(barrier, count));
     }
 }
 
@@ -1036,14 +1185,14 @@ static void cmd_memory_barrier(s_vulkan_backend *backend, VkCommandBuffer comman
         dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
         dependency.memoryBarrierCount = 1;
         dependency.pMemoryBarriers = &barrier;
-        backend->vk.vkCmdPipelineBarrier2(command_buffer, &dependency);
+        backend->commands.barrier(backend->vk.vkCmdPipelineBarrier2, command_buffer, dependency);
     } else {
         VkMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         barrier.srcAccessMask = (VkAccessFlags)src_access;
         barrier.dstAccessMask = (VkAccessFlags)dst_access;
-        backend->vk.vkCmdPipelineBarrier(command_buffer, (VkPipelineStageFlags)src_stages,
-                                         (VkPipelineStageFlags)dst_stages, 0, 1, &barrier, 0, 0, 0, 0);
+        backend->commands.emit(backend->vk.vkCmdPipelineBarrier, command_buffer, (VkPipelineStageFlags)src_stages,
+                               (VkPipelineStageFlags)dst_stages, 0, 1, command_array(&barrier), 0, nullptr, 0, nullptr);
     }
 }
 
@@ -1060,8 +1209,9 @@ static bool take_memexport_batch(s_vulkan_backend *backend)
     if (!batch.active)
         return false;
     const bool pending = batch.count != 0;
-    batch.count = 0;
+    batch.reset_ranges();
     batch.active = false;
+    batch.particles.count = 0;
     return pending;
 }
 
@@ -1113,7 +1263,7 @@ static void cmd_memory_and_image_barrier(s_vulkan_backend *backend, VkCommandBuf
         dependency.pMemoryBarriers = &mem;
         dependency.imageMemoryBarrierCount = 1;
         dependency.pImageMemoryBarriers = &ib;
-        backend->vk.vkCmdPipelineBarrier2(command_buffer, &dependency);
+        backend->commands.barrier(backend->vk.vkCmdPipelineBarrier2, command_buffer, dependency);
     } else {
         VkMemoryBarrier mem = {};
         mem.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -1133,8 +1283,19 @@ static void cmd_memory_and_image_barrier(s_vulkan_backend *backend, VkCommandBuf
         VkPipelineStageFlags dst = (VkPipelineStageFlags)(mem_dst_stages | img->dst_stages);
         src = src != 0 ? src : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
         dst = dst != 0 ? dst : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
-        backend->vk.vkCmdPipelineBarrier(command_buffer, src, dst, 0, 1, &mem, 0, 0, 1, &ib);
+        backend->commands.emit(backend->vk.vkCmdPipelineBarrier, command_buffer, src, dst, 0, 1, command_array(&mem), 0,
+                               nullptr, 1, command_array(&ib));
     }
+}
+
+// A candidate exists only while its pass header is still in the CPU stream.
+// Leaving attachment layout for sampling, copying or storage consumes it.
+// Frame submission, an arena flush, or exporting the raw command buffer seals it.
+static void discard_attachment_store(s_vulkan_backend *backend, s_vulkan_image *image, uint32_t slot)
+{
+    if (image->store_epoch != backend->commands.epoch) return;
+    auto *attachment = image->pending_stores[slot];
+    if (attachment) attachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 }
 
 // Moves a backend image (all subresources) to a new layout. discard: the old contents are not needed (they are about
@@ -1142,9 +1303,22 @@ static void cmd_memory_and_image_barrier(s_vulkan_backend *backend, VkCommandBuf
 // A transition from a read-only layout to itself orders a read after a read: there is nothing to wait for and nothing
 // to make visible (the barrier that brought the image into the layout made the writes before it visible to every
 // stage of the layout's scope). An attachment already in its layout also needs no barrier until a pass uses it.
-static bool transition_barrier(s_vulkan_backend *backend, s_vulkan_image *image, uint32_t new_layout, bool discard,
-                               s_image_barrier *out)
+static bool transition_barrier(s_vulkan_backend *backend, VkCommandBuffer cmd, s_vulkan_image *image,
+                               uint32_t new_layout, bool discard, s_image_barrier *out)
 {
+    if ((image->clear_serial || image->copied_clear_serial) &&
+        (new_layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
+         new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL || new_layout == VK_IMAGE_LAYOUT_GENERAL)) {
+        image->clear_serial = image->copied_clear_serial = 0;
+    }
+    if (new_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+        new_layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        if (discard && cmd == backend->commands.primary) {
+            discard_attachment_store(backend, image, 0);
+            discard_attachment_store(backend, image, 1);
+        }
+        image->pending_stores[0] = image->pending_stores[1] = nullptr;
+    }
     if (image->layout == new_layout) {
         if (!discard && (new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ||
                          new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)) {
@@ -1173,7 +1347,7 @@ static void cmd_transition(s_vulkan_backend *backend, VkCommandBuffer command_bu
                            uint32_t new_layout, bool discard = false)
 {
     [[clang::uninitialized]] s_image_barrier barrier;
-    if (transition_barrier(backend, image, new_layout, discard, &barrier))
+    if (transition_barrier(backend, command_buffer, image, new_layout, discard, &barrier))
         cmd_image_barriers(backend, command_buffer, &barrier, 1);
 }
 
@@ -1196,17 +1370,41 @@ static void cmd_transition_pair(s_vulkan_backend *backend, VkCommandBuffer comma
     }
     [[clang::uninitialized]] s_image_barrier barriers[2];
     uint32_t count = 0;
-    count += transition_barrier(backend, first, first_layout, false, &barriers[count]) ? 1u : 0u;
-    count += transition_barrier(backend, second, second_layout, second_discard, &barriers[count]) ? 1u : 0u;
+    count += transition_barrier(backend, command_buffer, first, first_layout, false, &barriers[count]) ? 1u : 0u;
+    count +=
+        transition_barrier(backend, command_buffer, second, second_layout, second_discard, &barriers[count]) ? 1u : 0u;
     if (count != 0)
         cmd_image_barriers(backend, command_buffer, barriers, count);
+}
+
+// Restore both sampled layouts in one dependency when the copy used two texture views.
+static void finish_image_copy(s_vulkan_backend *backend, VkCommandBuffer cmd, s_vulkan_image *source,
+                              bool restore_source, s_vulkan_image *destination)
+{
+    const bool sample_dst = (destination->desc.usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) != 0;
+    if (restore_source && sample_dst && source != destination)
+        cmd_transition_pair(backend, cmd, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    else if (sample_dst || restore_source)
+        cmd_transition(backend, cmd, sample_dst ? destination : source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void vulkan_cmd_snapshot_sampleable(s_vulkan_backend *backend, s_vulkan_image *image)
+{
+    if (image->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if (VkCommandBuffer cmd = recording_command_buffer(backend, "color snapshot"))
+            cmd_transition(backend, cmd, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
 }
 
 // Submits command_buffer (after `first`, when not null: the frame's uploads, in the same batch so one fence covers both
 // and they run first in submission order). The swapchain image is only touched by vulkan_cmd_blit_to_swapchain at the
 // very end of the frame (TRANSFER stage), so waiting on `wait` at TRANSFER lets all scene rendering overlap acquire.
-static VkResult queue_submit(s_vulkan_backend *backend, VkCommandBuffer command_buffer, VkSemaphore wait,
-                             VkSemaphore signal, VkFence fence, VkCommandBuffer first = 0)
+extern void vulkan_flush_source_writes(s_vulkan_backend *vk);
+extern void vulkan_flush_source_writes_frame(s_vulkan_backend *vk, s_vulkan_frame *frame);
+
+static VkResult queue_submit_raw(s_vulkan_backend *backend, VkCommandBuffer command_buffer, VkSemaphore wait,
+                                 VkSemaphore signal, VkFence fence, VkCommandBuffer first = 0)
 {
     const VkCommandBuffer buffers[2] = { first != 0 ? first : command_buffer, command_buffer };
     const uint32_t buffer_count = first != 0 ? 2u : 1u;
@@ -1245,6 +1443,172 @@ static VkResult queue_submit(s_vulkan_backend *backend, VkCommandBuffer command_
     return backend->vk.vkQueueSubmit(backend->queue, 1, &submit, fence);
 }
 
+static VkResult queue_submit(s_vulkan_backend *backend, VkCommandBuffer command_buffer, VkSemaphore wait,
+                             VkSemaphore signal, VkFence fence, VkCommandBuffer first = 0)
+{
+    vulkan_flush_source_writes(backend);
+    return queue_submit_raw(backend, command_buffer, wait, signal, fence, first);
+}
+
+static void recreate_unsignaled_semaphore(s_vulkan_backend *backend, VkSemaphore *semaphore)
+{
+    if (*semaphore == VK_NULL_HANDLE)
+        return;
+    backend->vk.vkDestroySemaphore(backend->device, *semaphore, 0);
+    *semaphore = VK_NULL_HANDLE;
+    VkSemaphoreCreateInfo create = {};
+    create.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    backend->vk.vkCreateSemaphore(backend->device, &create, 0, semaphore);
+}
+
+static void submit_worker_main(void *parameter)
+{
+    auto *backend = static_cast<s_vulkan_backend *>(parameter);
+    auto &sw = backend->submit_worker;
+    s_vulkan_functions &vk = backend->vk;
+    for (;;) {
+        port_gpu_monitor_lock(sw.monitor);
+        while (sw.head == sw.tail && !sw.stopping)
+            port_gpu_monitor_wait(sw.monitor);
+        if (sw.head == sw.tail && sw.stopping) {
+            port_gpu_monitor_unlock(sw.monitor);
+            break;
+        }
+        const s_vulkan_backend::s_vulkan_submit_job job = sw.jobs[sw.tail & 7u];
+        port_gpu_monitor_unlock(sw.monitor);
+
+        if (job.kind == 0) {
+            s_vulkan_frame &frame = backend->frames[job.slot];
+            vulkan_flush_source_writes_frame(backend, &frame);
+            s_vulkan_command_stream::replay(job.stream_data, job.stream_used, job.command_buffer,
+                                            backend->commands.dispatch);
+            if (job.timestamp_pool != VK_NULL_HANDLE)
+                vk.vkCmdWriteTimestamp(job.command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, job.timestamp_pool, 1);
+            VkResult result = vk.vkEndCommandBuffer(job.command_buffer);
+            if (result == VK_SUCCESS)
+                result = queue_submit_raw(backend, job.command_buffer, job.wait_semaphore, job.signal_semaphore,
+                                          job.fence, job.uploads);
+            if (result != VK_SUCCESS) {
+                vulkan_log(backend, "vulkan: async frame submission failed: %s", vulkan_result_string(result));
+                if (result == VK_ERROR_DEVICE_LOST)
+                    report_device_loss(backend);
+                if (job.wait_semaphore != VK_NULL_HANDLE && frame.acquire_semaphore == job.wait_semaphore)
+                    recreate_unsignaled_semaphore(backend, &frame.acquire_semaphore);
+                VkFenceCreateInfo create = {};
+                create.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                create.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+                vk.vkDestroyFence(backend->device, frame.fence, 0);
+                vk.vkCreateFence(backend->device, &create, 0, &frame.fence);
+            }
+            port_gpu_monitor_lock(sw.monitor);
+            if (result != VK_SUCCESS && job.signal_semaphore != VK_NULL_HANDLE) {
+                sw.failed_signal_semaphore = job.signal_semaphore;
+                sw.last_present_result = result;
+                sw.last_present_swapchain = backend->swapchain;
+            }
+            __atomic_store_n(&frame.submit_pending, 0u, __ATOMIC_RELEASE);
+            ++sw.tail;
+            __atomic_fetch_sub(&sw.inflight, 1u, __ATOMIC_RELEASE);
+            port_gpu_monitor_broadcast(sw.monitor);
+            port_gpu_monitor_unlock(sw.monitor);
+        } else {
+            bool skip_present = false;
+            port_gpu_monitor_lock(sw.monitor);
+            if (sw.failed_signal_semaphore != VK_NULL_HANDLE && job.wait_semaphore == sw.failed_signal_semaphore) {
+                sw.failed_signal_semaphore = VK_NULL_HANDLE;
+                skip_present = true;
+            }
+            port_gpu_monitor_unlock(sw.monitor);
+            VkResult res = VK_SUCCESS;
+            if (!skip_present) {
+                VkPresentInfoKHR present = {};
+                present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                present.waitSemaphoreCount = 1;
+                present.pWaitSemaphores = &job.wait_semaphore;
+                present.swapchainCount = 1;
+                present.pSwapchains = &job.swapchain;
+                present.pImageIndices = &job.present_image;
+                res = vk.vkQueuePresentKHR(backend->queue, &present);
+            }
+            port_gpu_monitor_lock(sw.monitor);
+            if (!skip_present && res != VK_SUCCESS) {
+                sw.last_present_result = res;
+                sw.last_present_swapchain = job.swapchain;
+            }
+            ++sw.tail;
+            __atomic_fetch_sub(&sw.inflight, 1u, __ATOMIC_RELEASE);
+            port_gpu_monitor_broadcast(sw.monitor);
+            port_gpu_monitor_unlock(sw.monitor);
+        }
+    }
+}
+
+static void submit_worker_start(s_vulkan_backend *backend)
+{
+    auto &sw = backend->submit_worker;
+    sw.last_present_result = VK_SUCCESS;
+    sw.monitor = port_gpu_monitor_create();
+    if (!sw.monitor)
+        return;
+    sw.thread = port_gpu_thread_start(submit_worker_main, backend);
+    if (!sw.thread) {
+        port_gpu_monitor_destroy(sw.monitor);
+        sw.monitor = nullptr;
+    }
+}
+
+static void submit_worker_wait_slot(s_vulkan_backend *backend, uint32_t slot)
+{
+    if (!__atomic_load_n(&backend->frames[slot].submit_pending, __ATOMIC_ACQUIRE))
+        return;
+    auto &sw = backend->submit_worker;
+    port_gpu_monitor_lock(sw.monitor);
+    while (__atomic_load_n(&backend->frames[slot].submit_pending, __ATOMIC_ACQUIRE))
+        port_gpu_monitor_wait(sw.monitor);
+    port_gpu_monitor_unlock(sw.monitor);
+}
+
+static void submit_worker_drain(s_vulkan_backend *backend)
+{
+    auto &sw = backend->submit_worker;
+    if (!sw.thread || __atomic_load_n(&sw.inflight, __ATOMIC_ACQUIRE) == 0)
+        return;
+    port_gpu_monitor_lock(sw.monitor);
+    while (__atomic_load_n(&sw.inflight, __ATOMIC_ACQUIRE) != 0)
+        port_gpu_monitor_wait(sw.monitor);
+    port_gpu_monitor_unlock(sw.monitor);
+}
+
+static void submit_worker_shutdown(s_vulkan_backend *backend)
+{
+    auto &sw = backend->submit_worker;
+    if (!sw.thread)
+        return;
+    port_gpu_monitor_lock(sw.monitor);
+    sw.stopping = true;
+    port_gpu_monitor_broadcast(sw.monitor);
+    port_gpu_monitor_unlock(sw.monitor);
+    port_gpu_thread_join(sw.thread);
+    sw.thread = nullptr;
+    port_gpu_monitor_destroy(sw.monitor);
+    sw.monitor = nullptr;
+}
+
+static void submit_worker_post(s_vulkan_backend *backend, const s_vulkan_backend::s_vulkan_submit_job &job)
+{
+    auto &sw = backend->submit_worker;
+    port_gpu_monitor_lock(sw.monitor);
+    while (sw.head - sw.tail >= 8u)
+        port_gpu_monitor_wait(sw.monitor);
+    sw.jobs[sw.head & 7u] = job;
+    ++sw.head;
+    if (job.kind == 0)
+        __atomic_store_n(&backend->frames[job.slot].submit_pending, 1u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&sw.inflight, 1u, __ATOMIC_RELEASE);
+    port_gpu_monitor_broadcast(sw.monitor);
+    port_gpu_monitor_unlock(sw.monitor);
+}
+
 static VkCommandBuffer immediate_begin(s_vulkan_backend *backend, const char *caller)
 {
     backend->vk.vkResetCommandPool(backend->device, backend->immediate_pool, 0);
@@ -1259,6 +1623,7 @@ static VkCommandBuffer immediate_begin(s_vulkan_backend *backend, const char *ca
 // Ends the immediate command buffer (making its transfer writes visible to all later commands), submits it and waits.
 static VkResult immediate_submit(s_vulkan_backend *backend)
 {
+    submit_worker_drain(backend);
     s_vulkan_functions &vk = backend->vk;
     cmd_memory_barrier(backend, backend->immediate_command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -1306,19 +1671,20 @@ static VkCommandBuffer upload_begin(s_vulkan_backend *backend, const char *calle
 
 // Ends the frame's upload command buffer (its transfer writes made visible to every later command); NULL when the
 // frame recorded no upload.
-static VkCommandBuffer upload_end(s_vulkan_backend *backend, s_vulkan_frame &frame)
+static VkResult upload_end(s_vulkan_backend *backend, s_vulkan_frame &frame, VkCommandBuffer &uploads)
 {
     if (!frame.upload_recording)
-        return 0;
+        return VK_SUCCESS;
     frame.upload_recording = 0;
     cmd_memory_barrier(backend, frame.upload_command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                        VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-    if (backend->vk.vkEndCommandBuffer(frame.upload_command_buffer) != VK_SUCCESS) {
+    const VkResult result = backend->vk.vkEndCommandBuffer(frame.upload_command_buffer);
+    if (result == VK_SUCCESS)
+        uploads = frame.upload_command_buffer;
+    else
         vulkan_log(backend, "vulkan: ending the frame's upload commands failed");
-        return 0;
-    }
-    return frame.upload_command_buffer;
+    return result;
 }
 
 // ---- creation and destruction ----
@@ -1367,7 +1733,7 @@ static VkResult create_command_objects(s_vulkan_backend *backend)
             backend->frames[i].occlusion_reset_count = VULKAN_OCCLUSION_SLOTS;
     }
     // GPU frame times (HALO3_FRAME_STATS): two timestamps per frame slot, when the queue family has timestamps
-    // (or 256 timestamps when HALO3_GPU_PASS_TRACE is set for per-pass GPU timing).
+    // and additional query pairs when HALO3_GPU_PASS_TRACE enables per-pass timing.
     backend->gpu_frame_ms = -1.0f;
     int32_t pass_trace_setting = 0;
     if (environment_integer("HALO3_GPU_PASS_TRACE", &pass_trace_setting) && pass_trace_setting > 0)
@@ -1393,8 +1759,7 @@ static VkResult create_command_objects(s_vulkan_backend *backend)
             if (vk.vkCreateQueryPool(backend->device, &queries, 0, &backend->frames[i].timestamp_pool) != VK_SUCCESS)
                 backend->frames[i].timestamp_pool = VK_NULL_HANDLE;
             else if (backend->pass_trace_period != 0)
-                backend->frames[i].pass_trace_spans =
-                    (s_vulkan_gpu_pass_span *)calloc(VULKAN_GPU_PASS_TRACE_MAX_SPANS, sizeof(s_vulkan_gpu_pass_span));
+                backend->frames[i].pass_trace = (s_vulkan_gpu_pass_trace *)calloc(1, sizeof(s_vulkan_gpu_pass_trace));
         }
     }
     if (result == VK_SUCCESS)
@@ -1417,9 +1782,19 @@ static VkResult create_pipeline_cache(s_vulkan_backend *backend, const void *dat
 {
     VkPipelineCacheCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    if (data) {
+        VkPipelineCacheHeaderVersionOne header;
+        if (size >= sizeof(header)) memcpy(&header, data, sizeof(header));
+        if (size < sizeof(header) || header.headerSize != sizeof(header) ||
+            header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+            header.vendorID != backend->properties.vendorID || header.deviceID != backend->properties.deviceID ||
+            memcmp(header.pipelineCacheUUID, backend->properties.pipelineCacheUUID, VK_UUID_SIZE))
+            data = nullptr;
+    }
     create.initialDataSize = data != 0 ? size : 0;
     create.pInitialData = data;
     VkResult result = backend->vk.vkCreatePipelineCache(backend->device, &create, 0, &backend->pipeline_cache);
+    backend->pipeline_cache_loaded = result == VK_SUCCESS && data != nullptr;
     if (result != VK_SUCCESS && data != 0) {
         // Data from another driver or version is rejected by some drivers instead of being ignored: start empty.
         create.initialDataSize = 0;
@@ -1437,22 +1812,40 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
     auto *storage = (s_vulkan_backend_storage *)calloc(1, sizeof(s_vulkan_backend_storage));
     if (storage == 0)
         return VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!(storage->source_layouts = port_gpu_monitor_create())) {
+        free(storage);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     s_vulkan_backend *backend = &storage->backend;
+    static uint32_t g_next_view_epoch = 1u;
+    backend->view_epoch = __atomic_fetch_add(&g_next_view_epoch, 0x10000u, __ATOMIC_RELAXED);
+    if (backend->view_epoch == 0u)
+        backend->view_epoch = 1u;
     backend->log = info->log != 0 ? info->log : default_log;
     backend->log_context = info->log != 0 ? info->log_context : 0;
     backend->present_image = VULKAN_NO_IMAGE;
-    backend->frame_count = info->frames_in_flight == 0 ? 2u
-                           : info->frames_in_flight > VULKAN_MAX_FRAMES ? (uint32_t)VULKAN_MAX_FRAMES
-                                                                        : info->frames_in_flight;
-    const char *frames = getenv("HALO3_FRAMES_IN_FLIGHT");
-    if (frames && frames[0] >= '2' && frames[0] <= '4' && frames[1] == '\0')
-        backend->frame_count = (uint32_t)(frames[0] - '0');
-    backend->frame_index = backend->frame_count - 1;
-    backend->xenos_requested = info->xenos_features != 0;
-
     int32_t validation_setting = 0, device_index = info->device_index;
     bool validation = info->validation != 0 ||
                       (environment_integer("HALO3_VULKAN_VALIDATION", &validation_setting) && validation_setting != 0);
+    int32_t async_submit_setting = -1;
+    environment_integer("HALO3_VULKAN_ASYNC_SUBMIT", &async_submit_setting);
+    const bool want_async_submit = async_submit_setting < 0 ? !validation : (async_submit_setting != 0);
+    // 3-stage pipeline (Record Worker -> Async Submit Worker -> GPU) needs 3 slots on desktop discrete GPUs;
+    // Android and low-VRAM / integrated GPUs default to 2 slots to cap pinned ring memory.
+#ifdef __ANDROID__
+    const uint32_t default_frames = 2u;
+#else
+    const uint32_t default_frames = (!info->compile_only && want_async_submit) ? 3u : 2u;
+#endif
+    backend->frame_count = info->frames_in_flight == 0 ? default_frames
+                           : info->frames_in_flight > VULKAN_MAX_FRAMES ? (uint32_t)VULKAN_MAX_FRAMES
+                                                                        : info->frames_in_flight;
+    const char *frames = getenv("HALO3_FRAMES_IN_FLIGHT");
+    const bool explicit_frames = (frames && frames[0] >= '2' && frames[0] <= '4' && frames[1] == '\0');
+    if (explicit_frames)
+        backend->frame_count = (uint32_t)(frames[0] - '0');
+    backend->frame_index = backend->frame_count - 1;
+    backend->xenos_requested = info->xenos_features != 0;
     environment_integer("HALO3_VULKAN_DEVICE", &device_index);
 
     VkResult result = VK_ERROR_INITIALIZATION_FAILED;
@@ -1476,10 +1869,23 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
     if (result == VK_SUCCESS)
         result = create_instance(backend, info, validation);
     if (result == VK_SUCCESS)
-        result = select_physical_device(backend, device_index);
-    if (result == VK_SUCCESS)
-        result = create_device(backend);
+        result = select_physical_device(backend, device_index, info->shader_abi);
+    uint64_t device_local_bytes = 0;
     if (result == VK_SUCCESS) {
+        for (uint32_t h = 0; h < backend->memory_properties.memoryHeapCount; h++) {
+            if (backend->memory_properties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                device_local_bytes += backend->memory_properties.memoryHeaps[h].size;
+        }
+        if (!explicit_frames && info->frames_in_flight == 0 &&
+            (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+             device_local_bytes < (4096ull << 20))) {
+            backend->frame_count = 2u;
+            backend->frame_index = backend->frame_count - 1u;
+        }
+        result = create_device(backend);
+    }
+    if (result == VK_SUCCESS) {
+        if (backend->source_indexing) create_source_layouts(backend);
         backend->shader_stages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         if (backend->tessellation)
@@ -1487,21 +1893,23 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
                                       VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
         if (backend->geometry)
             backend->shader_stages |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
-        // Detect full ReBAR (>= 1 GiB DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT heap) so shader-read upload rings
-        // can use VRAM bandwidth without risking 256 MiB BAR0 exhaustion on non-ReBAR laptops.
-        const uint32_t rebar_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (uint32_t i = 0; i < backend->memory_properties.memoryTypeCount; i++) {
-            const VkMemoryType &mt = backend->memory_properties.memoryTypes[i];
-            if ((mt.propertyFlags & rebar_flags) == rebar_flags &&
-                mt.heapIndex < backend->memory_properties.memoryHeapCount &&
-                backend->memory_properties.memoryHeaps[mt.heapIndex].size >= (1024ull << 20)) {
-                backend->rebar_upload = 1;
-                break;
+        // Detect full ReBAR (>= 6 GiB DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT heap on a discrete GPU) so
+        // shader-read upload rings use VRAM bandwidth without exhausting 256 MiB BAR0 or 2-4 GiB laptop VRAM.
+        if (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            const uint32_t rebar_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            for (uint32_t i = 0; i < backend->memory_properties.memoryTypeCount; i++) {
+                const VkMemoryType &mt = backend->memory_properties.memoryTypes[i];
+                if ((mt.propertyFlags & rebar_flags) == rebar_flags &&
+                    mt.heapIndex < backend->memory_properties.memoryHeapCount &&
+                    backend->memory_properties.memoryHeaps[mt.heapIndex].size >= (6144ull << 20)) {
+                    backend->rebar_upload = 1;
+                    break;
+                }
             }
         }
     }
-    if (result == VK_SUCCESS)
+    if (result == VK_SUCCESS && !info->compile_only)
         result = create_command_objects(backend);
     if (result == VK_SUCCESS)
         result = create_pipeline_cache(backend, info->pipeline_cache_data, info->pipeline_cache_size);
@@ -1509,12 +1917,19 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         vulkan_backend_destroy(backend);
         return result;
     }
-    // Pre-allocate each frame slot's staging ring up front so the first streaming burst on the draw thread does not
-    // stall on vkAllocateMemory (staging_ring_alloc still falls back to lazy creation if allocation fails here).
-    for (uint32_t i = 0; i < backend->frame_count; i++)
-        backend->frames[i].staging_ring =
-            vulkan_buffer_create(backend, VULKAN_STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                 k_vulkan_memory_upload);
+#ifndef __ANDROID__
+    // Pre-allocate each frame slot's staging ring up front on desktop GPUs with >= 4 GiB VRAM so the first streaming
+    // burst does not stall on vkAllocateMemory (staging_ring_alloc still creates it lazily on Android / low-VRAM).
+    if (!info->compile_only && device_local_bytes >= (4096ull << 20)) {
+        for (uint32_t i = 0; i < backend->frame_count; i++)
+            backend->frames[i].staging_ring =
+                vulkan_buffer_create(backend, VULKAN_STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                     k_vulkan_memory_upload);
+    }
+#endif
+    if (!info->compile_only && backend->frame_count >= 2 && want_async_submit) {
+        submit_worker_start(backend);
+    }
     const VkPhysicalDeviceProperties &properties = backend->properties;
     vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u)%s%s", properties.deviceName,
                device_type_name(properties.deviceType), VK_API_VERSION_MAJOR(properties.apiVersion),
@@ -1528,9 +1943,34 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
 {
     if (backend == 0)
         return;
+    submit_worker_shutdown(backend);
+    for (auto &frame : backend->frames) {
+        free(frame.command_stream_data);
+        frame.command_stream_data = nullptr;
+        free(frame.source_writes);
+        frame.source_writes = nullptr;
+        free(frame.source_buf_infos[0]);
+        frame.source_buf_infos[0] = nullptr;
+        free(frame.source_buf_infos[1]);
+        frame.source_buf_infos[1] = nullptr;
+        free(frame.source_img_infos);
+        frame.source_img_infos = nullptr;
+    }
+    backend->commands.data = nullptr;
     s_vulkan_functions &vk = backend->vk;
     if (backend->device != 0) {
         vk.vkDeviceWaitIdle(backend->device);
+        for (auto &entry : backend->color_load_pipelines)
+            vulkan_pipeline_destroy(backend, entry.pipeline);
+        for (auto &frame : backend->frames)
+            for (auto &pages : frame.source_pages)
+                while (auto *page = pages.head) {
+                    pages.head = page->next;
+                    vk.vkDestroyDescriptorPool(backend->device, page->pool, nullptr);
+                    free(page);
+                }
+        for (auto layout : backend->source_tables)
+            if (layout) vk.vkDestroyDescriptorSetLayout(backend->device, layout, nullptr);
         vulkan_bindless_destroy(backend);
         vulkan_pack_release(backend);
         for (s_vulkan_image_pass &pass : backend->image_passes) {
@@ -1566,8 +2006,9 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
                 vk.vkDestroyQueryPool(backend->device, frame.occlusion_pool, 0);
             if (frame.timestamp_pool != VK_NULL_HANDLE)
                 vk.vkDestroyQueryPool(backend->device, frame.timestamp_pool, 0);
-            free(frame.pass_trace_spans);
-            frame.pass_trace_spans = 0;
+            free(frame.pass_trace);
+            frame.pass_trace = 0;
+            vk.vkDestroyFence(backend->device, frame.readback_fence, 0);
             vk.vkDestroyFence(backend->device, frame.fence, 0);
             vk.vkDestroyCommandPool(backend->device, frame.command_pool, 0);
         }
@@ -1598,7 +2039,9 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
     free(backend->pipeline_layouts);
     free(backend->pipeline_layout_index.slots);
     free(backend->persistent_sets);
-    free(reinterpret_cast<s_vulkan_backend_storage *>(backend));
+    auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->source_layouts) port_gpu_monitor_destroy(storage->source_layouts);
+    free(storage);
 }
 
 extern "C" void vulkan_backend_get_device_info(const s_vulkan_backend *backend, s_vulkan_device_info *out)
@@ -1628,6 +2071,7 @@ extern "C" void vulkan_backend_get_device_info(const s_vulkan_backend *backend, 
 
 extern "C" VkResult vulkan_backend_wait_idle(s_vulkan_backend *backend)
 {
+    submit_worker_drain(backend);
     return backend->vk.vkDeviceWaitIdle(backend->device);
 }
 
@@ -1638,7 +2082,7 @@ extern "C" VkResult vulkan_backend_get_pipeline_cache(s_vulkan_backend *backend,
 
 extern "C" uint32_t vulkan_backend_pipelines_created(const s_vulkan_backend *backend)
 {
-    return backend != 0 ? backend->pipelines_created : 0u;
+    return backend != 0 ? __atomic_load_n(&backend->pipelines_created, __ATOMIC_RELAXED) : 0u;
 }
 
 extern "C" uint32_t vulkan_backend_format_features(s_vulkan_backend *backend, uint32_t format, uint32_t buffer_features)
@@ -1737,6 +2181,13 @@ static void free_memory(s_vulkan_backend *backend, VkDeviceMemory memory)
     }
 }
 
+static uint32_t preferred_image_memory(const s_vulkan_image *image)
+{
+    return (image->desc.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
+        ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
+        : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+}
+
 #ifdef HALO3_64BIT
 // Turning into an unseen room can create hundreds of textures on the draw thread.
 // Share small, optimal sampled-image allocations instead of asking the driver for
@@ -1809,7 +2260,7 @@ static VkDeviceMemory allocate_texture_memory(s_vulkan_backend *backend, s_vulka
     allocation.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
     allocation.image = image->image;
     return allocate_memory(backend, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &flags, false,
+                           preferred_image_memory(image), &flags, false,
                            dedicated.requiresDedicatedAllocation || dedicated.prefersDedicatedAllocation ? &allocation : 0);
 }
 
@@ -2017,6 +2468,7 @@ static void retire(s_vulkan_backend *backend, s_vulkan_buffer *buffer, s_vulkan_
         s_vulkan_retired *items = (s_vulkan_retired *)realloc(list.items, capacity * sizeof(s_vulkan_retired));
         if (items == 0) {
             // no room to defer it: wait for every frame instead
+            submit_worker_drain(backend);
             backend->vk.vkDeviceWaitIdle(backend->device);
             vulkan_buffer_destroy(backend, buffer);
             vulkan_image_destroy(backend, image);
@@ -2082,6 +2534,10 @@ extern "C" void vulkan_buffer_retire(s_vulkan_backend *backend, s_vulkan_buffer 
 extern "C" void vulkan_image_retire(s_vulkan_backend *backend, s_vulkan_image *image)
 {
     if (image != 0) {
+        if (backend->commands.primary) {
+            discard_attachment_store(backend, image, 0);
+            discard_attachment_store(backend, image, 1);
+        }
         if ((image->desc.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
             backend->view_epoch++; // texture sets holding its views must not be bound again (vulkan_texture_sets_reset)
         backend->image_pass_epoch++;
@@ -2257,6 +2713,12 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
     if (image == 0)
         return 0;
     image->desc = *desc;
+    image->upload_format = desc->format;
+    if (!backend->has_bc) {
+        VkFormat decoded = vulkan_bc::decoded_format(desc->format);
+        if (decoded != VK_FORMAT_UNDEFINED)
+            image->desc.format = decoded;
+    }
     if (image->desc.usage == 0)
         image->desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (image->desc.depth == 0)
@@ -2274,7 +2736,7 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
                        ? (uint32_t)VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT
                        : 0u;
     create.imageType = desc->view_type == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    create.format = (VkFormat)desc->format;
+    create.format = (VkFormat)image->desc.format;
     create.extent.width = desc->width;
     create.extent.height = desc->height;
     create.extent.depth = image->desc.depth;
@@ -2299,7 +2761,7 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
 #else
     uint32_t flags = 0;
     image->memory = allocate_memory(backend, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &flags);
+                                    preferred_image_memory(image), &flags);
 #endif
     if (image->memory == VK_NULL_HANDLE) {
         vulkan_image_destroy(backend, image);
@@ -2317,7 +2779,7 @@ extern "C" s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const 
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image->image;
         view.viewType = (VkImageViewType)desc->view_type;
-        view.format = (VkFormat)desc->format;
+        view.format = create.format;
         view.components.r = (VkComponentSwizzle)(desc->swizzle & 0xffu);
         view.components.g = (VkComponentSwizzle)((desc->swizzle >> 8) & 0xffu);
         view.components.b = (VkComponentSwizzle)((desc->swizzle >> 16) & 0xffu);
@@ -2357,7 +2819,7 @@ static void image_destroy_now(s_vulkan_backend *backend, s_vulkan_image *image)
 {
     if (image == 0)
         return;
-    const VkImageView views[] = { image->view, image->sampled_view, image->array_view,
+    const VkImageView views[] = { image->view, image->sampled_view, image->array_view, image->first_layer_view,
                                  image->stencil_view, image->swizzled_view };
     for (VkImageView view : views) {
         if (view != VK_NULL_HANDLE) {
@@ -2382,20 +2844,15 @@ extern "C" VkImageView vulkan_image_sampled_view(const s_vulkan_image *image)
 {
     return image->sampled_view != VK_NULL_HANDLE ? image->sampled_view : image->view;
 }
-extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulkan_image *image)
+static VkImageView sampled_layer_view(s_vulkan_backend *backend, s_vulkan_image *image, VkImageViewType type,
+                                      uint32_t layers, VkImageView &cached)
 {
-    if (image == 0)
-        return VK_NULL_HANDLE;
-    if (image->desc.view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-        return vulkan_image_sampled_view(image);
-    if (image->desc.view_type != VK_IMAGE_VIEW_TYPE_2D)
-        return VK_NULL_HANDLE;
-    if (image->array_view != VK_NULL_HANDLE)
-        return image->array_view;
+    if (cached != VK_NULL_HANDLE)
+        return cached;
     VkImageViewCreateInfo view = {};
     view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     view.image = image->image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    view.viewType = type;
     view.format = (VkFormat)image->desc.format;
     if (image->sampled_view != VK_NULL_HANDLE) {
         view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -2408,10 +2865,26 @@ extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulk
         view.components.a = (VkComponentSwizzle)(image->desc.swizzle >> 24);
     }
     view.subresourceRange.levelCount = image->desc.mip_levels;
-    view.subresourceRange.layerCount = image->desc.array_layers;
-    if (backend->vk.vkCreateImageView(backend->device, &view, 0, &image->array_view) != VK_SUCCESS)
-        image->array_view = VK_NULL_HANDLE;
-    return image->array_view;
+    view.subresourceRange.layerCount = layers;
+    if (backend->vk.vkCreateImageView(backend->device, &view, 0, &cached) != VK_SUCCESS)
+        cached = VK_NULL_HANDLE;
+    return cached;
+}
+
+extern "C" VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulkan_image *image)
+{
+    if (!image)
+        return VK_NULL_HANDLE;
+    if (image->desc.view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+        return vulkan_image_sampled_view(image);
+    if (image->desc.view_type != VK_IMAGE_VIEW_TYPE_2D)
+        return VK_NULL_HANDLE;
+    return sampled_layer_view(backend, image, VK_IMAGE_VIEW_TYPE_2D_ARRAY, image->desc.array_layers, image->array_view);
+}
+
+VkImageView vulkan_image_first_layer_view(s_vulkan_backend *backend, s_vulkan_image *image)
+{
+    return sampled_layer_view(backend, image, VK_IMAGE_VIEW_TYPE_2D, 1, image->first_layer_view);
 }
 
 extern "C" VkImageView vulkan_image_swizzled_view(s_vulkan_backend *backend, s_vulkan_image *image, uint32_t swizzle)
@@ -2467,21 +2940,31 @@ static VkImageView image_stencil_view(s_vulkan_backend *backend, s_vulkan_image 
     return image->stencil_view;
 }
 
+static void begin_transfer(s_vulkan_backend *backend, bool flush_memexports = true);
+
 extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_image *image,
                                         const s_vulkan_image_region *regions, uint32_t region_count, const void *data,
                                         uint32_t size)
 {
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes)) {
-        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", image->desc.format);
+    if (!vulkan_format_block_info(image->upload_format, &block_width, &block_height, &block_bytes)) {
+        vulkan_log(backend, "vulkan: image upload: unknown block size of format %u", image->upload_format);
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+    if (!regions || !region_count || !data)
+        return VK_ERROR_UNKNOWN;
+    const bool decode = image->upload_format != image->desc.format;
+    uint32_t channels = 0;
+    if (decode) {
+        uint32_t w, h;
+        vulkan_format_block_info(image->desc.format, &w, &h, &channels);
     }
     [[clang::uninitialized]] VkBufferImageCopy local_copies[16];
     [[clang::uninitialized]] uint32_t local_ends[16];
     VkBufferImageCopy *copies = region_count <= 16u
                                     ? local_copies
-                                    : (VkBufferImageCopy *)calloc(region_count + 1, sizeof(VkBufferImageCopy));
-    uint32_t *ends = region_count <= 16u ? local_ends : (uint32_t *)calloc(region_count + 1, sizeof(uint32_t));
+                                    : (VkBufferImageCopy *)calloc(region_count, sizeof(VkBufferImageCopy));
+    uint32_t *ends = region_count <= 16u ? local_ends : (uint32_t *)calloc(region_count, sizeof(uint32_t));
     if (copies == 0 || ends == 0) {
         if (copies != local_copies)
             free(copies);
@@ -2497,75 +2980,82 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
     while (alignment % 4u != 0)
         alignment += block_bytes;
     bool repack = false;
+    uint64_t packed_size = 0;
     for (uint32_t i = 0; i < region_count; i++) {
         const s_vulkan_image_region &region = regions[i];
-        uint32_t row_pitch = region.row_pitch != 0 ? region.row_pitch
-                                                   : (region.width + block_width - 1) / block_width * block_bytes;
-        uint32_t rows = (region.height + block_height - 1) / block_height;
-        uint32_t slice_pitch = region.slice_pitch != 0 ? region.slice_pitch : row_pitch * rows;
-        uint32_t layers = region.layer_count != 0 ? region.layer_count : 1u;
-        uint32_t depth = region.depth != 0 ? region.depth : 1u;
-        uint32_t row_bytes = (region.width + block_width - 1) / block_width * block_bytes;
-        uint64_t end = (uint64_t)region.offset + (uint64_t)slice_pitch * (depth * layers - 1) +
-                       (uint64_t)row_pitch * (rows - 1) + row_bytes;
-        if (end > size || row_pitch % block_bytes != 0 || slice_pitch % row_pitch != 0 ||
-            region.offset % block_bytes != 0) {
-            vulkan_log(backend, "vulkan: image upload region %u (level %u, %ux%u at offset %u) is malformed or "
-                                "outside the %u bytes of data", i, region.mip_level, region.width, region.height,
-                       region.offset, size);
-            if (copies != local_copies)
-                free(copies);
-            if (ends != local_ends)
-                free(ends);
+        const uint32_t layers = region.layer_count ? region.layer_count : 1;
+        const uint32_t depth = region.depth ? region.depth : 1;
+        const uint32_t mip = region.mip_level;
+        auto fits = [mip](uint32_t dimension, uint32_t offset, uint32_t extent) {
+            const uint32_t shifted = mip < 32 ? dimension >> mip : 0;
+            const uint32_t limit = shifted ? shifted : 1;
+            return extent && offset < limit && extent <= limit - offset;
+        };
+        bool valid = mip < image->desc.mip_levels &&
+                     fits(image->desc.width, region.x, region.width) &&
+                     fits(image->desc.height, region.y, region.height) &&
+                     fits(image->desc.depth, region.z, depth) &&
+                     region.base_layer < image->desc.array_layers && layers <= image->desc.array_layers - region.base_layer;
+        const uint64_t slices = uint64_t(depth) * layers;
+        const uint64_t row_bytes = ((uint64_t(region.width) + block_width - 1) / block_width) * block_bytes;
+        const uint64_t rows = (uint64_t(region.height) + block_height - 1) / block_height;
+        const uint64_t row_pitch = region.row_pitch ? region.row_pitch : row_bytes;
+        const uint64_t slice_pitch = region.slice_pitch ? region.slice_pitch : row_pitch * rows;
+        valid = valid && row_pitch >= row_bytes && row_pitch <= UINT32_MAX && slice_pitch <= UINT32_MAX &&
+                slice_pitch >= (rows - 1) * row_pitch + row_bytes && slices <= UINT32_MAX;
+        uint64_t end = 0;
+        if (valid) {
+            end = region.offset + slice_pitch * (slices - 1) + (rows - 1) * row_pitch + row_bytes;
+            valid = end <= size;
+        }
+        if (valid && !decode) {
+            valid = row_pitch % block_bytes == 0 && slice_pitch % row_pitch == 0 &&
+                    region.x % block_width == 0 && region.y % block_height == 0 &&
+                    (region.width % block_width == 0 || !fits(image->desc.width, region.x, region.width + 1)) &&
+                    (region.height % block_height == 0 || !fits(image->desc.height, region.y, region.height + 1));
+        }
+        // Each decoded region is tightly packed and starts at a legal buffer copy offset.
+        if (decode) packed_size = (packed_size + alignment - 1) / alignment * alignment;
+        VkBufferImageCopy &copy = copies[i];
+        copy.bufferOffset = decode ? packed_size : region.offset;
+        if (valid && decode) {
+            uint64_t slice_bytes = uint64_t(region.width) * region.height * channels;
+            valid = packed_size <= UINT32_MAX && slice_bytes <= (UINT32_MAX - packed_size) / slices;
+            if (valid) packed_size += slice_bytes * slices;
+        } else if (valid) {
+            repack |= region.offset % alignment != 0;
+            copy.bufferRowLength = uint32_t(row_pitch / block_bytes) * block_width;
+            copy.bufferImageHeight = uint32_t(slice_pitch / row_pitch) * block_height;
+        }
+        if (!valid || (decode && packed_size > UINT32_MAX)) {
+            vulkan_log(backend, "vulkan: invalid image upload region %u (mip %u, %ux%u)", i, mip, region.width, region.height);
+            if (copies != local_copies) free(copies);
+            if (ends != local_ends) free(ends);
             return VK_ERROR_UNKNOWN;
         }
         ends[i] = (uint32_t)end;
-        if (region.offset % alignment != 0)
-            repack = true;
-        // the region must lie inside its level and layers of the image (a copy outside them faults the device)
-        const uint32_t level_width = image->desc.width >> region.mip_level != 0 ? image->desc.width >> region.mip_level : 1u;
-        const uint32_t level_height =
-            image->desc.height >> region.mip_level != 0 ? image->desc.height >> region.mip_level : 1u;
-        const uint32_t image_depth = image->desc.depth != 0 ? image->desc.depth : 1u;
-        const uint32_t level_depth = image_depth >> region.mip_level != 0 ? image_depth >> region.mip_level : 1u;
-        const uint32_t image_layers = image->desc.array_layers != 0 ? image->desc.array_layers : 1u;
-        if (region.mip_level >= (image->desc.mip_levels != 0 ? image->desc.mip_levels : 1u) || region.width == 0 ||
-            region.height == 0 || region.width > level_width || region.height > level_height || depth > level_depth ||
-            region.base_layer + layers > image_layers) {
-            vulkan_log(backend, "vulkan: image upload region %u (level %u, %ux%ux%u, layers %u+%u) is outside the "
-                                "%ux%ux%u image of %u levels and %u layers", i, region.mip_level, region.width,
-                       region.height, depth, region.base_layer, layers, image->desc.width, image->desc.height,
-                       image_depth, image->desc.mip_levels, image_layers);
-            if (copies != local_copies)
-                free(copies);
-            if (ends != local_ends)
-                free(ends);
-            return VK_ERROR_UNKNOWN;
-        }
-        VkBufferImageCopy &copy = copies[i];
-        copy.bufferOffset = region.offset;
-        copy.bufferRowLength = row_pitch / block_bytes * block_width;
-        copy.bufferImageHeight = slice_pitch / row_pitch * block_height;
-        copy.imageSubresource.aspectMask = image->aspect;
-        copy.imageSubresource.mipLevel = region.mip_level;
-        copy.imageSubresource.baseArrayLayer = region.base_layer;
-        copy.imageSubresource.layerCount = layers;
-        copy.imageExtent.width = region.width;
-        copy.imageExtent.height = region.height;
-        copy.imageExtent.depth = depth;
+        copy.imageSubresource = {image->aspect, mip, region.base_layer, layers};
+        copy.imageOffset = {(int32_t)region.x, (int32_t)region.y, (int32_t)region.z};
+        copy.imageExtent = {region.width, region.height, depth};
     }
-    uint32_t staging_size = size;
     if (repack) {
-        staging_size = 0;
-        for (uint32_t i = 0; i < region_count; i++)
-            staging_size = (staging_size + alignment - 1u) / alignment * alignment + (ends[i] - regions[i].offset);
+        for (uint32_t i = 0; i < region_count; ++i)
+            packed_size = (packed_size + alignment - 1) / alignment * alignment + ends[i] - regions[i].offset;
     }
+    if (packed_size > UINT32_MAX) {
+        if (copies != local_copies) free(copies);
+        if (ends != local_ends) free(ends);
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    const uint32_t staging_size = decode || repack ? (uint32_t)packed_size : size;
     // an image no command has used yet (still UNDEFINED) may be filled ahead of the frame (upload_begin), its levels
     // staged in the frame's staging ring when they fit
     VkCommandBuffer deferred =
         image->layout == VK_IMAGE_LAYOUT_UNDEFINED ? upload_begin(backend, "vulkan_image_upload") : 0;
+    // A later patch must follow both the first upload and draws already recorded in this frame.
+    const bool in_frame = backend->recording && image->layout != VK_IMAGE_LAYOUT_UNDEFINED;
     uint32_t staging_base = 0;
-    s_vulkan_buffer *ring = deferred != 0 ? staging_ring_alloc(backend, staging_size, alignment, &staging_base) : 0;
+    s_vulkan_buffer *ring = (deferred || in_frame) ? staging_ring_alloc(backend, staging_size, alignment, &staging_base) : 0;
     s_vulkan_buffer *staging = ring != 0 ? ring
                                          : vulkan_buffer_create(backend, staging_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                                                 k_vulkan_memory_upload);
@@ -2577,7 +3067,18 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     uint8_t *mapped = (uint8_t *)staging->mapped + staging_base;
-    if (repack) {
+    if (decode) {
+        for (uint32_t i = 0; i < region_count; ++i) {
+            const auto &r = regions[i];
+            auto &copy = copies[i];
+            const uint32_t pitch = r.row_pitch ? r.row_pitch : ((r.width + 3) / 4) * block_bytes;
+            const uint32_t slice = r.slice_pitch ? r.slice_pitch : pitch * ((r.height + 3) / 4);
+            vulkan_bc::decode_region(image->upload_format, (const uint8_t *)data + r.offset, pitch, slice,
+                                     r.width, r.height, copy.imageExtent.depth * copy.imageSubresource.layerCount,
+                                     block_bytes, channels, mapped + copy.bufferOffset);
+            copy.bufferOffset += staging_base;
+        }
+    } else if (repack) {
         uint32_t offset = 0;
         for (uint32_t i = 0; i < region_count; i++) {
             offset = (offset + alignment - 1u) / alignment * alignment;
@@ -2593,14 +3094,20 @@ extern "C" VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_imag
     }
     if (ends != local_ends)
         free(ends);
-    VkCommandBuffer command_buffer = deferred != 0 ? deferred : immediate_begin(backend, "vulkan_image_upload");
+    if (in_frame) begin_transfer(backend);
+    VkCommandBuffer command_buffer = in_frame ? backend->command_buffer :
+                                     deferred ? deferred : immediate_begin(backend, "vulkan_image_upload");
     cmd_transition(backend, command_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    backend->vk.vkCmdCopyBufferToImage(command_buffer, staging->buffer, image->image,
-                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count, copies);
+    if (in_frame)
+        backend->commands.emit(backend->vk.vkCmdCopyBufferToImage, command_buffer, staging->buffer, image->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count, command_array(copies, region_count));
+    else
+        backend->vk.vkCmdCopyBufferToImage(command_buffer, staging->buffer, image->image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region_count, copies);
     cmd_transition(backend, command_buffer, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (copies != local_copies)
         free(copies);
-    if (deferred != 0) {
+    if (deferred || in_frame) {
         if (ring == 0)
             retire(backend, staging, 0);
         return VK_SUCCESS;
@@ -2617,8 +3124,10 @@ extern "C" VkResult vulkan_image_upload_2d(s_vulkan_backend *backend, s_vulkan_i
                                            uint32_t layer, const void *data, uint32_t row_pitch)
 {
     uint32_t block_width, block_height, block_bytes;
-    if (!vulkan_format_block_info(image->desc.format, &block_width, &block_height, &block_bytes))
+    if (!vulkan_format_block_info(image->upload_format, &block_width, &block_height, &block_bytes))
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    if (mip_level >= image->desc.mip_levels || mip_level >= 32)
+        return VK_ERROR_UNKNOWN;
     s_vulkan_image_region region = {};
     region.mip_level = mip_level;
     region.base_layer = layer;
@@ -2627,8 +3136,10 @@ extern "C" VkResult vulkan_image_upload_2d(s_vulkan_backend *backend, s_vulkan_i
     region.height = image->desc.height >> mip_level != 0 ? image->desc.height >> mip_level : 1u;
     region.depth = 1;
     region.row_pitch = row_pitch != 0 ? row_pitch : (region.width + block_width - 1) / block_width * block_bytes;
-    uint32_t size = region.row_pitch * ((region.height + block_height - 1) / block_height);
-    return vulkan_image_upload(backend, image, &region, 1, data, size);
+    const uint32_t rows = (region.height + block_height - 1) / block_height;
+    const uint64_t size = uint64_t(region.row_pitch) * (rows-1) + (region.width + block_width - 1) / block_width * block_bytes;
+    if (size > UINT32_MAX) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    return vulkan_image_upload(backend, image, &region, 1, data, uint32_t(size));
 }
 
 // ---- samplers ----
@@ -2696,10 +3207,12 @@ extern "C" void vulkan_shader_module_destroy(s_vulkan_backend *backend, VkShader
 
 extern "C" const char *vulkan_spirv_entry_point(const uint32_t *code, size_t size_bytes, uint32_t stage)
 {
-    // SPIR-V execution models: Vertex 0, Fragment 4, GLCompute 5 (e_shader_pack_stage order: vertex, pixel, compute).
-    static const uint32_t k_execution_models[3] = { 0, 4, 5 };
+    // SPIR-V execution models in e_shader_pack_stage order: Vertex, Fragment, GLCompute, TessellationControl,
+    // TessellationEvaluation.
+    static const uint32_t k_execution_models[] = { 0, 4, 5, 1, 2 };
     const uint32_t k_op_entry_point = 15;
-    if (code == 0 || size_bytes < 20 || code[0] != 0x07230203u || stage > 2)
+    if (code == 0 || size_bytes < 20 || code[0] != 0x07230203u ||
+        stage >= sizeof(k_execution_models) / sizeof(k_execution_models[0]))
         return 0;
     size_t word_count = size_bytes / 4;
     for (size_t i = 5; i < word_count;) {
@@ -3079,17 +3592,21 @@ extern "C" uint32_t *vulkan_spirv_patch_fragment(const uint32_t *code, size_t si
 // vulkan_backend_destroy uses it.
 extern "C" void vulkan_pack_release(s_vulkan_backend *backend)
 {
-    for (uint32_t i = 0; i < backend->pack_module_count; i++)
-        if (backend->pack_modules[i] != VK_NULL_HANDLE)
-            backend->vk.vkDestroyShaderModule(backend->device, backend->pack_modules[i], 0);
-    free(backend->pack_modules);
-    free(backend->pack_entry_points);
-    free(backend->pack_output_masks);
-    backend->pack_modules = 0;
-    backend->pack_entry_points = 0;
-    backend->pack_output_masks = 0;
-    backend->pack_module_count = 0;
-    backend->pack = 0;
+    for (auto &cache : backend->packs) {
+        for (uint32_t i = 0; i < cache.module_count; i++)
+            if (cache.modules[i] != VK_NULL_HANDLE)
+                backend->vk.vkDestroyShaderModule(backend->device, cache.modules[i], 0);
+        if (cache.clip_fragment) vulkan_shader_module_destroy(backend, cache.clip_fragment);
+        free(cache.modules);
+        free(cache.entry_points);
+        free(cache.output_masks);
+        for (uint32_t i = 0; cache.indexed && i < cache.shader_count; ++i)
+            if (cache.indexed[i].module)
+                backend->vk.vkDestroyShaderModule(backend->device, cache.indexed[i].module, nullptr);
+        free(cache.indexed);
+        free(cache.specializations);
+        cache = {};
+    }
 }
 
 // ---- layout caches ----
@@ -3160,6 +3677,7 @@ extern "C" VkDescriptorSetLayout vulkan_descriptor_set_layout_get(s_vulkan_backe
         sorted[j] = bindings[i];
     }
     uint32_t hash = vulkan_hash_bytes(2166136261u, sorted, count * sizeof(s_vulkan_layout_binding));
+    s_source_layout_guard guard(backend);
     const s_vulkan_set_layout_entry *found =
         cache_find(backend->set_layouts, backend->set_layout_index, hash, [&](const s_vulkan_set_layout_entry &entry) {
             return entry.binding_count == count &&
@@ -3223,7 +3741,7 @@ static const s_vulkan_pipeline_layout_entry *find_pipeline_layout(const s_vulkan
 
 VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend,
                                                   const VkDescriptorSetLayout *set_layouts, uint32_t set_count,
-                                                  const VkPushConstantRange &push)
+                                                  const VkPushConstantRange &push, VkPipelineLayoutCreateFlags flags)
 {
     if (set_count > VULKAN_MAX_SETS) {
         vulkan_log(backend, "vulkan: pipeline layout: %u sets (at most %u)", set_count, (uint32_t)VULKAN_MAX_SETS);
@@ -3232,19 +3750,22 @@ VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend,
     s_vulkan_pipeline_layout_entry entry = {};
     entry.set_count = set_count;
     entry.push = push;
+    entry.flags = flags;
     for (uint32_t i = 0; i < set_count; i++) {
         entry.set_layouts[i] = set_layouts[i];
-        if (entry.set_layouts[i] == VK_NULL_HANDLE)
+        if (!flags && entry.set_layouts[i] == VK_NULL_HANDLE)
             entry.set_layouts[i] = vulkan_descriptor_set_layout_get(backend, 0, 0);
-        if (entry.set_layouts[i] == VK_NULL_HANDLE)
+        if (!flags && entry.set_layouts[i] == VK_NULL_HANDLE)
             return VK_NULL_HANDLE;
     }
     entry.hash = vulkan_hash_bytes(2166136261u, entry.set_layouts, set_count * sizeof(VkDescriptorSetLayout));
     entry.hash = vulkan_hash_bytes(entry.hash, &entry.push, sizeof(entry.push));
+    s_source_layout_guard guard(backend);
+    entry.hash = vulkan_hash_bytes(entry.hash, &flags, sizeof(flags));
     const s_vulkan_pipeline_layout_entry *found = cache_find(
         backend->pipeline_layouts, backend->pipeline_layout_index, entry.hash,
         [&](const s_vulkan_pipeline_layout_entry &candidate) {
-            return candidate.set_count == set_count &&
+            return candidate.set_count == set_count && candidate.flags == flags &&
                    candidate.push.stageFlags == push.stageFlags && candidate.push.offset == push.offset &&
                    candidate.push.size == push.size &&
                    memcmp(candidate.set_layouts, entry.set_layouts, set_count * sizeof(VkDescriptorSetLayout)) == 0;
@@ -3253,6 +3774,7 @@ VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend,
         return found->layout;
     VkPipelineLayoutCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    create.flags = flags;
     create.setLayoutCount = set_count;
     create.pSetLayouts = entry.set_layouts;
     create.pushConstantRangeCount = push.size != 0 ? 1u : 0u;
@@ -3321,6 +3843,7 @@ static s_vulkan_pipeline *make_pipeline(s_vulkan_backend *backend, VkPipeline ha
     pipeline->layout = layout;
     pipeline->bind_point = bind_point;
     pipeline->null_binding = null_binding;
+    s_source_layout_guard guard(backend);
     const s_vulkan_pipeline_layout_entry *entry = find_pipeline_layout(backend, layout);
     if (entry != 0) {
         pipeline->set_count = entry->set_count;
@@ -3342,13 +3865,28 @@ static VkStencilOpState stencil_state(const s_vulkan_stencil_face &face)
     return state;
 }
 
+static VkPipeline create_library(s_vulkan_backend *backend, VkGraphicsPipelineCreateInfo *create, uint32_t part,
+                                 const char *what);
+static VkPipeline link_libraries(s_vulkan_backend *backend, const VkPipeline *libraries, uint32_t count,
+                                 VkPipelineLayout layout, uint32_t optimize);
+static s_vulkan_dynamic_state pipeline_dynamic_state(const s_vulkan_graphics_state &state);
+
+static void set_attachment_state(s_vulkan_pipeline *pipeline, const s_vulkan_graphics_state &state)
+{
+    pipeline->attachment_state_known = true;
+    pipeline->dynamic_state = pipeline_dynamic_state(state);
+    for (uint32_t i = 0; i < state.color_attachment_count; ++i)
+        if (state.blend[i].write_mask) pipeline->color_writes |= 1u << i;
+}
+
 // The fixed-function part of a graphics pipeline, from shader stages (the vertex stage first; a tessellation control
 // stage makes it a patch list of patch_control_points). vulkan_graphics_pipeline_create (pack modules) and
 // vulkan_graphics_pipeline_create_stages (translated Xenos shaders) differ only in their stages.
 static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, const VkPipelineShaderStageCreateInfo *stages,
                                                    uint32_t stage_count, VkPipelineLayout layout,
                                                    const s_xenos_vertex_input *vertex_input,
-                                                   const s_vulkan_graphics_state *state, uint32_t patch_control_points)
+                                                   const s_vulkan_graphics_state *state, uint32_t patch_control_points,
+                                                   const VkPipeline *shader_libraries = nullptr, bool source = false)
 {
     // the declaration's bindings and attributes (xenos_vertex.h: host formats as e_gpu_format)
     VkVertexInputBindingDescription bindings[XENOS_VERTEX_MAX_STREAMS];
@@ -3389,7 +3927,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster = {};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.polygonMode = (VkPolygonMode)state->polygon_mode;
+    raster.polygonMode = backend->fill_mode_non_solid ? (VkPolygonMode)state->polygon_mode : VK_POLYGON_MODE_FILL;
     raster.cullMode = state->cull_mode;
     raster.frontFace = (VkFrontFace)state->front_face;
     raster.depthBiasEnable = state->depth_bias_enable ? VK_TRUE : VK_FALSE;
@@ -3412,7 +3950,7 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     depth.maxDepthBounds = 1.0f;
     VkPipelineColorBlendAttachmentState attachments[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
     for (uint32_t i = 0; i < state->color_attachment_count; i++) {
-        const s_vulkan_blend_attachment &blend = state->blend[i];
+        const s_vulkan_blend_attachment &blend = state->blend[backend->independent_blend ? i : 0];
         attachments[i].blendEnable = blend.enable ? VK_TRUE : VK_FALSE;
         attachments[i].srcColorBlendFactor = (VkBlendFactor)blend.src_color;
         attachments[i].dstColorBlendFactor = (VkBlendFactor)blend.dst_color;
@@ -3432,10 +3970,22 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,  // D3D sets the stride per stream at bind time (core 1.3)
     };
+    // Performance handles restored from the disk cache use the same dynamic raster and
+    // depth/stencil state as the fast-linked libraries. Vertex stride stays last (optional).
+    static const VkDynamicState source_states[] = {
+        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
+        VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
+        VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,
+    };
     VkPipelineDynamicStateCreateInfo dynamic = {};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
-    dynamic.pDynamicStates = dynamic_states;
+    dynamic.dynamicStateCount = source ? sizeof(source_states) / sizeof(source_states[0]) :
+                                         sizeof(dynamic_states) / sizeof(dynamic_states[0]);
+    if (!input.vertexBindingDescriptionCount)
+        --dynamic.dynamicStateCount;
+    dynamic.pDynamicStates = source ? source_states : dynamic_states;
     VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
     for (uint32_t i = 0; i < state->color_attachment_count; i++)
         color_formats[i] = (VkFormat)state->color_formats[i];
@@ -3466,10 +4016,33 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     create.layout = layout;
     create.basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
-    VkResult result =
-        backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
-    if (result == VK_SUCCESS)
-        __atomic_fetch_add(&backend->pipelines_created, 1u, __ATOMIC_RELAXED); // pipeline libraries: any thread
+    VkPipeline fixed_library = VK_NULL_HANDLE;
+    VkResult result = VK_SUCCESS;
+    if (shader_libraries) {
+        // The shader libraries supply all raster/depth state. Keep vertex stride dynamic as in the full pipeline.
+        dynamic.dynamicStateCount = input.vertexBindingDescriptionCount != 0 ? 1u : 0u;
+        dynamic.pDynamicStates = &dynamic_states[2];
+        VkGraphicsPipelineCreateInfo fixed = {};
+        fixed.pNext = &rendering;
+        fixed.pVertexInputState = &input;
+        fixed.pInputAssemblyState = &assembly;
+        fixed.pMultisampleState = &multisample;
+        fixed.pColorBlendState = &blend;
+        fixed.pDynamicState = dynamic.dynamicStateCount != 0 ? &dynamic : nullptr;
+        fixed_library = create_library(backend, &fixed, VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
+                                                        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
+                                       "vertex input and fragment output");
+        const VkPipeline libraries[] = { shader_libraries[0], shader_libraries[1], fixed_library };
+        handle = link_libraries(backend, libraries, 3, layout, 0);
+        if (handle == VK_NULL_HANDLE) {
+            vulkan_pipeline_library_destroy(backend, fixed_library);
+            return nullptr;
+        }
+    } else {
+        result = backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+        if (result == VK_SUCCESS)
+            __atomic_fetch_add(&backend->pipelines_created, 1u, __ATOMIC_RELAXED);
+    }
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: vkCreateGraphicsPipelines (%s, %s) failed: %s", stages[0].pName,
                    stages[stage_count - 1].stage == VK_SHADER_STAGE_FRAGMENT_BIT ? stages[stage_count - 1].pName
@@ -3480,8 +4053,18 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     s_vulkan_pipeline *pipeline = make_pipeline(backend, handle, layout, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                                 vertex_input != 0 ? vertex_input->null_binding : 0xffffffffu);
     if (pipeline != 0) {
+        set_attachment_state(pipeline, *state);
         pipeline->dynamic_viewport_scissor = true;
-        pipeline->dynamic_vertex_stride = true;
+        pipeline->dynamic_vertex_stride = input.vertexBindingDescriptionCount != 0;
+        pipeline->dynamic = source;
+    }
+    if (fixed_library != VK_NULL_HANDLE) {
+        if (!pipeline) {
+            vulkan_pipeline_library_destroy(backend, fixed_library);
+            return nullptr;
+        }
+        pipeline->fixed_library = fixed_library;
+        pipeline->dynamic = 1;
     }
     for (uint32_t b = 0; pipeline != 0 && vertex_input != 0 && b < vertex_input->binding_count; b++)
         if (vertex_input->bindings[b].binding != vertex_input->null_binding)
@@ -3489,52 +4072,79 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     return pipeline;
 }
 
-extern "C" s_vulkan_pipeline *vulkan_graphics_pipeline_create(s_vulkan_backend *backend, VkShaderModule vertex,
-                                                              const char *vertex_entry, VkShaderModule fragment,
-                                                              const char *fragment_entry, VkPipelineLayout layout,
-                                                              const s_xenos_vertex_input *vertex_input,
-                                                              const s_vulkan_graphics_state *state)
-{
-    if (state->color_attachment_count > VULKAN_MAX_COLOR_ATTACHMENTS) {
-        vulkan_log(backend, "vulkan: graphics pipeline: %u color attachments", state->color_attachment_count);
-        return 0;
-    }
-    VkPipelineShaderStageCreateInfo stages[2] = {};
-    stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vertex;
-    stages[0].pName = vertex_entry != 0 ? vertex_entry : "main";
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = fragment;
-    stages[1].pName = fragment_entry != 0 ? fragment_entry : "main";
-    // the fragment shader specializations (vulkan_spirv_patch_fragment): the render targets' exponent biases
-    // (VULKAN_SPEC_COLOR_EXP_SCALE) and the tile's screen origin (VULKAN_SPEC_FRAGCOORD_OFFSET); constants a module
-    // lacks are ignored
-    const uint32_t k_specializations = VULKAN_MAX_COLOR_ATTACHMENTS + 2u;
+namespace {
+constexpr uint32_t k_standard_specs = VULKAN_MAX_COLOR_ATTACHMENTS + 2u;
+constexpr uint32_t k_specializations = k_standard_specs + 2u;
+
+// Keep pack fragment specialization identical in monolithic pipelines and fragment libraries.
+struct s_pack_specialization {
     float spec_values[k_specializations];
     VkSpecializationMapEntry spec_entries[k_specializations];
-    for (uint32_t i = 0; i < k_specializations; i++) {
-        if (i < VULKAN_MAX_COLOR_ATTACHMENTS) {
-            int32_t bias = state->color_exp_bias[i];
-            bias = bias < -32 ? -32 : bias > 31 ? 31 : bias;
-            const uint32_t bits = (uint32_t)(127 + bias) << 23; // 2^bias
-            memcpy(&spec_values[i], &bits, sizeof(float));
-            spec_entries[i].constantID = VULKAN_SPEC_COLOR_EXP_SCALE + i;
-        } else {
-            spec_values[i] = (float)state->fragcoord_offset[i - VULKAN_MAX_COLOR_ATTACHMENTS];
-            spec_entries[i].constantID = VULKAN_SPEC_FRAGCOORD_OFFSET + (i - VULKAN_MAX_COLOR_ATTACHMENTS);
-        }
-        spec_entries[i].offset = i * (uint32_t)sizeof(float);
-        spec_entries[i].size = sizeof(float);
-    }
     VkSpecializationInfo specialization = {};
-    specialization.mapEntryCount = k_specializations;
-    specialization.pMapEntries = spec_entries;
-    specialization.dataSize = sizeof(spec_values);
-    specialization.pData = spec_values;
-    stages[1].pSpecializationInfo = &specialization;
 
-    return create_graphics_pipeline(backend, stages, fragment != VK_NULL_HANDLE ? 2u : 1u, layout, vertex_input, state, 0);
+    explicit s_pack_specialization(const s_vulkan_graphics_state &state)
+    {
+        const uint32_t alpha_control = uint32_t(state.fragcoord_offset[0]) >> 16;
+        for (uint32_t i = 0; i < k_specializations; i++) {
+            if (i < VULKAN_MAX_COLOR_ATTACHMENTS) {
+                int32_t bias = state.color_exp_bias[i];
+                bias = bias < -32 ? -32 : bias > 31 ? 31 : bias;
+                const uint32_t bits = (uint32_t)(127 + bias) << 23; // 2^bias
+                memcpy(&spec_values[i], &bits, sizeof(float));
+                spec_entries[i].constantID = VULKAN_SPEC_COLOR_EXP_SCALE + i;
+            } else if (i < k_standard_specs) {
+                const uint32_t axis = i - VULKAN_MAX_COLOR_ATTACHMENTS;
+                const int32_t offset = axis == 0 ? int16_t(state.fragcoord_offset[0]) : state.fragcoord_offset[1];
+                spec_values[i] = float(offset);
+                spec_entries[i].constantID = VULKAN_SPEC_FRAGCOORD_OFFSET + axis;
+            } else {
+                const bool is_enable = i == k_standard_specs;
+                const uint32_t value = is_enable ? (alpha_control >> 7) & 1u : alpha_control & 0xff07u;
+                memcpy(&spec_values[i], &value, sizeof(value));
+                spec_entries[i].constantID = is_enable ? 0u : 0x7e36u; // shaderpack/alpha_test.odin
+            }
+            spec_entries[i].offset = i * (uint32_t)sizeof(float);
+            spec_entries[i].size = sizeof(float);
+        }
+        specialization.mapEntryCount = k_specializations;
+        specialization.pMapEntries = spec_entries;
+        specialization.dataSize = k_specializations * sizeof(float);
+        specialization.pData = spec_values;
+    }
+};
+} // namespace
+
+extern "C" s_vulkan_pipeline *vulkan_graphics_pipeline_create(s_vulkan_backend *backend,
+                                                              const s_vulkan_shader_stage *stages, uint32_t stage_count,
+                                                              VkPipelineLayout layout,
+                                                              const s_xenos_vertex_input *vertex_input,
+                                                              const s_vulkan_graphics_state *state,
+                                                              uint32_t patch_control_points)
+{
+    VkPipelineShaderStageCreateInfo infos[4] = {};
+    if (state->color_attachment_count > VULKAN_MAX_COLOR_ATTACHMENTS || stage_count == 0 ||
+        stage_count > sizeof(infos) / sizeof(infos[0])) {
+        vulkan_log(backend, "vulkan: graphics pipeline: %u color attachments, %u stages", state->color_attachment_count,
+                   stage_count);
+        return 0;
+    }
+    const s_pack_specialization specs(*state);
+    for (uint32_t i = 0; i < stage_count; i++) {
+        infos[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        infos[i].stage = (VkShaderStageFlagBits)stages[i].stage;
+        infos[i].module = stages[i].module;
+        infos[i].pName = stages[i].entry != 0 ? stages[i].entry : "main";
+        if (infos[i].stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            infos[i].pSpecializationInfo = &specs.specialization;
+    }
+    return create_graphics_pipeline(backend, infos, stage_count, layout, vertex_input, state, patch_control_points, nullptr, true);
+}
+
+s_vulkan_pipeline *vulkan_pack_link_pipeline(s_vulkan_backend *backend, const VkPipeline libraries[2],
+                                               VkPipelineLayout layout, const s_xenos_vertex_input *vertex_input,
+                                               const s_vulkan_graphics_state *state)
+{
+    return create_graphics_pipeline(backend, nullptr, 0, layout, vertex_input, state, 0, libraries);
 }
 
 extern "C" s_vulkan_pipeline *vulkan_graphics_pipeline_create_stages(s_vulkan_backend *backend,
@@ -3651,7 +4261,7 @@ extern "C" VkPipeline vulkan_pipeline_library_pre_rasterization(s_vulkan_backend
     viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster = {};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.polygonMode = (VkPolygonMode)state->polygon_mode;
+    raster.polygonMode = backend->fill_mode_non_solid ? (VkPolygonMode)state->polygon_mode : VK_POLYGON_MODE_FILL;
     raster.lineWidth = 1.0f;
     VkPipelineTessellationStateCreateInfo tessellation = {};
     tessellation.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
@@ -3672,22 +4282,15 @@ extern "C" VkPipeline vulkan_pipeline_library_pre_rasterization(s_vulkan_backend
                           "pre-rasterization");
 }
 
-extern "C" VkPipeline vulkan_pipeline_library_fragment_shader(s_vulkan_backend *backend, VkShaderModule fragment,
-                                                              VkPipelineLayout layout, uint32_t alpha_test_enable)
+static VkPipeline fragment_shader_library(s_vulkan_backend *backend, VkShaderModule fragment, const char *entry,
+                                          VkPipelineLayout layout, const VkSpecializationInfo *specialization)
 {
-    VkSpecializationMapEntry alpha_test_map = { 0u, 0u, sizeof(uint32_t) };
-    uint32_t alpha_test_val = alpha_test_enable != 0 ? 1u : 0u;
-    VkSpecializationInfo alpha_test_spec = {};
-    alpha_test_spec.mapEntryCount = 1;
-    alpha_test_spec.pMapEntries = &alpha_test_map;
-    alpha_test_spec.dataSize = sizeof(alpha_test_val);
-    alpha_test_spec.pData = &alpha_test_val;
     VkPipelineShaderStageCreateInfo stage = {};
     stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stage.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stage.module = fragment;
-    stage.pName = "main";
-    stage.pSpecializationInfo = &alpha_test_spec;
+    stage.pName = entry;
+    stage.pSpecializationInfo = specialization;
     // every depth / stencil test value is dynamic; no sample shading, so no multisample state here (dynamic
     // rendering: the fragment output part has it)
     VkPipelineDepthStencilStateCreateInfo depth = {};
@@ -3706,6 +4309,26 @@ extern "C" VkPipeline vulkan_pipeline_library_fragment_shader(s_vulkan_backend *
     return create_library(backend, &create, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, "fragment shader");
 }
 
+extern "C" VkPipeline vulkan_pipeline_library_fragment_shader(s_vulkan_backend *backend, VkShaderModule fragment,
+                                                              VkPipelineLayout layout, uint32_t alpha_test_enable)
+{
+    VkSpecializationMapEntry alpha_test_map = { 0u, 0u, sizeof(uint32_t) };
+    uint32_t alpha_test_val = alpha_test_enable != 0 ? 1u : 0u;
+    VkSpecializationInfo alpha_test_spec = {};
+    alpha_test_spec.mapEntryCount = 1;
+    alpha_test_spec.pMapEntries = &alpha_test_map;
+    alpha_test_spec.dataSize = sizeof(alpha_test_val);
+    alpha_test_spec.pData = &alpha_test_val;
+    return fragment_shader_library(backend, fragment, "main", layout, &alpha_test_spec);
+}
+
+VkPipeline vulkan_pack_fragment_library(s_vulkan_backend *backend, const s_vulkan_shader_stage &stage,
+                                        VkPipelineLayout layout, const s_vulkan_graphics_state &state)
+{
+    const s_pack_specialization specs(state);
+    return fragment_shader_library(backend, stage.module, stage.entry, layout, &specs.specialization);
+}
+
 extern "C" VkPipeline vulkan_pipeline_library_fragment_output(s_vulkan_backend *backend,
                                                               const s_vulkan_graphics_state *state)
 {
@@ -3718,7 +4341,7 @@ extern "C" VkPipeline vulkan_pipeline_library_fragment_output(s_vulkan_backend *
     multisample.alphaToCoverageEnable = state->alpha_to_coverage ? VK_TRUE : VK_FALSE;
     VkPipelineColorBlendAttachmentState attachments[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
     for (uint32_t i = 0; i < state->color_attachment_count; i++) {
-        const s_vulkan_blend_attachment &blend = state->blend[i];
+        const s_vulkan_blend_attachment &blend = state->blend[backend->independent_blend ? i : 0];
         attachments[i].blendEnable = blend.enable ? VK_TRUE : VK_FALSE;
         attachments[i].srcColorBlendFactor = (VkBlendFactor)blend.src_color;
         attachments[i].dstColorBlendFactor = (VkBlendFactor)blend.dst_color;
@@ -3756,15 +4379,15 @@ extern "C" void vulkan_pipeline_library_destroy(s_vulkan_backend *backend, VkPip
         backend->vk.vkDestroyPipeline(backend->device, library, 0);
 }
 
-extern "C" VkPipeline vulkan_pipeline_link_handle(s_vulkan_backend *backend, const VkPipeline libraries[4],
-                                                  VkPipelineLayout layout, uint32_t optimize)
+static VkPipeline link_libraries(s_vulkan_backend *backend, const VkPipeline *libraries, uint32_t count,
+                                 VkPipelineLayout layout, uint32_t optimize)
 {
-    for (uint32_t i = 0; i < 4; i++)
+    for (uint32_t i = 0; i < count; i++)
         if (libraries[i] == VK_NULL_HANDLE)
             return VK_NULL_HANDLE;
     VkPipelineLibraryCreateInfoKHR link = {};
     link.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR;
-    link.libraryCount = 4;
+    link.libraryCount = count;
     link.pLibraries = libraries;
     VkGraphicsPipelineCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -3785,6 +4408,12 @@ extern "C" VkPipeline vulkan_pipeline_link_handle(s_vulkan_backend *backend, con
     return handle;
 }
 
+extern "C" VkPipeline vulkan_pipeline_link_handle(s_vulkan_backend *backend, const VkPipeline libraries[4],
+                                                  VkPipelineLayout layout, uint32_t optimize)
+{
+    return link_libraries(backend, libraries, 4, layout, optimize);
+}
+
 static s_vulkan_dynamic_state pipeline_dynamic_state(const s_vulkan_graphics_state &state)
 {
     return { state.cull_mode, (VkFrontFace)state.front_face, state.depth_test, state.depth_write,
@@ -3802,8 +4431,8 @@ extern "C" s_vulkan_pipeline *vulkan_pipeline_link(s_vulkan_backend *backend, co
     s_vulkan_pipeline *pipeline = make_pipeline(backend, handle, layout, VK_PIPELINE_BIND_POINT_GRAPHICS, 0xffffffffu);
     if (pipeline != 0) {
         pipeline->dynamic = 1;
+        set_attachment_state(pipeline, *state);
         pipeline->dynamic_viewport_scissor = true;
-        pipeline->dynamic_state = pipeline_dynamic_state(*state);
     }
     return pipeline;
 }
@@ -3853,25 +4482,24 @@ static bool same_stencil_ops(const s_vulkan_stencil_face &a, const s_vulkan_sten
            a.compare_op == b.compare_op;
 }
 
-static void set_stencil_ops(VkCommandBuffer command_buffer, PFN_vkCmdSetStencilOp set, VkStencilFaceFlags faces,
-                            const s_vulkan_stencil_face &state)
+static void set_stencil_ops(s_vulkan_backend *backend, VkCommandBuffer command_buffer, PFN_vkCmdSetStencilOp set,
+                            VkStencilFaceFlags faces, const s_vulkan_stencil_face &state)
 {
-    set(command_buffer, faces, (VkStencilOp)state.fail_op, (VkStencilOp)state.pass_op,
-        (VkStencilOp)state.depth_fail_op, (VkCompareOp)state.compare_op);
+    backend->commands.emit(set, command_buffer, faces, (VkStencilOp)state.fail_op, (VkStencilOp)state.pass_op,
+                           (VkStencilOp)state.depth_fail_op, (VkCompareOp)state.compare_op);
 }
 
-static void set_stencil_value(VkCommandBuffer command_buffer, PFN_vkCmdSetStencilReference set, bool unset,
-                              uint32_t front, uint32_t back, uint32_t last_front, uint32_t last_back)
+static void set_stencil_value(s_vulkan_backend *backend, VkCommandBuffer command_buffer,
+                              PFN_vkCmdSetStencilReference set, bool unset, uint32_t front, uint32_t back,
+                              uint32_t last_front, uint32_t last_back)
 {
     const bool diff_front = unset || front != last_front;
     const bool diff_back = unset || back != last_back;
     if (front == back && (diff_front || diff_back)) {
-        set(command_buffer, VK_STENCIL_FACE_FRONT_AND_BACK, front);
+        backend->commands.emit(set, command_buffer, VK_STENCIL_FACE_FRONT_AND_BACK, front);
     } else {
-        if (diff_front)
-            set(command_buffer, VK_STENCIL_FACE_FRONT_BIT, front);
-        if (diff_back)
-            set(command_buffer, VK_STENCIL_FACE_BACK_BIT, back);
+        if (diff_front) backend->commands.emit(set, command_buffer, VK_STENCIL_FACE_FRONT_BIT, front);
+        if (diff_back) backend->commands.emit(set, command_buffer, VK_STENCIL_FACE_BACK_BIT, back);
     }
 }
 
@@ -3906,45 +4534,55 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         stencil && (stencil_unset ||
                     memcmp((const uint8_t *)&last + stencil_offset, (const uint8_t *)&s + stencil_offset,
                            2 * sizeof(s_vulkan_stencil_face)) != 0);
+    // Vulkan 1.3 requires vkCmdSetDepthWriteEnable, vkCmdSetDepthCompareOp, and vkCmdSetStencilOp at least
+    // once per command buffer whenever the bound pipeline lists those dynamic states, even when tests are off.
+    // Leave k_dynamic_depth_test / k_dynamic_stencil unset so turning the test on later still emits real state.
+    const bool seed_depth = all && !depth;
+    const bool seed_stencil = all && !stencil;
 
     if (!(set_cull || set_front || set_bias_enable || set_depth_enable || set_stencil_enable ||
-          set_bias || set_depth_write || set_depth_compare || set_stencil))
+          set_bias || set_depth_write || set_depth_compare || set_stencil || seed_depth || seed_stencil))
         return;
     backend->bind_counters.dynamic_states++;
     if (set_cull) {
-        vk.vkCmdSetCullMode(command_buffer, s.cull_mode);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_cull_mode, s.cull_mode);
         last.cull_mode = s.cull_mode;
     }
     if (set_front) {
-        vk.vkCmdSetFrontFace(command_buffer, s.front_face);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_front_face, s.front_face);
         last.front_face = s.front_face;
     }
     if (set_bias_enable) {
-        vk.vkCmdSetDepthBiasEnable(command_buffer, bias);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_bias_enable, bias);
         last.depth_bias_enable = bias;
     }
     if (set_bias) {
-        vk.vkCmdSetDepthBias(command_buffer, s.depth_bias_constant, 0.0f, s.depth_bias_slope);
+        backend->commands.emit_set_depth_bias(command_buffer, s.depth_bias_constant, s.depth_bias_slope);
         last.depth_bias_constant = s.depth_bias_constant;
         last.depth_bias_slope = s.depth_bias_slope;
         valid |= k_dynamic_depth_bias;
     }
     if (set_depth_enable) {
-        vk.vkCmdSetDepthTestEnable(command_buffer, depth);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_test_enable, depth);
         last.depth_test = depth;
     }
     if (set_depth_write) {
         const bool write = s.depth_write != 0;
-        vk.vkCmdSetDepthWriteEnable(command_buffer, write);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_write_enable, write);
         last.depth_write = write;
+    } else if (seed_depth) {
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_write_enable, VK_FALSE);
     }
     if (set_depth_compare) {
-        vk.vkCmdSetDepthCompareOp(command_buffer, s.depth_compare);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_compare_op, s.depth_compare);
         last.depth_compare = s.depth_compare;
         valid |= k_dynamic_depth_test;
+    } else if (seed_depth) {
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_depth_compare_op,
+                                           VK_COMPARE_OP_ALWAYS);
     }
     if (set_stencil_enable) {
-        vk.vkCmdSetStencilTestEnable(command_buffer, stencil);
+        backend->commands.emit_set_dyn_u32(command_buffer, s_vulkan_command_stream::k_dyn_stencil_test_enable, stencil);
         last.stencil_test = stencil;
     }
     if (set_stencil) {
@@ -3953,22 +4591,28 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         const bool diff_front = stencil_unset || !same_stencil_ops(last_front, front);
         const bool diff_back = stencil_unset || !same_stencil_ops(last_back, back);
         if ((diff_front || diff_back) && same_stencil_ops(front, back)) {
-            set_stencil_ops(command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_AND_BACK, front);
+            set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_AND_BACK, front);
         } else {
             if (diff_front)
-                set_stencil_ops(command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_BIT, front);
+                set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_BIT, front);
             if (diff_back)
-                set_stencil_ops(command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_BACK_BIT, back);
+                set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_BACK_BIT, back);
         }
-        set_stencil_value(command_buffer, vk.vkCmdSetStencilCompareMask, stencil_unset,
-                          front.compare_mask, back.compare_mask, last_front.compare_mask, last_back.compare_mask);
-        set_stencil_value(command_buffer, vk.vkCmdSetStencilWriteMask, stencil_unset,
-                          front.write_mask, back.write_mask, last_front.write_mask, last_back.write_mask);
-        set_stencil_value(command_buffer, vk.vkCmdSetStencilReference, stencil_unset,
-                          front.reference, back.reference, last_front.reference, last_back.reference);
+        set_stencil_value(backend, command_buffer, vk.vkCmdSetStencilCompareMask, stencil_unset, front.compare_mask,
+                          back.compare_mask, last_front.compare_mask, last_back.compare_mask);
+        set_stencil_value(backend, command_buffer, vk.vkCmdSetStencilWriteMask, stencil_unset, front.write_mask,
+                          back.write_mask, last_front.write_mask, last_back.write_mask);
+        set_stencil_value(backend, command_buffer, vk.vkCmdSetStencilReference, stencil_unset, front.reference,
+                          back.reference, last_front.reference, last_back.reference);
         last.stencil_front = front;
         last.stencil_back = back;
         valid |= k_dynamic_stencil;
+    } else if (seed_stencil) {
+        static const s_vulkan_stencil_face k_default_stencil_ops = {
+            VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_COMPARE_OP_ALWAYS, 0u, 0u, 0u
+        };
+        set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_AND_BACK,
+                        k_default_stencil_ops);
     }
     backend->dynamic_valid = valid | k_dynamic_common;
 }
@@ -4014,6 +4658,8 @@ extern "C" void vulkan_pipeline_destroy(s_vulkan_backend *backend, s_vulkan_pipe
     if (pipeline == 0)
         return;
     backend->vk.vkDestroyPipeline(backend->device, pipeline->pipeline, 0);
+    vulkan_pipeline_library_destroy(backend, pipeline->fixed_library);
+    if (pipeline->particle_rows) vulkan_pipeline_destroy(backend, pipeline->particle_rows);
     free(pipeline);
 }
 
@@ -4304,6 +4950,7 @@ uint32_t vulkan_bindless_slot(s_vulkan_backend *backend, uint32_t binding, uint6
             return UINT32_MAX;
         if (table.slots[slot].last_use > backend->bindless_completed) {
             // The queue is ordered. Drain only if the oldest usable slot is still pending.
+            submit_worker_drain(backend);
             if (backend->vk.vkDeviceWaitIdle(backend->device) != VK_SUCCESS)
                 return UINT32_MAX;
             backend->bindless_completed = backend->bindless_submitted;
@@ -4376,7 +5023,8 @@ static void occlusion_resume(s_vulkan_backend *backend, VkCommandBuffer command_
         return; // the rest of its draws go uncounted
     const uint32_t slot = frame.occlusion_slots++;
     record.slots[record.slot_count++] = slot;
-    backend->vk.vkCmdBeginQuery(command_buffer, frame.occlusion_pool, slot, backend->occlusion_precise ? 1u : 0u);
+    backend->commands.emit(backend->vk.vkCmdBeginQuery, command_buffer, frame.occlusion_pool, slot,
+                           backend->occlusion_precise ? 1u : 0u);
     backend->occlusion_running = slot + 1u;
 }
 
@@ -4384,8 +5032,8 @@ static void occlusion_suspend(s_vulkan_backend *backend, VkCommandBuffer command
 {
     if (backend->occlusion_running == 0)
         return;
-    backend->vk.vkCmdEndQuery(command_buffer, backend->frames[backend->frame_index].occlusion_pool,
-                              backend->occlusion_running - 1u);
+    backend->commands.emit(backend->vk.vkCmdEndQuery, command_buffer,
+                           backend->frames[backend->frame_index].occlusion_pool, backend->occlusion_running - 1u);
     backend->occlusion_running = 0;
 }
 
@@ -4444,11 +5092,77 @@ extern "C" int vulkan_occlusion_result(s_vulkan_backend *backend, uint32_t seria
             return record < frame.result_count ? (*out_samples = frame.results[record], 1) : 1;
         if (frame.serial != serial)
             continue;
-        if (backend->recording && i == backend->frame_index)
-            return 0; // still being recorded
+        if ((backend->recording && i == backend->frame_index) ||
+            __atomic_load_n(&frame.submit_pending, __ATOMIC_ACQUIRE))
+            return 0; // still being recorded or replayed on submit_worker
         return record < frame.occlusion_records ? occlusion_read(backend, frame, frame.records[record], 0, out_samples) : 1;
     }
     return 1; // older than every frame slot: nothing to report
+}
+
+// The frame-slot fence has signalled. Queries 0 and 1 time the frame and each
+// subsequent pair times one pass in recording order.
+static void read_frame_timestamps(s_vulkan_backend *backend, s_vulkan_frame &frame)
+{
+    s_vulkan_gpu_pass_trace *trace = frame.pass_trace;
+    const uint32_t requested = trace ? trace->requested : 0u;
+    const uint32_t n = requested < VULKAN_GPU_PASS_TRACE_MAX_SPANS ? requested : VULKAN_GPU_PASS_TRACE_MAX_SPANS;
+    const uint32_t qcount = 2u + 2u * n;
+    uint64_t frame_stamps[2];
+    uint64_t *stamps = n ? trace->stamps : frame_stamps;
+    if (backend->vk.vkGetQueryPoolResults(backend->device, frame.timestamp_pool, 0, qcount, sizeof(*stamps) * qcount,
+                                          stamps, sizeof(*stamps), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    if (stamps[1] >= stamps[0])
+        backend->gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * backend->timestamp_period / 1.0e6);
+    if (!n)
+        return;
+
+    const double tick_us = (double)backend->timestamp_period / 1.0e3;
+    const uint32_t total_us = stamps[1] >= stamps[0] ? (uint32_t)((double)(stamps[1] - stamps[0]) * tick_us + 0.5) : 0u;
+    uint32_t *span_us = trace->span_us;
+    uint32_t *order = trace->order;
+    uint32_t sum_us = 0, discard_loads = 0, discard_stores = 0, readonly_stores = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t begin = 2u + i * 2u;
+        uint32_t us = 0;
+        if (stamps[begin + 1u] >= stamps[begin])
+            us = (uint32_t)((double)(stamps[begin + 1u] - stamps[begin]) * tick_us + 0.5);
+        span_us[i] = us;
+        order[i] = i;
+        sum_us += us;
+        discard_loads += trace->spans[i].discard_loads;
+        discard_stores += trace->spans[i].discard_stores;
+        readonly_stores += trace->spans[i].readonly_stores;
+    }
+    vulkan_log(backend,
+               "gpass: frame %u total=%u.%03ums sum_spans=%u.%03ums spans=%u omitted=%u discard_loads=%u "
+               "discard_stores=%u readonly_stores=%u",
+               frame.serial, total_us / 1000u, total_us % 1000u, sum_us / 1000u, sum_us % 1000u, n,
+               trace->requested - n, discard_loads, discard_stores, readonly_stores);
+    for (uint32_t i = 0; i < n; i++) {
+        const s_vulkan_gpu_pass_span &sp = trace->spans[i];
+        vulkan_log(backend, "gpass:   #%02u %22s %4ux%4u fmt=%3u draws=%4u %6u us",
+                   i, sp.kind ? sp.kind : "?", sp.w, sp.h, sp.fmt, sp.draws, span_us[i]);
+    }
+    // Top 10 heaviest spans (insertion sort on indices)
+    for (uint32_t i = 1; i < n; i++) {
+        const uint32_t key = order[i];
+        uint32_t j = i;
+        while (j > 0 && span_us[order[j - 1u]] < span_us[key]) {
+            order[j] = order[j - 1u];
+            j--;
+        }
+        order[j] = key;
+    }
+    const uint32_t top = n < 10u ? n : 10u;
+    vulkan_log(backend, "gpass: top %u:", top);
+    for (uint32_t k = 0; k < top; k++) {
+        const uint32_t idx = order[k];
+        const s_vulkan_gpu_pass_span &sp = trace->spans[idx];
+        vulkan_log(backend, "gpass:   top%u #%02u %22s %4ux%4u fmt=%3u draws=%4u %6u us",
+                   k + 1u, idx, sp.kind ? sp.kind : "?", sp.w, sp.h, sp.fmt, sp.draws, span_us[idx]);
+    }
 }
 
 extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
@@ -4460,6 +5174,7 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     }
     backend->frame_index = (backend->frame_index + 1) % backend->frame_count;
     s_vulkan_frame &frame = backend->frames[backend->frame_index];
+    submit_worker_wait_slot(backend, backend->frame_index);
     VkResult result = vk.vkWaitForFences(backend->device, 1, &frame.fence, VK_TRUE, ~0ull);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: waiting for frame %u failed: %s", backend->frame_index, vulkan_result_string(result));
@@ -4504,70 +5219,12 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
         frame.results_serial = frame.serial;
     }
     if (frame.timestamps_written) {
-        // the slot's fence has signalled: its frame command buffer's GPU time
-        if (backend->pass_trace_period == 0) {
-            uint64_t stamps[2] = { 0, 0 };
-            if (vk.vkGetQueryPoolResults(backend->device, frame.timestamp_pool, 0, 2, sizeof(stamps), stamps,
-                                         sizeof(stamps[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && stamps[1] >= stamps[0])
-                backend->gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * backend->timestamp_period / 1.0e6);
-        } else {
-            const uint32_t qcount = frame.pass_trace_next_query >= 2u && frame.pass_trace_next_query <= VULKAN_GPU_PASS_TRACE_QUERIES
-                                        ? frame.pass_trace_next_query : 2u;
-            [[clang::uninitialized]] uint64_t stamps[VULKAN_GPU_PASS_TRACE_QUERIES];
-            memset(stamps, 0, sizeof(stamps[0]) * qcount);
-            if (vk.vkGetQueryPoolResults(backend->device, frame.timestamp_pool, 0, qcount, sizeof(stamps[0]) * qcount,
-                                         stamps, sizeof(stamps[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-                if (stamps[1] >= stamps[0])
-                    backend->gpu_frame_ms = (float)((double)(stamps[1] - stamps[0]) * backend->timestamp_period / 1.0e6);
-                if (frame.serial != 0 && (frame.serial % backend->pass_trace_period) == 0 &&
-                    frame.pass_trace_spans != 0 && frame.pass_trace_span_count != 0) {
-                    const double tick_us = (double)backend->timestamp_period / 1.0e3;
-                    const uint32_t total_us = stamps[1] >= stamps[0] ? (uint32_t)((double)(stamps[1] - stamps[0]) * tick_us + 0.5) : 0u;
-                    [[clang::uninitialized]] uint32_t span_us[VULKAN_GPU_PASS_TRACE_MAX_SPANS];
-                    [[clang::uninitialized]] uint32_t order[VULKAN_GPU_PASS_TRACE_MAX_SPANS];
-                    uint32_t sum_us = 0;
-                    const uint32_t n = frame.pass_trace_span_count;
-                    for (uint32_t i = 0; i < n; i++) {
-                        const s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[i];
-                        uint32_t us = 0;
-                        if (sp.q_end < qcount && sp.q_begin < qcount && stamps[sp.q_end] >= stamps[sp.q_begin])
-                            us = (uint32_t)((double)(stamps[sp.q_end] - stamps[sp.q_begin]) * tick_us + 0.5);
-                        span_us[i] = us;
-                        order[i] = i;
-                        sum_us += us;
-                    }
-                    vulkan_log(backend, "gpass: frame %u total=%u.%03ums sum_spans=%u.%03ums spans=%u",
-                               frame.serial, total_us / 1000u, total_us % 1000u, sum_us / 1000u, sum_us % 1000u, n);
-                    for (uint32_t i = 0; i < n; i++) {
-                        const s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[i];
-                        vulkan_log(backend, "gpass:   #%02u %22s %4ux%4u fmt=%3u draws=%4u %6u us",
-                                   i, sp.kind ? sp.kind : "?", sp.w, sp.h, sp.fmt, sp.draws, span_us[i]);
-                    }
-                    // Top 10 heaviest spans (insertion sort on indices)
-                    for (uint32_t i = 1; i < n; i++) {
-                        const uint32_t key = order[i];
-                        uint32_t j = i;
-                        while (j > 0 && span_us[order[j - 1u]] < span_us[key]) {
-                            order[j] = order[j - 1u];
-                            j--;
-                        }
-                        order[j] = key;
-                    }
-                    const uint32_t top = n < 10u ? n : 10u;
-                    vulkan_log(backend, "gpass: top %u:", top);
-                    for (uint32_t k = 0; k < top; k++) {
-                        const uint32_t idx = order[k];
-                        const s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[idx];
-                        vulkan_log(backend, "gpass:   top%u #%02u %22s %4ux%4u fmt=%3u draws=%4u %6u us",
-                                   k + 1u, idx, sp.kind ? sp.kind : "?", sp.w, sp.h, sp.fmt, sp.draws, span_us[idx]);
-                    }
-                }
-            }
-        }
+        read_frame_timestamps(backend, frame);
         frame.timestamps_written = 0;
     }
     vk.vkResetFences(backend->device, 1, &frame.fence);
     vk.vkResetCommandPool(backend->device, frame.command_pool, 0);
+    frame.readback_split = false;
     frame.upload_recording = 0;
     frame.staging_used = 0; // the slot's fence has signalled: its uploads have run
     for (uint32_t i = 0; i < frame.transient_pools.count; i++)
@@ -4586,6 +5243,13 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
         vulkan_log(backend, "vulkan: vkBeginCommandBuffer failed: %s", vulkan_result_string(result));
         return result;
     }
+    if (!frame.command_stream_data)
+        frame.command_stream_data = static_cast<uint8_t *>(malloc(s_vulkan_command_stream::capacity));
+    backend->commands.data = frame.command_stream_data;
+    backend->commands.used = 0;
+    backend->commands.primary = frame.command_buffer;
+    ++backend->commands.epoch;
+    backend->draw_tests = backend->draw_writes = ~0u;
     backend->recording = 1;
     backend->command_buffer = frame.command_buffer;
     backend->rendering_dirty = 0;
@@ -4593,6 +5257,12 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     backend->rendering_depth = 0;
     backend->untracked_commands = false;
     invalidate_command_state(backend);
+    frame.source_write_count = 0;
+    frame.source_buf_count[0] = frame.source_buf_count[1] = 0;
+    frame.source_img_count = 0;
+    frame.source_last_ubo_write[0] = frame.source_last_ubo_write[1] = -1;
+    for (auto &pages : frame.source_pages)
+        pages.current = nullptr;
     frame.serial = ++backend->frame_serial;
     frame.bindless_serial = ++backend->bindless_serial;
     const uint32_t occ_reset = frame.occlusion_reset_count > frame.occlusion_slots ? frame.occlusion_reset_count
@@ -4602,8 +5272,8 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     frame.occlusion_records = 0;
     backend->occlusion_active = 0;
     backend->occlusion_running = 0;
-    frame.pass_trace_next_query = 2u;
-    frame.pass_trace_span_count = 0;
+    if (frame.pass_trace)
+        frame.pass_trace->requested = 0;
     backend->pass_trace_active_span = 0;
     if (frame.occlusion_pool != VK_NULL_HANDLE && occ_reset != 0)
         vk.vkCmdResetQueryPool(frame.command_buffer, frame.occlusion_pool, 0, occ_reset);
@@ -4618,6 +5288,54 @@ extern "C" VkResult vulkan_frame_begin(s_vulkan_backend *backend)
     return VK_SUCCESS;
 }
 
+bool gpu_fp_copy_readback_prefix(s_gpu_fastpath *fp, s_gpu_buffer *source, s_gpu_buffer *staging, uint32_t bytes)
+{
+    auto *backend = reinterpret_cast<s_vulkan_backend *>(fp);
+    s_vulkan_frame &frame = backend->frames[backend->frame_index];
+    if (!backend->recording || backend->rendering || backend->occlusion_active || backend->untracked_commands ||
+        frame.acquired_image != VULKAN_NO_IMAGE || frame.readback_split)
+        return false;
+    auto &vk = backend->vk;
+    if (!frame.readback_tail) {
+        VkCommandBufferAllocateInfo allocate = {};
+        allocate.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocate.commandPool = frame.command_pool;
+        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocate.commandBufferCount = 1;
+        if (vk.vkAllocateCommandBuffers(backend->device, &allocate, &frame.readback_tail) != VK_SUCCESS)
+            return false;
+    }
+    if (!frame.readback_fence) {
+        VkFenceCreateInfo create = {};
+        create.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (vk.vkCreateFence(backend->device, &create, nullptr, &frame.readback_fence) != VK_SUCCESS)
+            return false;
+    }
+    VkCommandBufferBeginInfo begin = {};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vk.vkBeginCommandBuffer(frame.readback_tail, &begin) != VK_SUCCESS)
+        return false;
+
+    vulkan_cmd_copy_buffer(backend, vulkan_gpu_native_buffer(source), 0, vulkan_gpu_native_buffer(staging), 0, bytes);
+    backend->commands.flush();
+    backend->commands.primary = backend->command_buffer = frame.readback_tail;
+    invalidate_command_state(backend);
+    frame.readback_split = true;
+    return true;
+}
+
+bool gpu_fp_wait_readback_prefix(s_gpu_fastpath *fp, uint32_t slot)
+{
+    auto *backend = reinterpret_cast<s_vulkan_backend *>(fp);
+    if (slot >= backend->frame_count || (backend->recording && slot == backend->frame_index))
+        return false;
+    submit_worker_wait_slot(backend, slot);
+    const s_vulkan_frame &frame = backend->frames[slot];
+    return frame.readback_split &&
+           backend->vk.vkWaitForFences(backend->device, 1, &frame.readback_fence, VK_TRUE, ~0ull) == VK_SUCCESS;
+}
+
 extern "C" VkResult vulkan_frame_end(s_vulkan_backend *backend, uint32_t wait)
 {
     s_vulkan_functions &vk = backend->vk;
@@ -4629,25 +5347,77 @@ extern "C" VkResult vulkan_frame_end(s_vulkan_backend *backend, uint32_t wait)
     if (backend->rendering)
         vulkan_cmd_end_rendering(backend);
     vulkan_cmd_flush_memexports(backend);
-    if (frame.timestamp_pool != VK_NULL_HANDLE) {
-        vk.vkCmdWriteTimestamp(frame.command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.timestamp_pool, 1);
-        frame.timestamps_written = 1;
-    }
-    backend->recording = 0;
-    backend->command_buffer = 0;
-    VkResult result = vk.vkEndCommandBuffer(frame.command_buffer);
+    const VkCommandBuffer last = backend->command_buffer;
     VkSemaphore wait_semaphore = VK_NULL_HANDLE, signal_semaphore = VK_NULL_HANDLE;
     if (frame.acquired_image != VULKAN_NO_IMAGE) {
         wait_semaphore = frame.acquire_semaphore;
         signal_semaphore = backend->present_semaphores[frame.acquired_image];
     }
-    const VkCommandBuffer uploads = upload_end(backend, frame);
+    VkCommandBuffer uploads = VK_NULL_HANDLE;
+    VkResult result = upload_end(backend, frame, uploads);
+    const bool async = result == VK_SUCCESS && !wait && !frame.readback_split && !backend->untracked_commands &&
+                       backend->submit_worker.thread != nullptr &&
+                       backend->commands.primary == frame.command_buffer &&
+                       backend->commands.data == frame.command_stream_data;
+    if (async) {
+        const size_t stream_used = backend->commands.used;
+        backend->commands.primary = nullptr;
+        backend->commands.data = nullptr;
+        backend->commands.used = 0;
+        ++backend->commands.epoch;
+        if (frame.timestamp_pool != VK_NULL_HANDLE)
+            frame.timestamps_written = 1;
+        backend->recording = 0;
+        backend->command_buffer = 0;
+        backend->bindless_submitted = frame.bindless_serial;
+        backend->present_image = frame.acquired_image;
+        s_vulkan_backend::s_vulkan_submit_job job = {};
+        job.kind = 0;
+        job.slot = backend->frame_index;
+        job.stream_data = frame.command_stream_data;
+        job.stream_used = stream_used;
+        job.command_buffer = last;
+        job.uploads = uploads;
+        job.timestamp_pool = frame.timestamp_pool;
+        job.wait_semaphore = wait_semaphore;
+        job.signal_semaphore = signal_semaphore;
+        job.fence = frame.fence;
+        submit_worker_post(backend, job);
+        return VK_SUCCESS;
+    }
+    submit_worker_drain(backend);
+    backend->commands.flush();
+    backend->commands.primary = nullptr;
+    if (frame.timestamp_pool != VK_NULL_HANDLE) {
+        vk.vkCmdWriteTimestamp(last, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.timestamp_pool, 1);
+        frame.timestamps_written = 1;
+    }
+    backend->recording = 0;
+    backend->command_buffer = 0;
     if (result == VK_SUCCESS)
-        result = queue_submit(backend, frame.command_buffer, wait_semaphore, signal_semaphore, frame.fence, uploads);
+        result = vk.vkEndCommandBuffer(last);
+    bool prefix_submitted = false;
+    if (frame.readback_split && result == VK_SUCCESS) {
+        result = vk.vkEndCommandBuffer(frame.command_buffer);
+        if (result == VK_SUCCESS)
+            result = vk.vkResetFences(backend->device, 1, &frame.readback_fence);
+        if (result == VK_SUCCESS)
+            result = queue_submit(backend, frame.command_buffer, VK_NULL_HANDLE, VK_NULL_HANDLE, frame.readback_fence, uploads);
+        prefix_submitted = result == VK_SUCCESS;
+        uploads = VK_NULL_HANDLE;
+    }
+    if (result == VK_SUCCESS)
+        result = queue_submit(backend, last, wait_semaphore, signal_semaphore, frame.fence, uploads);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: frame submission failed: %s", vulkan_result_string(result));
         if (result == VK_ERROR_DEVICE_LOST)
             report_device_loss(backend);
+        // Before recycling the slot on a failed tail submit, retire its successful prefix.
+        if (prefix_submitted)
+            vk.vkWaitForFences(backend->device, 1, &frame.readback_fence, VK_TRUE, ~0ull);
+        frame.readback_split = false;
+        if (wait_semaphore != VK_NULL_HANDLE && frame.acquire_semaphore == wait_semaphore)
+            recreate_unsignaled_semaphore(backend, &frame.acquire_semaphore);
         // Leave the fence signaled so the slot can be begun again.
         VkFenceCreateInfo create = {};
         create.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -4671,6 +5441,9 @@ extern "C" VkResult vulkan_frame_end(s_vulkan_backend *backend, uint32_t wait)
 extern "C" VkCommandBuffer vulkan_frame_command_buffer(const s_vulkan_backend *backend)
 {
     // The caller can retain the handle and record commands (including vkCmdExecuteCommands) at any point this frame.
+    backend->commands.flush();
+    backend->commands.primary = nullptr;
+    backend->last_untracked_clear = backend->clear_serial;
     backend->untracked_commands = backend->command_buffer != 0;
     return backend->command_buffer;
 }
@@ -4696,7 +5469,7 @@ extern "C" void vulkan_cmd_checkpoint(s_vulkan_backend *backend, const void *mar
     VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_checkpoint");
     if (command_buffer != 0) {
         backend->command_markers[backend->command_serial & 8191u] = marker;
-        backend->vk.vkCmdSetCheckpointNV(command_buffer, marker);
+        backend->commands.emit(backend->vk.vkCmdSetCheckpointNV, command_buffer, marker);
     }
 }
 
@@ -4788,7 +5561,9 @@ extern "C" s_vulkan_render_target *vulkan_render_target_create(s_vulkan_backend 
     target->color = vulkan_image_create(backend, &desc);
     if (target->color != 0 && with_depth) {
         desc.format = backend->depth_format;
-        desc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        // This private attachment is never sampled or transferred. STORE still preserves
+        // its content when a caller reopens the target with a depth/stencil LOAD.
+        desc.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
         target->depth = vulkan_image_create(backend, &desc);
     }
     target->readback = vulkan_buffer_create(backend, target->readback_row_pitch * height, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -4895,20 +5670,19 @@ static uint32_t pass_trace_begin(s_vulkan_backend *backend, VkCommandBuffer comm
     s_vulkan_frame &frame = backend->frames[backend->frame_index];
     if ((frame.serial % backend->pass_trace_period) != 0)
         return 0;
-    if (frame.timestamp_pool == VK_NULL_HANDLE || frame.pass_trace_spans == 0 ||
-        frame.pass_trace_span_count >= VULKAN_GPU_PASS_TRACE_MAX_SPANS ||
-        frame.pass_trace_next_query + 2u > VULKAN_GPU_PASS_TRACE_QUERIES)
+    if (!frame.pass_trace)
         return 0;
-    const uint32_t idx = frame.pass_trace_span_count++;
-    s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[idx];
+    const uint32_t idx = frame.pass_trace->requested++;
+    if (idx >= VULKAN_GPU_PASS_TRACE_MAX_SPANS)
+        return 0;
+    s_vulkan_gpu_pass_span &sp = frame.pass_trace->spans[idx];
     sp.kind = kind;
     sp.w = w;
     sp.h = h;
     sp.fmt = fmt;
-    sp.draws = 0;
-    sp.q_begin = frame.pass_trace_next_query++;
-    sp.q_end = frame.pass_trace_next_query++;
-    backend->vk.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frame.timestamp_pool, sp.q_begin);
+    sp.draws = sp.discard_loads = sp.discard_stores = sp.readonly_stores = 0;
+    backend->commands.emit(backend->vk.vkCmdWriteTimestamp, command_buffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           frame.timestamp_pool, 2u + idx * 2u);
     return idx + 1u;
 }
 
@@ -4917,11 +5691,110 @@ static void pass_trace_end(s_vulkan_backend *backend, VkCommandBuffer command_bu
     if (__builtin_expect(span_handle == 0, 1))
         return;
     s_vulkan_frame &frame = backend->frames[backend->frame_index];
-    if (frame.timestamp_pool == VK_NULL_HANDLE || frame.pass_trace_spans == 0 ||
-        span_handle > frame.pass_trace_span_count)
+    backend->commands.emit(backend->vk.vkCmdWriteTimestamp, command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                           frame.timestamp_pool, 2u * span_handle + 1u);
+}
+
+// Vulkan 1.3 STORE_OP_NONE retains the backing of a read-only aspect. A
+// load-op clear is itself a write, even in a pass without any draws.
+static constexpr uint32_t depth_write_bit = 1u << VULKAN_MAX_COLOR_ATTACHMENTS;
+static constexpr uint32_t stencil_write_bit = depth_write_bit << 1;
+
+static void begin_traced_rendering(PFN_vkCmdBeginRendering begin, VkCommandBuffer cb, const VkRenderingInfo &info,
+                                   s_vulkan_gpu_pass_span *span)
+{
+    if (span) {
+        auto count = [&](const VkRenderingAttachmentInfo *attachment) {
+            if (attachment && attachment->imageView) {
+                span->discard_loads += attachment->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                span->discard_stores += attachment->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                span->readonly_stores += attachment->storeOp == VK_ATTACHMENT_STORE_OP_NONE;
+            }
+        };
+        for (uint32_t i = 0; i < info.colorAttachmentCount; ++i)
+            count(&info.pColorAttachments[i]);
+        count(info.pDepthAttachment);
+        count(info.pStencilAttachment);
+    }
+    begin(cb, &info);
+}
+
+struct s_deferred_rendering {
+    PFN_vkCmdBeginRendering begin;
+    s_vulkan_gpu_pass_span *span;
+    VkRenderingInfo info;
+    VkRenderingAttachmentInfo colors[VULKAN_MAX_COLOR_ATTACHMENTS], depth, stencil;
+    VkRenderingAttachmentInfo *previous[VULKAN_MAX_COLOR_ATTACHMENTS + 2];
+
+    void operator()(VkCommandBuffer cb) const { begin_traced_rendering(begin, cb, info, span); }
+
+    void finish(s_vulkan_backend *backend)
+    {
+        auto finish_aspect = [&](s_vulkan_image *image, VkRenderingAttachmentInfo &a, uint32_t index, uint32_t aspect) {
+            const uint32_t bit = 1u << index;
+            if (!image || (backend->pass_writes & bit)) return;
+            if (a.loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) {
+                a.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            } else if (a.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+                if (a.storeOp == VK_ATTACHMENT_STORE_OP_STORE) a.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+                if (backend->load_op_none && !(backend->pass_tests & bit) && a.storeOp == VK_ATTACHMENT_STORE_OP_NONE) {
+                    // Neither operation accesses memory. A subsequent overwrite
+                    // can still discard the last pass that really used this aspect.
+                    a.loadOp = VK_ATTACHMENT_LOAD_OP_NONE;
+                    image->pending_stores[aspect] = previous[index];
+                }
+            }
+        };
+        for (uint32_t i = 0; i < info.colorAttachmentCount; ++i)
+            finish_aspect(backend->rendering_colors[i], colors[i], i, 0);
+        if (info.pDepthAttachment) finish_aspect(backend->rendering_depth, depth, VULKAN_MAX_COLOR_ATTACHMENTS, 0);
+        if (info.pStencilAttachment)
+            finish_aspect(backend->rendering_depth, stencil, VULKAN_MAX_COLOR_ATTACHMENTS + 1, 1);
+    }
+};
+
+static void begin_rendering(s_vulkan_backend *backend, VkCommandBuffer cmd, const VkRenderingInfo &rendering,
+                            s_vulkan_image *const *colors, s_vulkan_image *depth_image)
+{
+    auto *span = backend->pass_trace_active_span
+                     ? &backend->frames[backend->frame_index].pass_trace->spans[backend->pass_trace_active_span - 1]
+                     : nullptr;
+    auto *op = backend->commands.reserve<s_deferred_rendering>(cmd);
+    backend->deferred_pass = op;
+    backend->deferred_pass_epoch = backend->commands.epoch;
+    backend->pass_writes = backend->pass_tests = 0;
+    if (!op) {
+        begin_traced_rendering(backend->vk.vkCmdBeginRendering, cmd, rendering, span);
         return;
-    const s_vulkan_gpu_pass_span &sp = frame.pass_trace_spans[span_handle - 1u];
-    backend->vk.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.timestamp_pool, sp.q_end);
+    }
+    op->begin = backend->vk.vkCmdBeginRendering;
+    op->span = span;
+    op->info = rendering;
+    op->info.pColorAttachments = rendering.colorAttachmentCount ? op->colors : nullptr;
+    op->info.pDepthAttachment = rendering.pDepthAttachment ? &op->depth : nullptr;
+    op->info.pStencilAttachment = rendering.pStencilAttachment ? &op->stencil : nullptr;
+    auto track = [&](s_vulkan_image *image, VkRenderingAttachmentInfo &copy,
+                     const VkRenderingAttachmentInfo &attachment, uint32_t slot, uint32_t index) {
+        copy = attachment;
+        if (!image) return;
+        const auto extent = rendering.renderArea.extent;
+        if (attachment.loadOp != VK_ATTACHMENT_LOAD_OP_LOAD &&
+            covers_whole_2d_image(image, extent.width, extent.height))
+            discard_attachment_store(backend, image, slot);
+        // Both aspects share an epoch. Clear stale pointers before registering either.
+        if (image->store_epoch != backend->commands.epoch) {
+            image->pending_stores[0] = image->pending_stores[1] = nullptr;
+            image->store_epoch = backend->commands.epoch;
+        }
+        op->previous[index] = image->pending_stores[slot];
+        image->pending_stores[slot] = &copy;
+    };
+    for (uint32_t i = 0; i < rendering.colorAttachmentCount; ++i)
+        track(colors[i], op->colors[i], rendering.pColorAttachments[i], 0, i);
+    if (rendering.pDepthAttachment)
+        track(depth_image, op->depth, *rendering.pDepthAttachment, 0, VULKAN_MAX_COLOR_ATTACHMENTS);
+    if (rendering.pStencilAttachment)
+        track(depth_image, op->stencil, *rendering.pStencilAttachment, 1, VULKAN_MAX_COLOR_ATTACHMENTS + 1);
 }
 
 extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_render_target *target,
@@ -4934,6 +5807,8 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
         vulkan_cmd_end_rendering(backend);
     vulkan_cmd_flush_memexports(backend);
     uint32_t flags = clear != 0 ? clear->flags : 0u;
+    const bool new_color = target->color->layout == VK_IMAGE_LAYOUT_UNDEFINED;
+    const bool new_depth = target->depth && target->depth->layout == VK_IMAGE_LAYOUT_UNDEFINED;
     bool has_stencil = false;
     bool depth_discard = false;
     if (target->depth != 0) {
@@ -4945,12 +5820,12 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
     // Always a barrier when dirty/changing layout, batched across color + depth into one command.
     [[clang::uninitialized]] s_image_barrier barriers[2];
     uint32_t barrier_count = 0;
-    if (transition_barrier(backend, target->color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    if (transition_barrier(backend, command_buffer, target->color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                            (flags & k_vulkan_clear_color) != 0, &barriers[barrier_count]))
         barrier_count++;
     if (target->depth != 0 &&
-        transition_barrier(backend, target->depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, depth_discard,
-                           &barriers[barrier_count]))
+        transition_barrier(backend, command_buffer, target->depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                           depth_discard, &barriers[barrier_count]))
         barrier_count++;
     if (barrier_count != 0)
         cmd_image_barriers(backend, command_buffer, barriers, barrier_count);
@@ -4963,7 +5838,8 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
     color.resolveMode = VK_RESOLVE_MODE_NONE;
     color.resolveImageView = VK_NULL_HANDLE;
     color.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    color.loadOp = (flags & k_vulkan_clear_color) != 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    color.loadOp = (flags & k_vulkan_clear_color) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                   : new_color ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     if (clear != 0)
         memcpy(color.clearValue.color.float32, clear->color, sizeof(clear->color));
@@ -4979,13 +5855,15 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
         depth.resolveMode = VK_RESOLVE_MODE_NONE;
         depth.resolveImageView = VK_NULL_HANDLE;
         depth.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        depth.loadOp = (flags & k_vulkan_clear_depth) != 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.loadOp = (flags & k_vulkan_clear_depth) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                         : new_depth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         depth.clearValue.depthStencil.depth = clear != 0 ? clear->depth : 1.0f;
         depth.clearValue.depthStencil.stencil = 0;
         if (has_stencil) {
             stencil = depth;
-            stencil.loadOp = (flags & k_vulkan_clear_stencil) != 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            stencil.loadOp = (flags & k_vulkan_clear_stencil) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                         : new_depth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
             stencil.clearValue.depthStencil.stencil = clear != 0 ? clear->stencil : 0u;
         }
     }
@@ -5000,7 +5878,7 @@ extern "C" void vulkan_cmd_begin_rendering(s_vulkan_backend *backend, s_vulkan_r
     rendering.pStencilAttachment = has_stencil ? &stencil : 0;
     backend->pass_trace_active_span = pass_trace_begin(backend, command_buffer, "render_target", target->width,
                                                        target->height, target->color->desc.format);
-    backend->vk.vkCmdBeginRendering(command_buffer, &rendering);
+    begin_rendering(backend, command_buffer, rendering, &target->color, target->depth);
     backend->rendering = 1;
     ++backend->rendering_epoch;
     // STORE can write even when there are no draws or clears.
@@ -5025,8 +5903,11 @@ extern "C" void vulkan_cmd_end_rendering(s_vulkan_backend *backend)
     VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_end_rendering");
     if (command_buffer == 0 || !backend->rendering)
         return;
+    if (backend->deferred_pass && backend->deferred_pass_epoch == backend->commands.epoch)
+        backend->deferred_pass->finish(backend);
+    backend->deferred_pass = nullptr;
     occlusion_suspend(backend, command_buffer);
-    backend->vk.vkCmdEndRendering(command_buffer);
+    backend->commands.emit(backend->vk.vkCmdEndRendering, command_buffer);
     if (__builtin_expect(backend->pass_trace_active_span != 0, 0)) {
         pass_trace_end(backend, command_buffer, backend->pass_trace_active_span);
         backend->pass_trace_active_span = 0;
@@ -5038,7 +5919,7 @@ extern "C" void vulkan_cmd_end_rendering(s_vulkan_backend *backend)
 }
 
 // Single-view rendering boundaries and transfer commands preserve command-buffer bindings and dynamic state.
-static void begin_transfer(s_vulkan_backend *backend, bool flush_memexports = true)
+static void begin_transfer(s_vulkan_backend *backend, bool flush_memexports)
 {
     if (backend->rendering)
         vulkan_cmd_end_rendering(backend);
@@ -5054,7 +5935,7 @@ static void cmd_bind_pipeline(s_vulkan_backend *backend, VkCommandBuffer command
         return;
     }
     // Descriptor layout changes are tracked by record_descriptor_sets when sets are actually bound.
-    backend->vk.vkCmdBindPipeline(command_buffer, (VkPipelineBindPoint)pipeline->bind_point, pipeline->pipeline);
+    backend->commands.emit_bind_pipeline(command_buffer, (VkPipelineBindPoint)pipeline->bind_point, pipeline->pipeline);
     backend->bind_counters.pipelines++;
     backend->bound_pipelines[point] = pipeline->pipeline;
     backend->bound_pipeline_layouts[point] = pipeline->layout;
@@ -5074,6 +5955,21 @@ void vulkan_recording::bind_pipeline_with_state(s_vulkan_backend *backend, VkCom
                                                 const s_vulkan_dynamic_state *state)
 {
     cmd_bind_pipeline(backend, command_buffer, pipeline, point);
+    if (point == 0) {
+        backend->draw_tests = backend->draw_writes = ~0u;
+        if (pipeline->attachment_state_known) {
+            const auto &s = pipeline->dynamic && state ? *state : pipeline->dynamic_state;
+            auto stencil_writes = [](const s_vulkan_stencil_face &face) {
+                return face.write_mask && (face.fail_op != VK_STENCIL_OP_KEEP || face.pass_op != VK_STENCIL_OP_KEEP ||
+                                           face.depth_fail_op != VK_STENCIL_OP_KEEP);
+            };
+            backend->draw_writes = pipeline->color_writes;
+            backend->draw_tests = (s.depth_test ? depth_write_bit : 0u) | (s.stencil_test ? stencil_write_bit : 0u);
+            if (s.depth_test && s.depth_write) backend->draw_writes |= depth_write_bit;
+            if (s.stencil_test && (stencil_writes(s.stencil_front) || stencil_writes(s.stencil_back)))
+                backend->draw_writes |= stencil_write_bit;
+        }
+    }
     if (pipeline->dynamic)
         set_dynamic_state(backend, command_buffer, state != 0 ? *state : pipeline->dynamic_state);
     if (pipeline->null_binding != 0xffffffffu) {
@@ -5110,8 +6006,8 @@ void vulkan_recording::record_descriptor_sets(s_vulkan_backend *backend, VkComma
                                               uint32_t count, const VkDescriptorSet *sets, uint32_t offset_count,
                                               const uint32_t *offsets)
 {
-    backend->vk.vkCmdBindDescriptorSets(command_buffer, (VkPipelineBindPoint)bind_point, layout, first, count, sets,
-                                        offset_count, offsets);
+    backend->commands.emit_bind_descriptor_sets(command_buffer, (VkPipelineBindPoint)bind_point, layout, first, count,
+                                                sets, offset_count, offsets);
     backend->bind_counters.sets++;
     s_vulkan_bound_sets &bound = backend->bound_sets[bind_point_index(bind_point)];
     if (bound.layout != layout) {
@@ -5195,8 +6091,53 @@ extern "C" void vulkan_cmd_dispatch(s_vulkan_backend *backend, uint32_t groups_x
     vulkan_cmd_dispatch_inline(backend, groups_x, groups_y, groups_z);
 }
 
+static bool memexport_hazard(const s_memexport_batch &batch, const s_gpu_fp_memexport_range *ranges, uint32_t count)
+{
+    if (batch.count + count > s_memexport_batch::capacity)
+        return true;
+    if (batch.count == 0)
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto &range = ranges[i];
+        if (!range.write && !batch.has_buf_write && !batch.has_bda_write)
+            continue;
+        if (range.buffer == 0) {
+            if (batch.has_buf_write || (range.write && batch.has_buf_read))
+                return true;
+        } else {
+            if (batch.has_bda_write || (range.write && batch.has_bda_read))
+                return true;
+        }
+        const uint64_t p0 = range.base >> 12;
+        const uint64_t p1 = (range.end > range.base ? range.end - 1u : range.base) >> 12;
+        const bool bloom_ok = (p1 - p0 < 32u) && !batch.write_bloom_all && (!range.write || !batch.read_bloom_all);
+        if (bloom_ok) {
+            const uint64_t tag = range.buffer ? ((uint64_t)(uintptr_t)range.buffer >> 4) : 0u;
+            uint64_t hit = 0;
+            for (uint64_t p = p0; p <= p1; ++p) {
+                const uint32_t h = (uint32_t)((p ^ tag) & 255u);
+                const uint64_t mask = 1ull << (h & 63u);
+                const uint64_t bits =
+                    range.write ? (batch.write_bloom[h >> 6] | batch.read_bloom[h >> 6]) : batch.write_bloom[h >> 6];
+                hit |= bits & mask;
+            }
+            if (!hit)
+                continue;
+        }
+        for (uint32_t j = 0; j < batch.count; ++j) {
+            const auto &pending = batch.ranges[j];
+            if (!range.write && !pending.write) continue;
+            if (range.buffer && pending.buffer && range.buffer != pending.buffer) continue;
+            // An absolute device address and a buffer-relative offset cannot be compared.
+            if (range.buffer != pending.buffer || (range.base < pending.end && pending.base < range.end))
+                return true;
+        }
+    }
+    return false;
+}
+
 void vulkan_cmd_dispatch_memexport(s_vulkan_backend *backend, uint32_t groups,
-                                   const s_memexport_sync_range *ranges, uint32_t count)
+                                   const s_gpu_fp_memexport_range *ranges, uint32_t count)
 {
     auto &batch = memexport_batch(backend);
     constexpr VkPipelineStageFlags2 compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -5204,32 +6145,67 @@ void vulkan_cmd_dispatch_memexport(s_vulkan_backend *backend, uint32_t groups,
         // Order the first dispatch against earlier graphics and transfers, including vertex/index fetches
         // from buffers it may overwrite. Later dispatches in the batch have only compute dependencies.
         cmd_memory_barrier(backend, backend->command_buffer,
-                           (backend->shader_stages & ~compute) | k_memexport_consumer_stages,
+                           backend->shader_stages | k_memexport_consumer_stages,
                            VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                            compute, k_memexport_shader_access);
         batch.active = true;
     }
-    bool hazard = batch.count + count > s_memexport_batch::capacity;
-    for (uint32_t i = 0; i < count && !hazard; ++i) {
-        const auto &range = ranges[i];
-        for (uint32_t j = 0; j < batch.count; ++j) {
-            const auto &pending = batch.ranges[j];
-            if ((range.write || pending.write) && range.base < pending.end && pending.base < range.end) {
-                hazard = true;
-                break;
-            }
-        }
-    }
-    if (hazard) {
+    batch.particles.count = 0;
+    if (memexport_hazard(batch, ranges, count)) {
         // Publish to compute here. The next boundary still publishes all earlier
         // compute writes to graphics and transfer, including writes before this barrier.
         cmd_memory_barrier(backend, backend->command_buffer, compute, VK_ACCESS_2_SHADER_WRITE_BIT,
                            compute, k_memexport_shader_access);
-        batch.count = 0;
+        batch.reset_ranges();
     }
     vulkan_cmd_dispatch_inline(backend, groups, 1, 1);
-    memcpy(batch.ranges + batch.count, ranges, count * sizeof(ranges[0]));
-    batch.count += count;
+    for (uint32_t i = 0; i < count; ++i)
+        batch.record_range(ranges[i]);
+}
+
+// Four independent rows of at most 16 particles fill one 64-lane workgroup.
+// Only extend the last dispatch while it is still at the end of this command
+// stream and its uniform allocation is still owned by the recording frame.
+bool gpu_fp_dispatch_particle_row(s_gpu_fastpath *fp, s_gpu_pipeline *pipeline,
+                                  const s_gpu_fp_descriptor *bindings, uint32_t binding_count, uint32_t *indices,
+                                  const s_gpu_fp_memexport_range &pool, uint32_t first, uint32_t count)
+{
+    auto *vk = reinterpret_cast<s_vulkan_backend *>(fp);
+    auto *rows = vulkan_gpu_native_pipeline(pipeline)->particle_rows;
+    if (!rows || binding_count != 7 || !count || count > 16 || first > UINT32_MAX >> 5 ||
+        !vk->commands.data || vk->commands.primary != vk->command_buffer || !vulkan_recording::command_state_known(vk))
+        return false;
+    auto &batch = memexport_batch(vk);
+    auto &previous = batch.particles;
+    const uint32_t encoded = (first << 5) | count;
+    if (previous.count && previous.count < 4 && previous.pipeline == rows &&
+        previous.epoch == vk->commands.epoch && previous.command_end == vk->commands.used) {
+        bool same = true;
+        for (uint32_t i = 0; i < binding_count; ++i) {
+            // Binding 4 is the private four-row index uniform.
+            if (bindings[i].binding != 4 && !(previous.bindings[i] == bindings[i])) same = false;
+        }
+        if (same && !memexport_hazard(batch, &pool, 1)) {
+            previous.indices[previous.count++] = encoded;
+            batch.record_range(pool);
+            return true;
+        }
+    }
+    const auto set = vulkan_descriptor_set_allocate(vk, rows->set_layouts[0], 1);
+    if (!set) return false;
+    memset(indices, 0, sizeof(uint32_t) * 4);
+    indices[0] = encoded;
+    gpu_fp_write_descriptors(fp, vulkan_gpu_detail::handle_cast<gpu_bind_group>(set), bindings, binding_count);
+    vulkan_cmd_bind_pipeline_native(vk, rows);
+    vulkan_cmd_bind_descriptor_set(vk, rows, 0, set);
+    vulkan_cmd_dispatch_memexport(vk, 1, &pool, 1);
+    previous.indices = indices;
+    previous.count = 1;
+    previous.pipeline = rows;
+    previous.epoch = vk->commands.epoch;
+    previous.command_end = vk->commands.used;
+    memcpy(previous.bindings, bindings, sizeof(previous.bindings));
+    return true;
 }
 
 extern "C" void vulkan_cmd_memory_barrier(s_vulkan_backend *backend)
@@ -5270,7 +6246,8 @@ extern "C" void vulkan_cmd_copy_buffer(s_vulkan_backend *backend, s_vulkan_buffe
     copy.srcOffset = source_offset;
     copy.dstOffset = destination_offset;
     copy.size = size;
-    backend->vk.vkCmdCopyBuffer(command_buffer, source->buffer, destination->buffer, 1, &copy);
+    backend->commands.emit(backend->vk.vkCmdCopyBuffer, command_buffer, source->buffer, destination->buffer, 1,
+                           command_array(&copy));
     pass_trace_end(backend, command_buffer, span);
     VkPipelineStageFlags2 post_stages = rw_stages;
     VkAccessFlags2 post_access = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
@@ -5298,7 +6275,8 @@ extern "C" void vulkan_cmd_copy_buffer_to_image(s_vulkan_backend *backend, s_vul
     // Combine prior shader/transfer writes to `buffer` with the image transition into TRANSFER_DST.
     [[clang::uninitialized]] s_image_barrier pre_img;
     const bool whole_image = covers_whole_2d_image(image, width, height);
-    const bool has_pre = transition_barrier(backend, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, whole_image, &pre_img);
+    const bool has_pre =
+        transition_barrier(backend, command_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, whole_image, &pre_img);
     cmd_memory_and_image_barrier(backend, command_buffer, backend->shader_stages | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                  VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                  exports ? backend->shader_stages | k_memexport_consumer_stages
@@ -5314,11 +6292,12 @@ extern "C" void vulkan_cmd_copy_buffer_to_image(s_vulkan_backend *backend, s_vul
     copy.imageExtent.width = width;
     copy.imageExtent.height = height;
     copy.imageExtent.depth = 1;
-    backend->vk.vkCmdCopyBufferToImage(command_buffer, buffer->buffer, image->image,
-                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    backend->commands.emit(backend->vk.vkCmdCopyBufferToImage, command_buffer, buffer->buffer, image->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, command_array(&copy));
     // Combine image transition to SHADER_READ_ONLY with WAR ordering before subsequent writes to `buffer`.
     [[clang::uninitialized]] s_image_barrier post_img;
-    const bool has_post = transition_barrier(backend, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, &post_img);
+    const bool has_post =
+        transition_barrier(backend, command_buffer, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, &post_img);
     cmd_memory_and_image_barrier(backend, command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_NONE,
                                  backend->shader_stages | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                                  VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -5339,8 +6318,8 @@ extern "C" void vulkan_cmd_readback(s_vulkan_backend *backend, s_vulkan_render_t
     copy.imageExtent.width = target->width;
     copy.imageExtent.height = target->height;
     copy.imageExtent.depth = 1;
-    backend->vk.vkCmdCopyImageToBuffer(command_buffer, target->color->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       target->readback->buffer, 1, &copy);
+    backend->commands.emit(backend->vk.vkCmdCopyImageToBuffer, command_buffer, target->color->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target->readback->buffer, 1, command_array(&copy));
     // The copy's writes, made available to the host once the frame's fence is waited for.
     cmd_memory_barrier(backend, command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                        VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
@@ -5427,6 +6406,17 @@ extern "C" VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, voi
     return surface_created(backend,
                            backend->vk.vkCreateWaylandSurfaceKHR(backend->instance, &create, 0, &backend->surface),
                            "vkCreateWaylandSurfaceKHR");
+}
+
+extern "C" VkResult vulkan_surface_create_android(s_vulkan_backend *backend, void *window)
+{
+    if (!window || !surface_available(backend, k_vulkan_window_system_android, backend->vk.vkCreateAndroidSurfaceKHR != 0))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    VkAndroidSurfaceCreateInfoKHR create = {};
+    create.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    create.window = static_cast<ANativeWindow *>(window);
+    return surface_created(backend, backend->vk.vkCreateAndroidSurfaceKHR(backend->instance, &create, 0, &backend->surface),
+                           "vkCreateAndroidSurfaceKHR");
 }
 
 extern "C" VkResult vulkan_surface_create_headless(s_vulkan_backend *backend)
@@ -5561,8 +6551,10 @@ extern "C" VkResult vulkan_swapchain_create(s_vulkan_backend *backend, uint32_t 
     create.clipped = VK_TRUE;
     create.oldSwapchain = backend->swapchain;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    if (backend->swapchain != VK_NULL_HANDLE)
+    if (backend->swapchain != VK_NULL_HANDLE) {
+        submit_worker_drain(backend);
         vk.vkDeviceWaitIdle(backend->device);
+    }
     result = vk.vkCreateSwapchainKHR(backend->device, &create, 0, &swapchain);
     vulkan_swapchain_destroy(backend);
     if (result != VK_SUCCESS) {
@@ -5604,6 +6596,7 @@ extern "C" void vulkan_swapchain_destroy(s_vulkan_backend *backend)
 {
     if (backend->swapchain == VK_NULL_HANDLE && backend->swapchain_image_count == 0)
         return;
+    submit_worker_drain(backend);
     backend->vk.vkDeviceWaitIdle(backend->device);
     release_swapchain_images(backend);
     if (backend->swapchain != VK_NULL_HANDLE)
@@ -5612,6 +6605,17 @@ extern "C" void vulkan_swapchain_destroy(s_vulkan_backend *backend)
     backend->present_image = VULKAN_NO_IMAGE;
     for (uint32_t i = 0; i < backend->frame_count; i++)
         backend->frames[i].acquired_image = VULKAN_NO_IMAGE;
+    if (backend->submit_worker.monitor) {
+        port_gpu_monitor_lock(backend->submit_worker.monitor);
+        backend->submit_worker.last_present_result = VK_SUCCESS;
+        backend->submit_worker.last_present_swapchain = VK_NULL_HANDLE;
+        backend->submit_worker.failed_signal_semaphore = VK_NULL_HANDLE;
+        port_gpu_monitor_unlock(backend->submit_worker.monitor);
+    } else {
+        backend->submit_worker.last_present_result = VK_SUCCESS;
+        backend->submit_worker.last_present_swapchain = VK_NULL_HANDLE;
+        backend->submit_worker.failed_signal_semaphore = VK_NULL_HANDLE;
+    }
 }
 
 extern "C" VkResult vulkan_swapchain_acquire(s_vulkan_backend *backend, uint32_t *out_image_index)
@@ -5627,8 +6631,12 @@ extern "C" VkResult vulkan_swapchain_acquire(s_vulkan_backend *backend, uint32_t
         return VK_SUCCESS;
     }
     uint32_t image = 0;
-    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, ~0ull,
+    submit_worker_drain(backend);
+    // Android can stop consuming buffers while the activity is losing its window.
+    const uint64_t timeout = backend->window_system == k_vulkan_window_system_android ? 50000000ull : ~0ull;
+    VkResult result = backend->vk.vkAcquireNextImageKHR(backend->device, backend->swapchain, timeout,
                                                         frame.acquire_semaphore, VK_NULL_HANDLE, &image);
+    if (result == VK_TIMEOUT) return VK_NOT_READY;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         return result;
     frame.acquired_image = image;
@@ -5656,7 +6664,8 @@ extern "C" void vulkan_cmd_blit_to_swapchain(s_vulkan_backend *backend, s_vulkan
     begin_transfer(backend);
     [[clang::uninitialized]] s_image_barrier barriers[2];
     uint32_t barrier_count = 0;
-    if (transition_barrier(backend, target->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false, &barriers[barrier_count]))
+    if (transition_barrier(backend, command_buffer, target->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false,
+                           &barriers[barrier_count]))
         barrier_count++;
     // The acquire semaphore is waited on at TRANSFER_BIT, which this barrier's first scope chains to.
     s_image_barrier &sb = barriers[barrier_count++];
@@ -5702,8 +6711,8 @@ extern "C" void vulkan_cmd_blit_to_swapchain(s_vulkan_backend *backend, s_vulkan
         range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         range.levelCount = 1;
         range.layerCount = 1;
-        backend->vk.vkCmdClearColorImage(command_buffer, backend->swapchain_images[image],
-                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        backend->commands.emit(backend->vk.vkCmdClearColorImage, command_buffer, backend->swapchain_images[image],
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, command_array(&black), 1, command_array(&range));
         cmd_image_barrier(backend, command_buffer, backend->swapchain_images[image], VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -5723,9 +6732,9 @@ extern "C" void vulkan_cmd_blit_to_swapchain(s_vulkan_backend *backend, s_vulkan
     blit.dstOffsets[1].x = (int32_t)(dst_x + dst_w);
     blit.dstOffsets[1].y = (int32_t)(dst_y + dst_h);
     blit.dstOffsets[1].z = 1;
-    backend->vk.vkCmdBlitImage(command_buffer, target->color->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               backend->swapchain_images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                               VK_FILTER_LINEAR);
+    backend->commands.emit(backend->vk.vkCmdBlitImage, command_buffer, target->color->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, backend->swapchain_images[image],
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, command_array(&blit), VK_FILTER_LINEAR);
     cmd_image_barrier(backend, command_buffer, backend->swapchain_images[image], VK_IMAGE_ASPECT_COLOR_BIT,
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                       VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE,
@@ -5742,6 +6751,21 @@ extern "C" VkResult vulkan_swapchain_present(s_vulkan_backend *backend)
         return VK_ERROR_UNKNOWN;
     }
     backend->present_image = VULKAN_NO_IMAGE;
+    if (backend->submit_worker.thread != nullptr) {
+        s_vulkan_backend::s_vulkan_submit_job job = {};
+        job.kind = 1;
+        job.wait_semaphore = backend->present_semaphores[image];
+        job.swapchain = backend->swapchain;
+        job.present_image = image;
+        submit_worker_post(backend, job);
+        auto &sw = backend->submit_worker;
+        port_gpu_monitor_lock(sw.monitor);
+        const VkResult prev = sw.last_present_swapchain == backend->swapchain ? sw.last_present_result : VK_SUCCESS;
+        sw.last_present_result = VK_SUCCESS;
+        sw.last_present_swapchain = VK_NULL_HANDLE;
+        port_gpu_monitor_unlock(sw.monitor);
+        return prev;
+    }
     VkPresentInfoKHR present = {};
     present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1;
@@ -5811,7 +6835,8 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
                 break;
             }
         }
-        barrier_count += transition_barrier(backend, image, layout, discard, &barriers[barrier_count]) ? 1u : 0u;
+        barrier_count +=
+            transition_barrier(backend, command_buffer, image, layout, discard, &barriers[barrier_count]) ? 1u : 0u;
     };
     [[clang::uninitialized]] VkRenderingAttachmentInfo color[VULKAN_MAX_COLOR_ATTACHMENTS];
     for (uint32_t i = 0; i < color_count; i++) {
@@ -5831,7 +6856,8 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
             continue;
         }
         const bool cleared = (flags & k_vulkan_clear_color) != 0 && (clear->color_mask & (1u << i)) != 0;
-        const bool discard = (flags & k_vulkan_discard_color) && (clear->color_mask & (1u << i));
+        const bool discard = image->layout == VK_IMAGE_LAYOUT_UNDEFINED || (backend->color_load_mask & (1u << i)) ||
+                             ((flags & k_vulkan_discard_color) && (clear->color_mask & (1u << i)));
         transition(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                    (cleared || discard) && covers_whole_2d_image(image, width, height));
         image->attachment_dirty = 1; // STORE, including an empty pass
@@ -5842,10 +6868,13 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
         ci.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         if (cleared)
             memcpy(ci.clearValue.color.float32, clear->color, sizeof(clear->color));
+        else
+            memset(&ci.clearValue, 0, sizeof(ci.clearValue));
     }
     [[clang::uninitialized]] VkRenderingAttachmentInfo depth, stencil;
     bool has_stencil = false;
     if (depth_image != 0) {
+        const bool new_depth = depth_image->layout == VK_IMAGE_LAYOUT_UNDEFINED;
         uint32_t depth_stencil_clear = flags & (k_vulkan_clear_depth | k_vulkan_clear_stencil);
         has_stencil = (depth_image->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
         bool discard = depth_stencil_clear == (has_stencil ? (uint32_t)(k_vulkan_clear_depth | k_vulkan_clear_stencil)
@@ -5860,15 +6889,22 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
         depth.resolveMode = VK_RESOLVE_MODE_NONE;
         depth.resolveImageView = VK_NULL_HANDLE;
         depth.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        depth.loadOp = (flags & k_vulkan_clear_depth) != 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.loadOp = (flags & k_vulkan_clear_depth) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                         : new_depth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         depth.clearValue.depthStencil.depth = clear != 0 ? clear->depth : 1.0f;
         depth.clearValue.depthStencil.stencil = 0;
         if (has_stencil) {
             stencil = depth;
-            stencil.loadOp = (flags & k_vulkan_clear_stencil) != 0 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+            stencil.loadOp = (flags & k_vulkan_clear_stencil) ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                         : new_depth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
             stencil.clearValue.depthStencil.stencil = clear != 0 ? clear->stencil : 0u;
         }
+        // LOAD + NONE preserves an untouched live aspect without a tile store.
+        // On first use that aspect has no contents to preserve or write back.
+        const auto untouched_store = new_depth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_NONE;
+        if (flags & k_vulkan_untouched_depth) depth.storeOp = untouched_store;
+        if (has_stencil && (flags & k_vulkan_untouched_stencil)) stencil.storeOp = untouched_store;
     }
     if (barrier_count != 0)
         cmd_image_barriers(backend, command_buffer, barriers, barrier_count);
@@ -5892,7 +6928,7 @@ extern "C" void vulkan_cmd_begin_rendering_images(s_vulkan_backend *backend, s_v
                                                            color_count != 0 ? "render_pass" : "depth_pass",
                                                            width, height, primary_fmt);
     }
-    backend->vk.vkCmdBeginRendering(command_buffer, &rendering);
+    begin_rendering(backend, command_buffer, rendering, colors, depth_image);
     backend->rendering = 1;
     ++backend->rendering_epoch;
     backend->rendering_dirty = 1;
@@ -5917,6 +6953,9 @@ extern "C" void vulkan_cmd_clear_attachments(s_vulkan_backend *backend, const s_
         vulkan_log(backend, "vulkan: vulkan_cmd_clear_attachments outside rendering");
         return;
     }
+    if (clear->flags & k_vulkan_clear_color) backend->pass_writes |= clear->color_mask;
+    if (clear->flags & k_vulkan_clear_depth) backend->pass_writes |= depth_write_bit;
+    if (clear->flags & k_vulkan_clear_stencil) backend->pass_writes |= stencil_write_bit;
     VkClearAttachment attachments[VULKAN_MAX_COLOR_ATTACHMENTS + 1] = {};
     uint32_t count = 0;
     if ((clear->flags & k_vulkan_clear_color) != 0) {
@@ -5947,7 +6986,8 @@ extern "C" void vulkan_cmd_clear_attachments(s_vulkan_backend *backend, const s_
         whole.rect.extent.width = backend->rendering_width;
         whole.rect.extent.height = backend->rendering_height;
         whole.layerCount = 1;
-        backend->vk.vkCmdClearAttachments(command_buffer, count, attachments, 1, &whole);
+        backend->commands.emit(backend->vk.vkCmdClearAttachments, command_buffer, count,
+                               command_array(attachments, count), 1, command_array(&whole));
         return;
     }
     [[clang::uninitialized]] VkClearRect local_rects[16];
@@ -5967,12 +7007,14 @@ extern "C" void vulkan_cmd_clear_attachments(s_vulkan_backend *backend, const s_
         rect.baseArrayLayer = 0;
         rect.layerCount = 1;
         if (n == 16u) {
-            backend->vk.vkCmdClearAttachments(command_buffer, count, attachments, n, local_rects);
+            backend->commands.emit(backend->vk.vkCmdClearAttachments, command_buffer, count,
+                                   command_array(attachments, count), n, command_array(local_rects, n));
             n = 0;
         }
     }
     if (n != 0)
-        backend->vk.vkCmdClearAttachments(command_buffer, count, attachments, n, local_rects);
+        backend->commands.emit(backend->vk.vkCmdClearAttachments, command_buffer, count,
+                               command_array(attachments, count), n, command_array(local_rects, n));
 }
 
 extern "C" void vulkan_cmd_copy_image(s_vulkan_backend *backend, s_vulkan_image *source, int32_t source_x,
@@ -6003,6 +7045,7 @@ extern "C" void vulkan_cmd_copy_image(s_vulkan_backend *backend, s_vulkan_image 
     const bool discard_dst = source != destination && source_in_bounds && destination_level == 0 &&
                              destination_layer == 0 && destination_x == 0 && destination_y == 0 &&
                              covers_whole_2d_image(destination, dst_w, dst_h);
+    const bool source_was_sampled = source->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     cmd_transition_pair(backend, command_buffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, discard_dst);
     if (exact_copy) {
@@ -6020,8 +7063,9 @@ extern "C" void vulkan_cmd_copy_image(s_vulkan_backend *backend, s_vulkan_image 
         copy.extent.width = width;
         copy.extent.height = height;
         copy.extent.depth = 1;
-        backend->vk.vkCmdCopyImage(command_buffer, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   destination->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        backend->commands.emit(backend->vk.vkCmdCopyImage, command_buffer, source->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, command_array(&copy));
     } else {
         VkImageBlit blit = {};
         blit.srcSubresource.aspectMask = source->aspect;
@@ -6041,13 +7085,53 @@ extern "C" void vulkan_cmd_copy_image(s_vulkan_backend *backend, s_vulkan_image 
         blit.dstOffsets[1].y = destination_y + (int32_t)dst_h;
         blit.dstOffsets[1].z = 1;
         // blit for scaling, format conversion, or out-of-bounds/flipped rects
-        backend->vk.vkCmdBlitImage(command_buffer, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   destination->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-                                   VK_FILTER_NEAREST);
+        backend->commands.emit(backend->vk.vkCmdBlitImage, command_buffer, source->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, command_array(&blit), VK_FILTER_NEAREST);
     }
-    if ((destination->desc.usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) != 0)
-        cmd_transition(backend, command_buffer, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    finish_image_copy(backend, command_buffer, source, source_was_sampled, destination);
     pass_trace_end(backend, command_buffer, span);
+}
+
+// Materialize a whole-surface clear before a transfer read. Clearing just
+// depth preserves stencil in place and avoids opening a GMEM rendering pass.
+bool vulkan_cmd_transfer_clear_depth(s_vulkan_backend *backend, s_vulkan_image *image,
+                                     uint32_t flags, float depth, uint32_t stencil)
+{
+    if (!image || !(image->desc.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || !backend->recording ||
+        !covers_whole_2d_image(image, image->desc.width, image->desc.height) ||
+        (flags & ~(k_vulkan_clear_depth | k_vulkan_clear_stencil)) || !(image->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+        return false;
+    VkImageSubresourceRange range = {};
+    if (flags & k_vulkan_clear_depth) range.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
+    if (flags & k_vulkan_clear_stencil) range.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    range.aspectMask &= image->aspect;
+    if (!range.aspectMask) return false;
+    range.levelCount = range.layerCount = 1;
+    begin_transfer(backend);
+    // Empty shadow maps may be cleared to the same depth on successive frames.
+    // Every potential write to either aspect invalidates the version above.
+    if (!backend->untracked_commands && image->clear_serial > backend->last_untracked_clear &&
+        (image->cleared_aspects & range.aspectMask) == range.aspectMask &&
+        (!(range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) ||
+         !memcmp(&image->clear_value.depth, &depth, sizeof(depth))) &&
+        (!(range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) || image->clear_value.stencil == stencil))
+        return true;
+    if (backend->commands.primary) {
+        if (range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) discard_attachment_store(backend, image, 0);
+        if (range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) discard_attachment_store(backend, image, 1);
+    }
+    cmd_transition(backend, backend->command_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   range.aspectMask == image->aspect);
+    const VkClearDepthStencilValue value = {depth, stencil};
+    backend->commands.emit(backend->vk.vkCmdClearDepthStencilImage, backend->command_buffer, image->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, command_array(&value), 1, command_array(&range));
+    if (!backend->untracked_commands) {
+        image->clear_serial = ++backend->clear_serial;
+        image->clear_value = value;
+        image->cleared_aspects = range.aspectMask;
+    }
+    return true;
 }
 
 extern "C" void vulkan_cmd_copy_depth(s_vulkan_backend *backend, s_vulkan_image *source, int32_t source_x,
@@ -6063,10 +7147,19 @@ extern "C" void vulkan_cmd_copy_depth(s_vulkan_backend *backend, s_vulkan_image 
         return;
     }
     begin_transfer(backend);
+    const bool full_copy = source != destination && destination_x == 0 && destination_y == 0 &&
+                           covers_whole_2d_image(destination, width, height);
+    const bool from_clear = full_copy && source_x == 0 && source_y == 0 &&
+                            covers_whole_2d_image(source, width, height) && !backend->untracked_commands &&
+                            source->clear_serial > backend->last_untracked_clear;
+    if (from_clear && source->clear_serial == destination->copied_clear_serial &&
+        destination->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        return;
     const uint32_t span = pass_trace_begin(backend, command_buffer, "copy_depth", width, height,
                                            destination->desc.format);
+    const bool source_was_sampled = source->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     cmd_transition_pair(backend, command_buffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, full_copy);
     // depth, and stencil where both images have it (a depth resolve keeps the stencil the surface held, which a
     // restore through EDRAM brings back: vulkan_device.cpp edram_sync)
     VkImageCopy copies[2] = {};
@@ -6088,10 +7181,11 @@ extern "C" void vulkan_cmd_copy_depth(s_vulkan_backend *backend, s_vulkan_image 
         copy.extent.height = height;
         copy.extent.depth = 1;
     }
-    backend->vk.vkCmdCopyImage(command_buffer, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, copies);
-    if ((destination->desc.usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) != 0)
-        cmd_transition(backend, command_buffer, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    backend->commands.emit(backend->vk.vkCmdCopyImage, command_buffer, source->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, command_array(copies, count));
+    if (from_clear) destination->copied_clear_serial = source->clear_serial;
+    finish_image_copy(backend, command_buffer, source, source_was_sampled, destination);
     pass_trace_end(backend, command_buffer, span);
 }
 
@@ -6143,13 +7237,13 @@ extern "C" void vulkan_cmd_copy_rects(s_vulkan_backend *backend, s_vulkan_image 
     }
     if (n != 0) {
         begin_transfer(backend);
+        const bool source_was_sampled = source->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         cmd_transition_pair(backend, command_buffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination,
                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        backend->vk.vkCmdCopyImage(command_buffer, source->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   destination->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, copies);
-        // a texture is left for sampling; an attachment or a scratch image as it is (its next use moves it)
-        if ((destination->desc.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
-            cmd_transition(backend, command_buffer, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        backend->commands.emit(backend->vk.vkCmdCopyImage, command_buffer, source->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, command_array(copies, n));
+        finish_image_copy(backend, command_buffer, source, source_was_sampled, destination);
     }
     if (copies != local_copies)
         free(copies);
@@ -6178,7 +7272,8 @@ extern "C" VkResult vulkan_buffer_download(s_vulkan_backend *backend, s_vulkan_b
     VkBufferCopy copy = {};
     copy.srcOffset = offset;
     copy.size = size;
-    backend->vk.vkCmdCopyBuffer(command_buffer, buffer->buffer, staging->buffer, 1, &copy);
+    backend->commands.emit(backend->vk.vkCmdCopyBuffer, command_buffer, buffer->buffer, staging->buffer, 1,
+                           command_array(&copy));
     VkResult result = immediate_submit(backend);
     if (result == VK_SUCCESS) {
         vulkan_buffer_invalidate(backend, staging);
@@ -6204,6 +7299,7 @@ extern "C" VkResult vulkan_buffer_download(s_vulkan_backend *backend, s_vulkan_b
 #ifdef HALO3_64BIT
 #include "depth_gather_spirv.h"
 #endif
+#include "aa_spirv.h"
 
 extern "C" uint32_t vulkan_format_storage(s_vulkan_backend *backend, uint32_t format)
 {
@@ -6249,16 +7345,16 @@ static bool image_pass_pipeline(s_vulkan_backend *backend, const char *name, s_v
 }
 
 static VkDescriptorSet image_pass_descriptor_set(s_vulkan_backend *backend, s_vulkan_image_pass &state,
-                                                 VkImageView src_view, VkImageView dst_view, VkBuffer ubuf,
-                                                 uint32_t uoff, VkDeviceSize urange, bool *out_write)
+                                                 VkImageView src_view, VkImageView src2_view, VkImageView dst_view,
+                                                 VkBuffer ubuf, uint32_t uoff, VkDeviceSize urange, bool *out_write)
 {
     // A set can be rebound while its descriptors are in flight. Rewriting it must
     // wait for the fence of the last recording that used it.
     s_vulkan_image_pass_slot *slot = nullptr;
     for (auto &cached : state.cache) {
         if (cached.set != VK_NULL_HANDLE && cached.epoch == backend->image_pass_epoch &&
-            cached.src_view == src_view && cached.dst_view == dst_view && cached.buf == ubuf &&
-            cached.offset == uoff && cached.range == urange) {
+            cached.src_view == src_view && cached.src2_view == src2_view && cached.dst_view == dst_view &&
+            cached.buf == ubuf && cached.offset == uoff && cached.range == urange) {
             cached.last_use = backend->bindless_serial;
             *out_write = false;
             return cached.set;
@@ -6272,7 +7368,8 @@ static VkDescriptorSet image_pass_descriptor_set(s_vulkan_backend *backend, s_vu
         if (set == VK_NULL_HANDLE)
             set = vulkan_descriptor_set_allocate(backend, set_layout, 0);
         if (set != VK_NULL_HANDLE) {
-            *slot = { set, src_view, dst_view, ubuf, urange, uoff, backend->image_pass_epoch, backend->bindless_serial };
+            *slot = { set, src_view, src2_view, dst_view, ubuf, urange, uoff, backend->image_pass_epoch,
+                      backend->bindless_serial };
             *out_write = true;
             return set;
         }
@@ -6305,7 +7402,8 @@ static void image_pass(s_vulkan_backend *backend, const char *name, uint32_t pas
     VkDeviceSize urange = uniforms != 0 ? (uniform_size != 0 ? (VkDeviceSize)uniform_size : VK_WHOLE_SIZE) : 0ull;
     bool need_write = true;
     VkDescriptorSet set =
-        image_pass_descriptor_set(backend, state, source->view, destination->view, ubuf, uoff, urange, &need_write);
+        image_pass_descriptor_set(backend, state, source->view, VK_NULL_HANDLE, destination->view, ubuf, uoff, urange,
+                                  &need_write);
     if (set == VK_NULL_HANDLE)
         return;
     if (need_write) {
@@ -6360,6 +7458,139 @@ static void image_pass(s_vulkan_backend *backend, const char *name, uint32_t pas
     else
         record_dispatch(backend, command_buffer, (width + 7u) / 8u, (height + 7u) / 8u, 1);
     pass_trace_end(backend, command_buffer, span);
+}
+
+static void image_pass2(s_vulkan_backend *backend, const char *name, uint32_t pass, const uint32_t *spirv,
+                        size_t spirv_size, s_vulkan_image *source, s_vulkan_image *source2,
+                        s_vulkan_image *destination, s_vulkan_buffer *uniforms, uint32_t uniform_offset,
+                        uint32_t uniform_size, uint32_t width, uint32_t height)
+{
+    VkCommandBuffer command_buffer = recording_command_buffer(backend, name);
+    if (command_buffer == 0 || source == 0 || source2 == 0 || destination == 0 || uniforms == 0)
+        return;
+    if ((destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0) {
+        vulkan_log(backend, "vulkan: %s into an image without storage use", name);
+        return;
+    }
+    const s_vulkan_layout_binding bindings[4] = {
+        { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT },
+        { 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT },
+        { 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT },
+        { 3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT },
+    };
+    s_vulkan_image_pass &state = backend->image_passes[pass];
+    if (!image_pass_pipeline(backend, name, &state, spirv, spirv_size, bindings, 4u))
+        return;
+    const VkDeviceSize urange = uniform_size != 0 ? (VkDeviceSize)uniform_size : VK_WHOLE_SIZE;
+    bool need_write = true;
+    VkDescriptorSet set =
+        image_pass_descriptor_set(backend, state, source->view, source2->view, destination->view, uniforms->buffer,
+                                  uniform_offset, urange, &need_write);
+    if (set == VK_NULL_HANDLE)
+        return;
+    if (need_write) {
+        VkDescriptorImageInfo img_infos[3] = {};
+        img_infos[0].imageView = source->view;
+        img_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        img_infos[1].imageView = source2->view;
+        img_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        img_infos[2].imageView = destination->view;
+        img_infos[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkDescriptorBufferInfo buf_info = {};
+        buf_info.buffer = uniforms->buffer;
+        buf_info.offset = uniform_offset;
+        buf_info.range = urange;
+        VkWriteDescriptorSet writes[4] = {};
+        for (uint32_t i = 0; i < 4; i++) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+        }
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[0].pImageInfo = &img_infos[0];
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[1].pImageInfo = &img_infos[1];
+        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[2].pImageInfo = &img_infos[2];
+        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[3].pBufferInfo = &buf_info;
+        backend->vk.vkUpdateDescriptorSets(backend->device, 4, writes, 0, 0);
+    }
+    if (backend->rendering)
+        vulkan_cmd_end_rendering(backend);
+    vulkan_cmd_flush_memexports(backend);
+    const uint32_t span = pass_trace_begin(backend, command_buffer, name, width, height, destination->desc.format);
+    cmd_transition(backend, command_buffer, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    cmd_transition_pair(backend, command_buffer, source2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, destination,
+                        VK_IMAGE_LAYOUT_GENERAL, width == destination->desc.width && height == destination->desc.height);
+    cmd_bind_pipeline(backend, command_buffer, state.pipeline, 1);
+    record_descriptor_sets(backend, command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, state.pipeline->layout, 0, 1, &set,
+                           0, 0);
+    record_dispatch(backend, command_buffer, (width + 7u) / 8u, (height + 7u) / 8u, 1);
+    pass_trace_end(backend, command_buffer, span);
+}
+
+extern "C" uint32_t vulkan_cmd_fxaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
+                                    s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width,
+                                    uint32_t height)
+{
+    if (source == 0 || destination == 0 || parameters == 0 ||
+        (destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
+        return 0;
+    uint32_t pass;
+    const uint32_t *spirv;
+    size_t spirv_size;
+    if (destination->desc.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+        pass = k_vulkan_image_pass_fxaa_f16;
+        spirv = k_aa_fxaa_f16_spirv;
+        spirv_size = sizeof(k_aa_fxaa_f16_spirv);
+    } else if (destination->desc.format == VK_FORMAT_R8G8B8A8_UNORM) {
+        pass = k_vulkan_image_pass_fxaa_u8;
+        spirv = k_aa_fxaa_u8_spirv;
+        spirv_size = sizeof(k_aa_fxaa_u8_spirv);
+    } else {
+        return 0;
+    }
+    image_pass(backend, "vulkan_cmd_fxaa", pass, spirv, spirv_size, source, destination, parameters, parameters_offset,
+               k_vulkan_aa_parameters_size, width, height);
+    return backend->image_passes[pass].failed == 0 ? 1u : 0u;
+}
+
+extern "C" uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
+                                    s_vulkan_image *weights, s_vulkan_image *destination, s_vulkan_buffer *parameters,
+                                    uint32_t parameters_offset, uint32_t width, uint32_t height)
+{
+    if (source == 0 || edges == 0 || weights == 0 || destination == 0 || parameters == 0 ||
+        (destination->desc.usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0)
+        return 0;
+    uint32_t blend_pass;
+    const uint32_t *blend_spirv;
+    size_t blend_spirv_size;
+    if (destination->desc.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+        blend_pass = k_vulkan_image_pass_smaa_blend_f16;
+        blend_spirv = k_aa_smaa_blend_f16_spirv;
+        blend_spirv_size = sizeof(k_aa_smaa_blend_f16_spirv);
+    } else if (destination->desc.format == VK_FORMAT_R8G8B8A8_UNORM) {
+        blend_pass = k_vulkan_image_pass_smaa_blend_u8;
+        blend_spirv = k_aa_smaa_blend_u8_spirv;
+        blend_spirv_size = sizeof(k_aa_smaa_blend_u8_spirv);
+    } else {
+        return 0;
+    }
+    image_pass(backend, "vulkan_cmd_smaa_edge", k_vulkan_image_pass_smaa_edge, k_aa_smaa_edge_spirv,
+               sizeof(k_aa_smaa_edge_spirv), source, edges, parameters, parameters_offset, k_vulkan_aa_parameters_size,
+               width, height);
+    if (backend->image_passes[k_vulkan_image_pass_smaa_edge].failed != 0)
+        return 0;
+    image_pass(backend, "vulkan_cmd_smaa_weight", k_vulkan_image_pass_smaa_weight, k_aa_smaa_weight_spirv,
+               sizeof(k_aa_smaa_weight_spirv), edges, weights, parameters, parameters_offset,
+               k_vulkan_aa_parameters_size, width, height);
+    if (backend->image_passes[k_vulkan_image_pass_smaa_weight].failed != 0)
+        return 0;
+    image_pass2(backend, "vulkan_cmd_smaa_blend", blend_pass, blend_spirv, blend_spirv_size, source, weights,
+                destination, parameters, parameters_offset, k_vulkan_aa_parameters_size, width, height);
+    return backend->image_passes[blend_pass].failed == 0 ? 1u : 0u;
 }
 
 extern "C" void vulkan_cmd_reinterpret_7e3(s_vulkan_backend *backend, s_vulkan_image *source,
@@ -6623,7 +7854,8 @@ extern "C" uint32_t vulkan_cmd_gather_depth(s_vulkan_backend *backend, s_vulkan_
     vulkan_cmd_flush_memexports(backend);
     const uint32_t span = pass_trace_begin(backend, command_buffer, name, width, height, destination->desc.format);
     s_image_barrier pre_img;
-    const bool has_pre = transition_barrier(backend, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, &pre_img);
+    const bool has_pre =
+        transition_barrier(backend, command_buffer, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, &pre_img);
     // Both full and cropped gathers consume the shared scratch buffer with vkCmdCopyBufferToImage.
     const VkPipelineStageFlags2 copy_stage =
         backend->synchronization2 ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
@@ -6637,8 +7869,8 @@ extern "C" uint32_t vulkan_cmd_gather_depth(s_vulkan_backend *backend, s_vulkan_
     record_dispatch(backend, command_buffer, (width + 127u) / 128u, (height + 3u) / 4u, 1);
     s_image_barrier dst_img;
     const bool discard_dst = covers_whole_2d_image(destination, width, height);
-    const bool has_dst = transition_barrier(backend, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, discard_dst,
-                                            &dst_img);
+    const bool has_dst = transition_barrier(backend, command_buffer, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                            discard_dst, &dst_img);
     cmd_memory_and_image_barrier(backend, command_buffer, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                  VK_ACCESS_2_SHADER_WRITE_BIT, copy_stage,
                                  VK_ACCESS_2_TRANSFER_READ_BIT, has_dst ? &dst_img : 0);
@@ -6651,8 +7883,8 @@ extern "C" uint32_t vulkan_cmd_gather_depth(s_vulkan_backend *backend, s_vulkan_
     copies[1] = copies[0];
     copies[1].bufferOffset = stencil_offset;
     copies[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
-    backend->vk.vkCmdCopyBufferToImage(command_buffer, buffer->buffer, destination->image,
-                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies);
+    backend->commands.emit(backend->vk.vkCmdCopyBufferToImage, command_buffer, buffer->buffer, destination->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, command_array(copies, 2));
     if ((destination->desc.usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0)
         cmd_transition(backend, command_buffer, destination, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     pass_trace_end(backend, command_buffer, span);
@@ -6683,13 +7915,14 @@ extern "C" void vulkan_cmd_copy_image_to_buffer(s_vulkan_backend *backend, s_vul
     copy.imageExtent.width = width;
     copy.imageExtent.height = height;
     copy.imageExtent.depth = 1;
-    backend->vk.vkCmdCopyImageToBuffer(command_buffer, image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       buffer->buffer, 1, &copy);
-    cmd_memory_barrier(backend, command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                       VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-    // back to where it was (a resolved texture stays ready for sampling)
-    if (layout != VK_IMAGE_LAYOUT_UNDEFINED)
-        cmd_transition(backend, command_buffer, image, layout);
+    backend->commands.emit(backend->vk.vkCmdCopyImageToBuffer, command_buffer, image->image,
+                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer->buffer, 1, command_array(&copy));
+    s_image_barrier restore;
+    const bool transition = layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+                            transition_barrier(backend, command_buffer, image, layout, false, &restore);
+    cmd_memory_and_image_barrier(backend, command_buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
+                                 VK_ACCESS_2_HOST_READ_BIT, transition ? &restore : nullptr);
 }
 
 extern "C" VkResult vulkan_frame_wait(s_vulkan_backend *backend, uint32_t slot)
@@ -6698,6 +7931,7 @@ extern "C" VkResult vulkan_frame_wait(s_vulkan_backend *backend, uint32_t slot)
         return VK_ERROR_UNKNOWN;
     if (backend->recording && slot == backend->frame_index)
         return VK_NOT_READY; // not submitted yet
+    submit_worker_wait_slot(backend, slot);
     VkResult result = backend->vk.vkWaitForFences(backend->device, 1, &backend->frames[slot].fence, VK_TRUE, ~0ull);
     if (result == VK_ERROR_DEVICE_LOST)
         report_device_loss(backend);

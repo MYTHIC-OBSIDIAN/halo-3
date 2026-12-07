@@ -14,6 +14,7 @@ __declspec(dllimport) char *__cdecl getenv(const char *name);
 char *getenv(const char *name);
 #endif
 
+#include "../runtime/port_cpu.h"
 #include "guide_ingame.h"
 #include "../input/pointer_viewport.h"
 #include "../input/port_input.h"
@@ -37,7 +38,7 @@ static struct {
 static void layout_lock(void)
 {
     while (__atomic_test_and_set(&g_ingame.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void layout_unlock(void) { __atomic_clear(&g_ingame.busy, __ATOMIC_RELEASE); }
 
@@ -532,7 +533,7 @@ static struct {
 static void toast_lock(void)
 {
     while (__atomic_test_and_set(&g_toasts.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void toast_unlock(void) { __atomic_clear(&g_toasts.busy, __ATOMIC_RELEASE); }
 

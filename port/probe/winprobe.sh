@@ -96,7 +96,7 @@ compile_extra_one() {
   if [ ! "$obj" -nt "$unit" ] || deps_stale "$obj" "$obj.d" ||
      [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs $extra_flags" ]; then
     echo "winprobe: compile extra $name"
-    eval "clang++ --target=$target $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -MMD -MF '$obj.d' -c '$unit' -o '$obj'"
+    eval "CCACHE_DISABLE=1 clang++ --target=$target $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' --embed-dir='$here' -MMD -MF '$obj.d' -c '$unit' -o '$obj'"
     printf '%s\n' "$extra_defs $extra_flags" > "$obj.defs"
   fi
 }
@@ -104,6 +104,9 @@ pids=()
 : > "$out/extra.txt"
 for unit in "$src"/extra/*.cpp; do
   [ -e "$unit" ] || continue
+  if [ "$(basename "$unit")" = "test_hooks_noop.cpp" ] && [ -f "$src/extra/sim_scenario.cpp" ] && [ -f "$src/extra/h3_test_ipc.cpp" ]; then
+    continue
+  fi
   compile_extra_one "$unit" &
   pids+=($!)
   if [ "${#pids[@]}" -ge "$jobs" ]; then
@@ -143,7 +146,7 @@ res_args=()
 [ -n "${WINPROBE_RES:-}" ] && [ -f "$WINPROBE_RES" ] && res_args=("$WINPROBE_RES")
 if [ "$arch" = x86_64 ]; then
   lld-link /nologo /machine:x64 /subsystem:console /entry:port_entry /nodefaultlib /demangle:no \
-    /force:multiple /base:0x00400000 /dynamicbase:no /highentropyva:no "${dbg_flags[@]}" "${lto_flags[@]}" \
+    /force:multiple "${dbg_flags[@]}" "${lto_flags[@]}" \
     /out:"$here/halo3_probe.exe" @"$objects" "$out/stubs.obj" "${res_args[@]}" /map:"$out/halo3.map" \
     "$mingw/libmsvcrt.a" "$mingw/libmingwex.a" "$mingw/libkernel32.a" > "$out/link.log" 2>&1 \
     || { tail -40 "$out/link.log"; exit 1; }

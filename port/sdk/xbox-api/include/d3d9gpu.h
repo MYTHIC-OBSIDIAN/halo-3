@@ -2,6 +2,9 @@
 // d3d9gpu.h: Xenos GPU facts used by D3D: memory map, constant-file split, register and fetch-constant layouts.
 #ifndef _D3D9GPU_H_
 #define _D3D9GPU_H_
+#ifdef HALO3_64BIT
+#include "port_tag_address.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,13 +30,21 @@ extern "C" {
 // Physical (GPU) address of a physical-memory CPU pointer: the low 512 MB, plus 4 KB for the 0xE0000000+ range.
 static __forceinline DWORD GPU_CONVERT_CPU_TO_GPU_ADDRESS(CONST void* CpuAddress)
 {
+#ifdef HALO3_64BIT
+    UINT_PTR address = port_tag_encode(CpuAddress);
+#else
     UINT_PTR address = (UINT_PTR) CpuAddress;
+#endif
     return ((DWORD) address & GPU_ADDRESS_MASK) + (DWORD) (((address >> 20) + 0x200) & 0x1000);
 }
 
 static __forceinline void* GPU_CONVERT_GPU_TO_CPU_CACHED_READONLY_ADDRESS(DWORD GpuAddress)
 {
+#ifdef HALO3_64BIT
+    return port_tag_decode(GpuAddress + GPU_CPU_CACHED_READONLY_VIRTUAL_ADDRESS);
+#else
     return (void*) (UINT_PTR) (GpuAddress + GPU_CPU_CACHED_READONLY_VIRTUAL_ADDRESS);
+#endif
 }
 
 static __forceinline void* GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS(CONST void* CpuAddress)

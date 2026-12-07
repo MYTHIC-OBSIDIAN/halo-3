@@ -11,6 +11,7 @@
 //                         XMountUtilityDrive under <HALO3_DATA or user_data>/cache0;
 //   cache1:               utility partition 1 (autosaves, saved film snippets), mounted under .../cache1 when
 //                         utility_drive_get_mount_flags selects the dual-partition table (flag 0x10).
+#include "../runtime/port_cpu.h"
 #include "storage.h"
 #include "storage_host.h"
 #include "../runtime/port_runtime.h"
@@ -48,7 +49,7 @@ static char port_cache1_root[PORT_STORAGE_PATH];
 static void port_storage_lock(void)
 {
     while (__atomic_test_and_set(&port_storage_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 
 static void port_storage_unlock(void)
@@ -539,10 +540,16 @@ int port_volume_information(const char *root, char *volume_name, unsigned int vo
             *error = PORT_ERROR_PATH_NOT_FOUND;
         return 0;
     }
+#ifdef __ANDROID__
+    // Android installs extracted maps on flash. Reporting optical media makes
+    // the title copy them to its DVD cache before opening them a second time.
+    const char *fs = "FATX";
+#else
     const char *rest = 0, *drive_name = 0;
     port_size drive_name_length = 0;
     port_drive_kind drive = port_parse_drive(root != 0 ? root : "d:\\", &rest, &drive_name, &drive_name_length);
     const char *fs = drive == PORT_DRIVE_DISC ? "GDFX" : "FATX";
+#endif
     port_size fs_len = port_str_len(fs);
 
     if (volume_name != 0 && volume_name_size > 0)

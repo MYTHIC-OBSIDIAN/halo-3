@@ -12,12 +12,17 @@
 
 #if defined(HALO3_64BIT) && !defined(PORT_SDK_PPCINTRINSICS_H) && !defined(PORT_PPC_INTRINSICS_IMPL)
 #define PORT_SDK_PPCINTRINSICS_H
+#include "../runtime/port_cpu.h"
 
 static __attribute__((always_inline)) inline void port_ppc_emit(unsigned int opcode)
 {
     if (__builtin_constant_p(opcode)) {
-        if (opcode == 0x7c2004acu || opcode == 0x7c0006acu) {
-            __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        if (opcode == 0x7c2004acu) {
+            port_cpu_lwsync();
+            return;
+        }
+        if (opcode == 0x7c0006acu) {
+            port_cpu_eieio();
             return;
         }
         if (opcode == 0x7c0004acu) {
@@ -25,7 +30,7 @@ static __attribute__((always_inline)) inline void port_ppc_emit(unsigned int opc
             return;
         }
         if (opcode == 0x7ffffb78u) {
-            __builtin_ia32_pause();
+            port_cpu_relax();
             return;
         }
     }
@@ -77,7 +82,7 @@ static __attribute__((always_inline)) inline unsigned int port_ppc_clz(long val)
 }
 
 #undef __lwsync
-#define __lwsync() __atomic_signal_fence(__ATOMIC_SEQ_CST)
+#define __lwsync() port_cpu_lwsync()
 #define __emit(opcode) port_ppc_emit((opcode))
 #define __dcbt(offset, base) port_ppc_nop_cache((offset), (base))
 #define __dcbst(offset, base) port_ppc_nop_cache((offset), (base))

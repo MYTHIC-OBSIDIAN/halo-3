@@ -1,5 +1,6 @@
 // port/sdk/kernel (both hosts): cache-file byte order at the SDK boundary (see map_swap.h).
 #include "map_swap.h"
+#include "../include/port_tag_address.h"
 #include "../../data/cache_swap.h"
 #include "../runtime/port_runtime.h"
 
@@ -13,9 +14,9 @@ extern char *getenv(const char *name);
 #define HEADER_FOOTER_SIGNATURE 0x2ffcu
 #define TAGS_HEADER_SIGNATURE   0x024u // s_cache_file_tags_header::signature
 
-static unsigned long load32(const void *p)
+static unsigned int load32(const void *p)
 {
-    unsigned long v;
+    unsigned int v;
     __builtin_memcpy(&v, p, 4);
     return v;
 }
@@ -97,7 +98,7 @@ const void *port_map_swap_before_hash(const void *data, unsigned long size, void
         return scratch;
     }
     // scenario_tags_load hashes sections 1 and 2 in 1 MB chunks straight from the loaded tag section
-    if (g_map.active && (__UINTPTR_TYPE__)(const char *)data == (__UINTPTR_TYPE__)(g_map.tag_base + g_map.hashed))
+    if (g_map.active && data == port_tag_decode(g_map.tag_base + g_map.hashed))
         g_map.hashed += size;
     return data;
 }
@@ -112,11 +113,11 @@ int port_map_swap_after_verify(int verified)
     const unsigned long total = load32(g_map.header + HEADER_TOTAL_TAGS_SIZE);
     if (tags_header < g_map.tag_base || tags_header - g_map.tag_base > total - 0x28u)
         return verified;
-    const void *signature = (const void *)(__UINTPTR_TYPE__)(tags_header + TAGS_HEADER_SIGNATURE);
+    const void *signature = port_tag_decode(tags_header + TAGS_HEADER_SIGNATURE);
     if (!bytes_are(signature, "tags"))
         return verified; // host order already (GAME-CHANGES D3, or converted before)
     struct s_port_cache_swap_stats stats;
-    if (!port_cache_swap_tags(g_map.header, (void *)(__UINTPTR_TYPE__)g_map.tag_base, 1, &stats)) {
+    if (!port_cache_swap_tags(g_map.header, port_tag_decode(g_map.tag_base), 1, &stats)) {
         port_write_error("map swap: the tag section did not convert cleanly; the map is rejected\n");
         return 0;
     }

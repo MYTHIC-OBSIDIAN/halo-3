@@ -64,7 +64,7 @@ PORT_MS_ABI int port_hd_font_available(void)
         font.get_char_index && !font.init(&library)) {
         for (int i = 0; i < PORT_HD_FONT_FAMILY_COUNT; ++i) {
             FT_Face face = NULL;
-            if (i == PORT_HD_FONT_DISPLAY) {
+            if (i == PORT_HD_FONT_CONDUIT) {
                 face = open_face(library, getenv("HALO3_HD_FONT"));
                 if (!face)
                     face = open_face(library, getenv("HALO3_GUIDE_FONT"));
@@ -77,12 +77,12 @@ PORT_MS_ABI int port_hd_font_available(void)
             }
             font.faces[i] = face;
         }
-        FT_Face display = font.faces[PORT_HD_FONT_DISPLAY];
-        if (display) {
-            const char *family = display->family_name;
+        FT_Face conduit = font.faces[PORT_HD_FONT_CONDUIT];
+        if (conduit) {
+            const char *family = conduit->family_name;
             font.is_ddin = family && strncmp(family, "D-DIN", 5) == 0;
             const int condensed = font.is_ddin && (strstr(family, "Condensed") ||
-                (display->style_name && strstr(display->style_name, "Condensed")));
+                (conduit->style_name && strstr(conduit->style_name, "Condensed")));
             font.scale_x = parse_env_float("HALO3_GUIDE_FONT_SCALE_X",
                 condensed ? 1.32f : (font.is_ddin ? 1.05f : 1.0f));
             font.digit_scale_x = parse_env_float("HALO3_GUIDE_FONT_DIGIT_SCALE_X", font.scale_x);
@@ -104,7 +104,7 @@ static FT_Face set_size(e_port_hd_font_family family, uint32_t pixel_height, int
     if (!face)
         return NULL;
     float width = pixel_height, height = pixel_height;
-    if (family == PORT_HD_FONT_DISPLAY) {
+    if (family == PORT_HD_FONT_CONDUIT) {
         width *= is_digit ? font.digit_scale_x : font.scale_x;
         height *= font.scale_y;
     }
@@ -152,7 +152,7 @@ PORT_MS_ABI int port_hd_font_glyph(e_port_hd_font_family family, uint32_t pixel_
             memcpy(alpha_buf + y * bitmap->width, row, bitmap->width);
         }
     }
-    const float trk = family == PORT_HD_FONT_DISPLAY ?
+    const float trk = family == PORT_HD_FONT_CONDUIT ?
         font.tracking + (is_digit && font.is_ddin ? 0.03f : 0.0f) : 0.0f;
     const int32_t extra = (int32_t)(pixel_height * trk + (trk >= 0.0f ? 0.5f : -0.5f));
     int32_t adv = (int32_t)((slot->advance.x + 32) / 64) + extra;

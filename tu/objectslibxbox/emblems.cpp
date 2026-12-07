@@ -119,6 +119,10 @@ extern "C" void emblem_draw_screen_quad(void *loading_screen, const real_point2d
         screen_width = 640.0f;
         screen_height = 480.0f;
     }
+#if !defined(_XBOX) || defined(__clang__)
+    // Keep the texture aspect and right anchor on custom displays.
+    screen_width = screen_height * rasterizer_main_get_video_aspect_ratio();
+#endif
     float scale_x = width / screen_width * scale;
     float scale_y = height / screen_height * scale;
     const real_point2d *const *anchor_reference = &anchor;

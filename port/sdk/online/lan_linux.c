@@ -9,6 +9,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -65,7 +66,16 @@ static void socket_address(struct sockaddr_in *to, unsigned int address, unsigne
 int lan_host_open(unsigned short port, lan_host_socket *socket_out)
 {
     *socket_out = LAN_HOST_NO_SOCKET;
+#ifdef __APPLE__
+    int s = g_host.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s >= 0 && (fcntl(s, F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(s, F_SETFL, O_NONBLOCK) < 0)) {
+        g_host.close(s);
+        s = -1;
+    }
+#else
     int s = g_host.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
+#endif
     if (s < 0)
         return LAN_HOST_FAILED;
     int on = 1;
@@ -235,7 +245,9 @@ static void condition_create(void)
 {
     pthread_condattr_t attributes;
     pthread_condattr_init(&attributes);
+#ifndef __APPLE__
     pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+#endif
     pthread_cond_init(&g_condition, &attributes);
     pthread_condattr_destroy(&attributes);
 }
@@ -255,7 +267,11 @@ void lan_host_wait(unsigned int timeout_ms)
         return;
     }
     struct timespec until;
+#ifdef __APPLE__
+    clock_gettime(CLOCK_REALTIME, &until);
+#else
     clock_gettime(CLOCK_MONOTONIC, &until);
+#endif
     until.tv_sec += timeout_ms / 1000;
     until.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
     if (until.tv_nsec >= 1000000000L) {

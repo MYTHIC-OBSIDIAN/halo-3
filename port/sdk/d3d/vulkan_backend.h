@@ -69,6 +69,7 @@ enum e_vulkan_window_system {
     k_vulkan_window_system_xcb = 3,      /* VK_KHR_xcb_surface */
     k_vulkan_window_system_headless = 4, /* VK_EXT_headless_surface: a swapchain with no window (testing) */
     k_vulkan_window_system_wayland = 5,  /* VK_KHR_wayland_surface */
+    k_vulkan_window_system_android = 6,  /* VK_KHR_android_surface */
 };
 
 struct s_vulkan_backend_create_info {
@@ -86,6 +87,8 @@ struct s_vulkan_backend_create_info {
     uint32_t xenos_features;          /* nonzero: also turn on what translated Xenos shaders use (shader pack version 3,
                                          port/shaders/xenos_spirv_abi.h) when the device has it: bufferDeviceAddress,
                                          tessellationShader, geometryShader (s_vulkan_device_info reports them) */
+    uint32_t compile_only;            /* headless cache compiler, no frame resources */
+    uint32_t shader_abi;              /* 0 for generic rendering, 2 for Performance, 5 or 6 for Original */
 };
 
 struct s_vulkan_device_info {
@@ -208,6 +211,7 @@ struct s_vulkan_image_region {
     uint32_t offset;       /* byte offset in the data */
     uint32_t row_pitch;    /* bytes between rows of blocks */
     uint32_t slice_pitch;  /* bytes between depth slices and between layers */
+    uint32_t x, y, z;      /* destination texel offset within the mip */
 };
 
 s_vulkan_image *vulkan_image_create(s_vulkan_backend *backend, const struct s_vulkan_image_desc *desc);
@@ -224,8 +228,9 @@ VkImageView vulkan_image_array_view(s_vulkan_backend *backend, s_vulkan_image *i
  * keep the identity, sampled with a texture header's swizzle. One other swizzle for the image's life (the view is
  * kept with it): a second one is refused (VK_NULL_HANDLE). */
 VkImageView vulkan_image_swizzled_view(s_vulkan_backend *backend, s_vulkan_image *image, uint32_t swizzle);
-/* Copies data into the image through a staging buffer (submitted and waited for at once) and leaves the whole image
- * in SHADER_READ_ONLY_OPTIMAL. */
+/* Uploads one or more regions in the format supplied to vulkan_image_create. Inside a frame the copy
+ * is queued in submission order. Outside a frame it completes before returning. The final layout is
+ * SHADER_READ_ONLY_OPTIMAL. */
 VkResult vulkan_image_upload(s_vulkan_backend *backend, s_vulkan_image *image, const struct s_vulkan_image_region *regions,
                              uint32_t region_count, const void *data, uint32_t size);
 /* One 2D level and layer; row_pitch 0 for tightly packed rows. */
@@ -350,13 +355,6 @@ void vulkan_graphics_state_default(struct s_vulkan_graphics_state *state, uint32
  * fragcoord_offset. */
 #define VULKAN_SPEC_FRAGCOORD_OFFSET 0x7e34u
 
-/* A graphics pipeline from raw modules. fragment may be VK_NULL_HANDLE (depth-only); entry points NULL mean "main".
- * vertex_input NULL means no vertex input. The pack-driven functions below are thin wrappers over this. */
-s_vulkan_pipeline *vulkan_graphics_pipeline_create(s_vulkan_backend *backend, VkShaderModule vertex,
-                                                   const char *vertex_entry, VkShaderModule fragment,
-                                                   const char *fragment_entry, VkPipelineLayout layout,
-                                                   const struct s_xenos_vertex_input *vertex_input,
-                                                   const struct s_vulkan_graphics_state *state);
 /* The compute pipeline as a bare handle (any thread: the pipeline prewarm), and a handle made into a pipeline the
  * caller owns (bind_point: VkPipelineBindPoint). */
 VkPipeline vulkan_compute_pipeline_create_handle(s_vulkan_backend *backend, VkShaderModule module, const char *entry,
@@ -365,12 +363,20 @@ s_vulkan_pipeline *vulkan_pipeline_adopt(s_vulkan_backend *backend, VkPipeline h
                                          uint32_t bind_point);
 s_vulkan_pipeline *vulkan_compute_pipeline_create(s_vulkan_backend *backend, VkShaderModule module, const char *entry,
                                                   VkPipelineLayout layout);
-/* One shader stage of vulkan_graphics_pipeline_create_stages. */
+/* One stage of a graphics pipeline. */
 struct s_vulkan_shader_stage {
     uint32_t stage;            /* VkShaderStageFlagBits: VERTEX, TESSELLATION_CONTROL / _EVALUATION, GEOMETRY, FRAGMENT */
     VkShaderModule module;
     const char *entry;         /* NULL: "main" */
 };
+/* Pack stages with reflected vertex input and the fragment specializations for render targets, tile offset and
+ * alpha test. patch_control_points is zero for a pipeline without tessellation. */
+s_vulkan_pipeline *vulkan_graphics_pipeline_create(s_vulkan_backend *backend,
+                                                   const struct s_vulkan_shader_stage *stages, uint32_t stage_count,
+                                                   VkPipelineLayout layout,
+                                                   const struct s_xenos_vertex_input *vertex_input,
+                                                   const struct s_vulkan_graphics_state *state,
+                                                   uint32_t patch_control_points);
 /* A graphics pipeline from any stages (the vertex stage first; no fragment stage: depth only), with no vertex input
  * (the shaders fetch their own vertices) and no specialization constants: translated Xenos shaders. A tessellation
  * control stage makes the topology a patch list of patch_control_points. state->color_exp_bias and fragcoord_offset
@@ -533,6 +539,8 @@ enum e_vulkan_clear_flags {
     k_vulkan_clear_depth = 2,
     k_vulkan_clear_stencil = 4,
     k_vulkan_discard_color = 8, // upcoming draw replaces every sample in the selected attachment
+    k_vulkan_untouched_depth = 16,   // standalone pass accesses only the other aspect
+    k_vulkan_untouched_stencil = 32,
 };
 
 struct s_vulkan_clear {
@@ -694,6 +702,14 @@ void vulkan_cmd_apply_display_gamma(s_vulkan_backend *backend, s_vulkan_image *s
 uint32_t vulkan_cmd_scale_image_rect(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
                                      s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width,
                                      uint32_t height);
+/* Pre-HUD post-tonemap anti-aliasing (aa_post.hlsl): FXAA 3.11 (1-pass) and SMAA 1x (3-pass).
+ * parameters is a 16-byte uniform buffer: int4 { x0, y0, width, height }. */
+#define k_vulkan_aa_parameters_size 16u
+uint32_t vulkan_cmd_fxaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *destination,
+                         s_vulkan_buffer *parameters, uint32_t parameters_offset, uint32_t width, uint32_t height);
+uint32_t vulkan_cmd_smaa(s_vulkan_backend *backend, s_vulkan_image *source, s_vulkan_image *edges,
+                         s_vulkan_image *weights, s_vulkan_image *destination, s_vulkan_buffer *parameters,
+                         uint32_t parameters_offset, uint32_t width, uint32_t height);
 /* Diagnostics: with HALO3_VULKAN_CHECKPOINTS=1 on a device with VK_NV_device_diagnostic_checkpoints, a checkpoint
  * marks the commands recorded after it, and on a device loss the backend logs the last checkpoints the queue
  * reached, each described through `describe` (the marker is the caller's). Without it these do nothing. */
@@ -731,6 +747,7 @@ VkResult vulkan_surface_create_win32(s_vulkan_backend *backend, void *hinstance,
 VkResult vulkan_surface_create_xlib(s_vulkan_backend *backend, void *display, unsigned long window);
 VkResult vulkan_surface_create_xcb(s_vulkan_backend *backend, void *connection, uint32_t window);
 VkResult vulkan_surface_create_wayland(s_vulkan_backend *backend, void *display, void *surface);
+VkResult vulkan_surface_create_android(s_vulkan_backend *backend, void *window);
 VkResult vulkan_surface_create_headless(s_vulkan_backend *backend);
 void vulkan_surface_destroy(s_vulkan_backend *backend);
 /* Creates (or re-creates, after VK_ERROR_OUT_OF_DATE_KHR) the swapchain; width and height are used when the surface

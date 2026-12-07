@@ -58,6 +58,9 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 #include "../shaders/shader_pack.h"
 #include "../shaders/xenos_spirv_abi.h"
+#ifdef HALO3_HAS_WEBP
+#include "hd_map_icons_unpack.h" // HD Assets' map icons, bundled as WebP
+#endif
 
 #define PATH_CAP 2048
 #define CMD_CAP 12288
@@ -3757,8 +3760,22 @@ static void play_startup_video(void)
         DispatchMessageW(&msg);
 }
 
+// HD Assets' 4K map icons and lobby banners: bin\hd_map_icons_webp unpacked (once a bundle, as JPEGs) to the data
+// folder's hd_map_icons, where the game reads them
+static void ensure_hd_map_icons(void) {
+#ifdef HALO3_HAS_WEBP
+    wchar_t webp_dir[PATH_CAP], dest_dir[PATH_CAP];
+    if (!join_path(webp_dir, PATH_CAP, g_cfg.bin_dir, L"hd_map_icons_webp") || !dir_exists(webp_dir))
+        return;
+    if (!join_path(dest_dir, PATH_CAP, g_cfg.data_dir, L"hd_map_icons"))
+        return;
+    port_unpack_hd_map_icons_dir_w(webp_dir, dest_dir);
+#endif
+}
+
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
+    ensure_hd_map_icons();
 
     SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
     SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);

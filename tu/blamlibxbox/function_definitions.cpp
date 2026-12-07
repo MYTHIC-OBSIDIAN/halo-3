@@ -43,11 +43,15 @@ const float k_real_math_zero_storage[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f }
 const real_point3d k_real_math_origin3d = { 0.0f, 0.0f, 0.0f };
 const real_vector3d k_real_math_zero_vector3d_storage = { 0.0f, 0.0f, 0.0f };
 const real_vector3d k_real_math_zero_vector_storage = { 0.0f, 0.0f, 0.0f };
+#ifndef HALO3_MACHO
 const real_orientation k_real_math_identity_orientation_storage = { { { 0.0f, 0.0f, 0.0f }, 1.0f }, { 0.0f, 0.0f, 0.0f }, 1.0f };
+#endif
 const real_matrix4x3 k_real_math_identity_matrix_storage =
     { 1.0f, { { {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f} } }, {0.0f, 0.0f, 0.0f} };
+#ifndef HALO3_MACHO
 const real_matrix4x3 k_negative_identity4x3 =
     { 1.0f, { { {-1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f} } }, {0.0f, 0.0f, 0.0f} };
+#endif
 #endif
 
 namespace {

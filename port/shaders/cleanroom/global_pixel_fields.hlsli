@@ -1,0 +1,10 @@
+// GlobalPS uses one 16-byte slot per viewport parameter.
+float ps_global_mip_bias;
+float3 ps_global_mip_bias_pad;
+float2 ps_global_viewport_res, ps_global_viewport_res_pad;
+float2 ps_global_viewport_top_left_pixel, ps_global_viewport_top_left_pixel_pad;
+float2 ps_global_viewport_res_multipliers, ps_global_viewport_res_multipliers_pad;
+float4 ps_global_viewport_bounds_uv;
+float2 ps_global_render_resolution, ps_global_render_resolution_pad;
+float2 ps_global_render_pixel_size, ps_global_render_pixel_size_pad;
+uint ps_global_is_texture_in_viewport_flags;

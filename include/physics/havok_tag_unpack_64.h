@@ -14,21 +14,21 @@ void *port_havok_unpack_alloc_64(size_t bytes);
 }
 
 // Sentinel written into s_tag_block::definition.value once a 32-bit on-disk Havok tag block
-// has been unpacked into a low-4GB 64-bit array, ensuring fixup calls are O(1) idempotent.
+// has been unpacked. Resource rebasing may rewrite the address while retaining
+// the definition word, so pair the marker with the current address.
 static const unsigned long k_tag_block_unpacked_64_sentinel = 0x48363455u; // 'H64U'
 
 static __forceinline bool tag_block_is_unpacked_64(const s_tag_block *block)
 {
-    return block->definition.value == k_tag_block_unpacked_64_sentinel;
+    return block->address.value != 0 && block->definition.value == (k_tag_block_unpacked_64_sentinel ^ block->address.value);
 }
 
 static __forceinline void tag_block_mark_unpacked_64(s_tag_block *block)
 {
-    block->definition.value = k_tag_block_unpacked_64_sentinel;
+    block->definition.value = k_tag_block_unpacked_64_sentinel ^ block->address.value;
 }
 
-// Allocates zero-initialized low-4GB memory (freed on map reload via port/data/cache_swap.cpp
-// on Linux x86_64) so the returned pointer fits in 32-bit s_tag_block::address / TAG_POINTER slots.
+// The game heap and the unpack arena both provide zeroed storage with a guest address.
 static __forceinline void *havok_unpack_alloc_64(size_t bytes)
 {
     if (bytes == 0)

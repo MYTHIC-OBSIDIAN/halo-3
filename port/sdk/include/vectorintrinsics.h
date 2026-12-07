@@ -17,14 +17,20 @@
 #undef __lvx
 #undef __stvx
 
-static inline __vector4 port_vmx_load16(const void *address)
+#if defined(__GNUC__) || defined(__clang__)
+#define PORT_VMX_INLINE static __inline__ __attribute__((always_inline))
+#else
+#define PORT_VMX_INLINE static inline
+#endif
+
+PORT_VMX_INLINE __vector4 port_vmx_load16(const void *address)
 {
     __vector4 value;
     __builtin_memcpy(&value, address, sizeof(value));
     return value;
 }
 
-static inline void port_vmx_store16(void *address, __vector4 value)
+PORT_VMX_INLINE void port_vmx_store16(void *address, __vector4 value)
 {
     __builtin_memcpy(address, &value, sizeof(value));
 }
@@ -38,74 +44,106 @@ typedef float port_v4sf __attribute__((vector_size(16), aligned(1)));
 typedef unsigned int port_v4su __attribute__((vector_size(16), aligned(1)));
 typedef int port_v4si __attribute__((vector_size(16), aligned(1)));
 
-static inline port_v4sf port_vmx_to_v4sf(__vector4 v)
+PORT_VMX_INLINE port_v4sf port_vmx_to_v4sf(__vector4 v)
 {
     port_v4sf r;
     __builtin_memcpy(&r, &v, 16);
     return r;
 }
 
-static inline __vector4 port_vmx_from_v4sf(port_v4sf r)
+PORT_VMX_INLINE __vector4 port_vmx_from_v4sf(port_v4sf r)
 {
     __vector4 out;
     __builtin_memcpy(&out, &r, 16);
     return out;
 }
 
-static inline port_v4su port_vmx_to_v4su(__vector4 v)
+PORT_VMX_INLINE __vector4 port_vmx_set_f32(float x, float y, float z, float w)
+{
+    port_v4sf r = { x, y, z, w };
+    return port_vmx_from_v4sf(r);
+}
+
+PORT_VMX_INLINE __vector4 port_vmx_splat_f32(float x)
+{
+    port_v4sf r = { x, x, x, x };
+    return port_vmx_from_v4sf(r);
+}
+
+PORT_VMX_INLINE float port_vmx_get_f32_0(__vector4 v)
+{
+    return port_vmx_to_v4sf(v)[0];
+}
+
+PORT_VMX_INLINE port_v4su port_vmx_to_v4su(__vector4 v)
 {
     port_v4su r;
     __builtin_memcpy(&r, &v, 16);
     return r;
 }
 
-static inline __vector4 port_vmx_from_v4su(port_v4su r)
+PORT_VMX_INLINE __vector4 port_vmx_from_v4su(port_v4su r)
 {
     __vector4 out;
     __builtin_memcpy(&out, &r, 16);
     return out;
 }
 
-static inline port_v4si port_vmx_to_v4si(__vector4 v)
+PORT_VMX_INLINE port_v4si port_vmx_to_v4si(__vector4 v)
 {
     port_v4si r;
     __builtin_memcpy(&r, &v, 16);
     return r;
 }
 
-static inline __vector4 port_vmx_from_v4si(port_v4si r)
+PORT_VMX_INLINE __vector4 port_vmx_from_v4si(port_v4si r)
 {
     __vector4 out;
     __builtin_memcpy(&out, &r, 16);
     return out;
 }
 
-static inline port_v4su port_vmx_f32_to_u32(port_v4sf r)
+PORT_VMX_INLINE port_v4su port_vmx_f32_to_u32(port_v4sf r)
 {
     port_v4su u;
     __builtin_memcpy(&u, &r, 16);
     return u;
 }
 
-static inline port_v4sf port_vmx_u32_to_f32(port_v4su u)
+PORT_VMX_INLINE port_v4sf port_vmx_u32_to_f32(port_v4su u)
 {
     port_v4sf r;
     __builtin_memcpy(&r, &u, 16);
     return r;
 }
 
-static inline port_v4su port_vmx_i32_to_u32(port_v4si s)
+PORT_VMX_INLINE port_v4su port_vmx_i32_to_u32(port_v4si s)
 {
     port_v4su u;
     __builtin_memcpy(&u, &s, 16);
     return u;
 }
 
-static inline unsigned int port_vmx_cr6(port_v4su mask)
+PORT_VMX_INLINE unsigned int port_vmx_cr6(port_v4su mask)
 {
+#if defined(__aarch64__)
+    return __builtin_reduce_and(mask) ? 0x80u : (__builtin_reduce_or(mask) ? 0u : 0x20u);
+#else
     int m = __builtin_ia32_movmskps(port_vmx_u32_to_f32(mask));
     return (m == 0xf) ? 0x80u : ((m == 0) ? 0x20u : 0u);
+#endif
 }
+
+#if defined(__aarch64__)
+// VMX non-Java mode flushes subnormals while the scalar FPU keeps them.
+static inline port_v4sf port_vmx_flush(port_v4sf value)
+{
+    const port_v4su bits = port_vmx_f32_to_u32(value);
+    const port_v4su exponent = bits & 0x7f800000u;
+    const port_v4su normal = port_vmx_i32_to_u32(exponent != 0u);
+    return port_vmx_u32_to_f32(bits & (normal | 0x80000000u));
+}
+#endif
 
 /* Unaligned / element loads & stores.
  * Launder aligned-down pointers through an empty volatile asm with a memory clobber so LLVM
@@ -132,21 +170,36 @@ static inline void port_vmx_stvewx(__vector4 vSrc, void *base, int offset)
     __asm__ volatile("" : : : "memory");
 }
 
-static inline __vector4 port_vmx_lvlx(const void *base, int offset)
+// Read the aligned block while the source object is live. A pointer-only asm barrier followed by
+// memcpy lets the optimizer reuse a scalar's stack slot before the actual load of its lane.
+PORT_VMX_INLINE unsigned __int128 port_vmx_partial_block(const unsigned char *p)
+{
+    const unsigned char *aligned = (const unsigned char *)((__UINTPTR_TYPE__)p & ~(__UINTPTR_TYPE__)15);
+#if defined(__aarch64__)
+    port_v4su lanes;
+    __asm__ volatile("ldr %q0, [%1]" : "=w"(lanes) : "r"(aligned), "r"(p) : "memory");
+    unsigned __int128 v;
+    __builtin_memcpy(&v, &lanes, sizeof(v));
+#else
+    __asm__ volatile("" : "+r"(aligned) : : "memory");
+    unsigned __int128 v;
+    __builtin_memcpy(&v, aligned, sizeof(v));
+#endif
+    return v;
+}
+
+PORT_VMX_INLINE __vector4 port_vmx_lvlx(const void *base, int offset)
 {
     const unsigned char *p = (const unsigned char *)base + offset;
     unsigned int sh = (unsigned int)((__SIZE_TYPE__)p & 15u);
-    const unsigned char *aligned = p - sh;
-    __asm__ volatile("" : "+r"(aligned) : : "memory");
-    unsigned __int128 v;
-    __builtin_memcpy(&v, aligned, 16);
+    unsigned __int128 v = port_vmx_partial_block(p);
     v >>= (sh * 8u);
     __vector4 out;
     __builtin_memcpy(&out, &v, 16);
     return out;
 }
 
-static inline __vector4 port_vmx_lvrx(const void *base, int offset)
+PORT_VMX_INLINE __vector4 port_vmx_lvrx(const void *base, int offset)
 {
     const unsigned char *p = (const unsigned char *)base + offset;
     unsigned int sh = (unsigned int)((__SIZE_TYPE__)p & 15u);
@@ -156,42 +209,53 @@ static inline __vector4 port_vmx_lvrx(const void *base, int offset)
         __builtin_memcpy(&out, &z, 16);
         return out;
     }
-    const unsigned char *aligned = p - sh;
-    __asm__ volatile("" : "+r"(aligned) : : "memory");
-    unsigned __int128 v;
-    __builtin_memcpy(&v, aligned, 16);
+    unsigned __int128 v = port_vmx_partial_block(p);
     v <<= ((16u - sh) * 8u);
     __builtin_memcpy(&out, &v, 16);
     return out;
 }
 
 /* Floating-point arithmetic. */
-static inline __vector4 port_vmx_vaddfp(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vaddfp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4sf(port_vmx_to_v4sf(VRA) + port_vmx_to_v4sf(VRB));
 }
 
-static inline __vector4 port_vmx_vsubfp(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vsubfp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4sf(port_vmx_to_v4sf(VRA) - port_vmx_to_v4sf(VRB));
 }
 
-static inline __vector4 port_vmx_vmulfp(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vmulfp(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4sf(port_vmx_to_v4sf(VRA) * port_vmx_to_v4sf(VRB));
 }
 
-static inline __vector4 port_vmx_vmaddfp(__vector4 VRA, __vector4 VRB, __vector4 VRC)
+PORT_VMX_INLINE __vector4 port_vmx_vmaddfp(__vector4 VRA, __vector4 VRB, __vector4 VRC)
 {
+#if defined(__aarch64__)
+    port_v4sf a = port_vmx_flush(port_vmx_to_v4sf(VRA));
+    port_v4sf b = port_vmx_flush(port_vmx_to_v4sf(VRB));
+    port_v4sf c = port_vmx_flush(port_vmx_to_v4sf(VRC));
+    return port_vmx_from_v4sf(port_vmx_flush(__builtin_elementwise_fma(a, b, c)));
+#else
     return port_vmx_from_v4sf(port_vmx_to_v4sf(VRA) * port_vmx_to_v4sf(VRB) + port_vmx_to_v4sf(VRC));
+#endif
 }
 
-static inline __vector4 port_vmx_vnmsubfp(__vector4 VRA, __vector4 VRB, __vector4 VRC)
+PORT_VMX_INLINE __vector4 port_vmx_vnmsubfp(__vector4 VRA, __vector4 VRB, __vector4 VRC)
 {
+#if defined(__aarch64__)
+    port_v4sf a = port_vmx_flush(port_vmx_to_v4sf(VRA));
+    port_v4sf b = port_vmx_flush(port_vmx_to_v4sf(VRB));
+    port_v4sf c = port_vmx_flush(port_vmx_to_v4sf(VRC));
+    return port_vmx_from_v4sf(port_vmx_flush(-__builtin_elementwise_fma(a, b, -c)));
+#else
     return port_vmx_from_v4sf(-(port_vmx_to_v4sf(VRA) * port_vmx_to_v4sf(VRB) - port_vmx_to_v4sf(VRC)));
+#endif
 }
 
-static inline __vector4 port_vmx_vmsum3fp(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vmsum3fp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf p = port_vmx_to_v4sf(VRA) * port_vmx_to_v4sf(VRB);
     port_v4sf p0 = __builtin_shufflevector(p, p, 0, 0, 0, 0);
@@ -200,7 +264,7 @@ static inline __vector4 port_vmx_vmsum3fp(__vector4 VRA, __vector4 VRB)
     return port_vmx_from_v4sf((p0 + p1) + p2);
 }
 
-static inline __vector4 port_vmx_vmsum4fp(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vmsum4fp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf p = port_vmx_to_v4sf(VRA) * port_vmx_to_v4sf(VRB);
     port_v4sf s1 = p + __builtin_shufflevector(p, p, 1, 0, 3, 2);
@@ -212,9 +276,13 @@ static inline __vector4 port_vmx_vmaxfp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf a = port_vmx_to_v4sf(VRA);
     port_v4sf b = port_vmx_to_v4sf(VRB);
+#if defined(__aarch64__)
+    port_v4su res = port_vmx_f32_to_u32(__builtin_elementwise_max(a, b));
+#else
     port_v4su m1 = port_vmx_f32_to_u32(__builtin_ia32_maxps(a, b));
     port_v4su m2 = port_vmx_f32_to_u32(__builtin_ia32_maxps(b, a));
     port_v4su res = m1 & m2; /* +0.0 beats -0.0 when a == b */
+#endif
     port_v4su nan_a = port_vmx_i32_to_u32(a != a);
     port_v4su nan_b = port_vmx_i32_to_u32(b != b);
     port_v4su qnan_bit = { 0x00400000u, 0x00400000u, 0x00400000u, 0x00400000u };
@@ -229,9 +297,13 @@ static inline __vector4 port_vmx_vminfp(__vector4 VRA, __vector4 VRB)
 {
     port_v4sf a = port_vmx_to_v4sf(VRA);
     port_v4sf b = port_vmx_to_v4sf(VRB);
+#if defined(__aarch64__)
+    port_v4su res = port_vmx_f32_to_u32(__builtin_elementwise_min(a, b));
+#else
     port_v4su m1 = port_vmx_f32_to_u32(__builtin_ia32_minps(a, b));
     port_v4su m2 = port_vmx_f32_to_u32(__builtin_ia32_minps(b, a));
     port_v4su res = m1 | m2; /* -0.0 beats +0.0 when a == b */
+#endif
     port_v4su nan_a = port_vmx_i32_to_u32(a != a);
     port_v4su nan_b = port_vmx_i32_to_u32(b != b);
     port_v4su qnan_bit = { 0x00400000u, 0x00400000u, 0x00400000u, 0x00400000u };
@@ -262,32 +334,32 @@ static inline __vector4 port_vmx_vrsqrtefp(__vector4 VRB)
 }
 
 /* Bitwise & select. */
-static inline __vector4 port_vmx_vand(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vand(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_to_v4su(VRA) & port_vmx_to_v4su(VRB));
 }
 
-static inline __vector4 port_vmx_vandc(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vandc(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_to_v4su(VRA) & ~port_vmx_to_v4su(VRB));
 }
 
-static inline __vector4 port_vmx_vor(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vor(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_to_v4su(VRA) | port_vmx_to_v4su(VRB));
 }
 
-static inline __vector4 port_vmx_vxor(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vxor(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(port_vmx_to_v4su(VRA) ^ port_vmx_to_v4su(VRB));
 }
 
-static inline __vector4 port_vmx_vnor(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vnor(__vector4 VRA, __vector4 VRB)
 {
     return port_vmx_from_v4su(~(port_vmx_to_v4su(VRA) | port_vmx_to_v4su(VRB)));
 }
 
-static inline __vector4 port_vmx_vsel(__vector4 VRA, __vector4 VRB, __vector4 VRC)
+PORT_VMX_INLINE __vector4 port_vmx_vsel(__vector4 VRA, __vector4 VRB, __vector4 VRC)
 {
     port_v4su a = port_vmx_to_v4su(VRA);
     port_v4su b = port_vmx_to_v4su(VRB);
@@ -314,7 +386,7 @@ static inline __vector4 port_vmx_vsraw(__vector4 VRA, __vector4 VRB)
     return port_vmx_from_v4si(port_vmx_to_v4si(VRA) >> (port_vmx_to_v4si(VRB) & mask));
 }
 
-static inline __vector4 port_vmx_vspltisw(int SIM)
+PORT_VMX_INLINE __vector4 port_vmx_vspltisw(int SIM)
 {
     int sext = (SIM & 0x10) ? (SIM | ~0x1f) : (SIM & 0x1f);
     unsigned int w = (unsigned int)sext;
@@ -322,7 +394,7 @@ static inline __vector4 port_vmx_vspltisw(int SIM)
     return port_vmx_from_v4su(out);
 }
 
-static inline __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
+PORT_VMX_INLINE __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
 {
     port_v4su b = port_vmx_to_v4su(VRB);
     switch (UIM & 3u) {
@@ -333,21 +405,21 @@ static inline __vector4 port_vmx_vspltw(__vector4 VRB, unsigned int UIM)
     }
 }
 
-static inline __vector4 port_vmx_vmrghw(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vmrghw(__vector4 VRA, __vector4 VRB)
 {
     port_v4su a = port_vmx_to_v4su(VRA);
     port_v4su b = port_vmx_to_v4su(VRB);
     return port_vmx_from_v4su(__builtin_shufflevector(a, b, 0, 4, 1, 5));
 }
 
-static inline __vector4 port_vmx_vmrglw(__vector4 VRA, __vector4 VRB)
+PORT_VMX_INLINE __vector4 port_vmx_vmrglw(__vector4 VRA, __vector4 VRB)
 {
     port_v4su a = port_vmx_to_v4su(VRA);
     port_v4su b = port_vmx_to_v4su(VRB);
     return port_vmx_from_v4su(__builtin_shufflevector(a, b, 2, 6, 3, 7));
 }
 
-static inline __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
+PORT_VMX_INLINE __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
 {
     port_v4su b = port_vmx_to_v4su(VRB);
     port_v4su out = {
@@ -359,7 +431,21 @@ static inline __vector4 port_vmx_vpermwi(__vector4 VRB, unsigned int imm)
     return port_vmx_from_v4su(out);
 }
 
-static inline __vector4 port_vmx_vrlimi(__vector4 VRT, __vector4 VRB, unsigned int WMASK, unsigned int SHW)
+PORT_VMX_INLINE __vector4 port_vmx_vperm(__vector4 VRA, __vector4 VRB, __vector4 VRC)
+{
+    unsigned char bytes[32];
+    unsigned char cv[16], out[16];
+    __builtin_memcpy(bytes, &VRA, 16);
+    __builtin_memcpy(bytes + 16, &VRB, 16);
+    __builtin_memcpy(cv, &VRC, 16);
+    for (unsigned int i = 0; i < 16u; ++i)
+        out[i] = bytes[(cv[i] & 0x1fu) ^ 3u];
+    __vector4 r;
+    __builtin_memcpy(&r, out, 16);
+    return r;
+}
+
+PORT_VMX_INLINE __vector4 port_vmx_vrlimi(__vector4 VRT, __vector4 VRB, unsigned int WMASK, unsigned int SHW)
 {
     port_v4su t = port_vmx_to_v4su(VRT);
     port_v4su b = port_vmx_to_v4su(VRB);
@@ -472,12 +558,20 @@ static inline __vector4 port_vmx_vcfsx(__vector4 VRB, unsigned short scale)
 
 static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 {
+#if !defined(__aarch64__)
     typedef float port_v4sf_a16 __attribute__((vector_size(16)));
+#endif
     unsigned int fbits = (127u + (scale & 31u)) << 23;
     float factor;
     __builtin_memcpy(&factor, &fbits, 4);
     port_v4sf fvec = { factor, factor, factor, factor };
     port_v4sf s = port_vmx_to_v4sf(VRB) * fvec;
+#if defined(__aarch64__)
+    // Vector fcvtzs saturates infinities and maps NaNs to zero.
+    port_v4si result;
+    __asm__("fcvtzs %0.4s, %1.4s" : "=w"(result) : "w"(s));
+    return port_vmx_from_v4si(result);
+#else
     port_v4sf max_f = { 2147483648.0f, 2147483648.0f, 2147483648.0f, 2147483648.0f };
     port_v4su ge_max = port_vmx_i32_to_u32(s >= max_f);
     port_v4su not_nan = port_vmx_i32_to_u32(s == s);
@@ -487,6 +581,7 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
     port_v4su int_max = { 0x7fffffffu, 0x7fffffffu, 0x7fffffffu, 0x7fffffffu };
     res = ((res & ~ge_max) | (int_max & ge_max)) & not_nan;
     return port_vmx_from_v4su(res);
+#endif
 }
 
 #ifndef PORT_VMX128_IMPL
@@ -518,6 +613,7 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 #define __vmrghw(a, b) port_vmx_vmrghw((a), (b))
 #define __vmrglw(a, b) port_vmx_vmrglw((a), (b))
 #define __vpermwi(b, uim) port_vmx_vpermwi((b), (uim))
+#define __vperm(a, b, c) port_vmx_vperm((a), (b), (c))
 #define __vrlimi(t, b, wmask, shw) port_vmx_vrlimi((t), (b), (wmask), (shw))
 #define __vsldoi(a, b, shb) port_vmx_vsldoi((a), (b), (shb))
 #define __vcfsx(b, scale) port_vmx_vcfsx((b), (scale))
@@ -541,6 +637,28 @@ static inline __vector4 port_vmx_vctsxs(__vector4 VRB, unsigned int scale)
 #undef __storeunalignedvector
 #define __loadunalignedvector(ptr) port_vmx_load16((ptr))
 #define __storeunalignedvector(v, ptr) port_vmx_store16((ptr), (v))
+
+#if defined(__ELF__) && !defined(__ANDROID__)
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern __thread __attribute__((aligned(16), tls_model("initial-exec"))) unsigned char port_tls_vmx_regs[128 * 16];
+#ifdef __cplusplus
+}
+#endif
+PORT_VMX_INLINE __vector4 port_vmx_get_reg(int reg)
+{
+    __vector4 v;
+    __builtin_memcpy(&v, port_tls_vmx_regs + ((unsigned int)(reg & 127) << 4), 16);
+    return v;
+}
+PORT_VMX_INLINE void port_vmx_set_reg(int reg, __vector4 val)
+{
+    __builtin_memcpy(port_tls_vmx_regs + ((unsigned int)(reg & 127) << 4), &val, 16);
+}
+#define __VMXGetReg(reg) port_vmx_get_reg((reg))
+#define __VMXSetReg(reg, val) port_vmx_set_reg((reg), (val))
+#endif
 
 #endif /* !PORT_VMX128_IMPL */
 #endif /* HALO3_64BIT */

@@ -22,8 +22,7 @@ bool port_ui_hd_text_prepare_atlas();
 int port_hd_hud_slot(const real_rectangle2d &texels);
 D3DTexture *port_hd_place_glyph(int slot, float screen_scale, real_rectangle2d *position,
     const real_rectangle2d *retail_texels, real_rectangle2d *hd_uv);
-// Allocates the HD and SDF glyph atlases' texture memory; call once at shell start, while the 16 MB each needs below
-// 4 GB is still free.
+// Reserve texture storage for the HD and SDF glyph atlases at shell start.
 void port_ui_hd_text_reserve_atlases();
 D3DTexture *port_ui_hd_text_glyph(e_port_hd_font_family family, unsigned int pixel_height, unsigned int codepoint,
     s_port_ui_hd_glyph *out_glyph, real_rectangle2d *uv);

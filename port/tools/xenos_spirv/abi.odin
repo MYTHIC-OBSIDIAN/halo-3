@@ -127,8 +127,8 @@ VF_EXP_SHIFT :: 8
 VF_SWIZZLE_SHIFT :: 16
 
 // XeVertexFetch.unpack[k] (version 5): element k's layout, which the device derives from its format and flags
-// (xe_vertex_unpack_fill in xenos_spirv_abi.h), so the shader decodes every format with the same straight-line code
-// instead of a switch over the formats at each vfetch.
+// (xe_vertex_unpack_fill in xenos_spirv_abi.h). Packed integers use the component layout below. Half and single
+// precision floats occupy successive halfwords and words respectively.
 //   x: component c's bit offset in its word (bits 0-4) and word index (bits 5-6), at bits 8c
 //   y: component c's width in bits (0: the format lacks it, read as 0), at bits 8c
 //   z: VF_MODE_* | VF_SIGNED / VF_INTEGER / VF_NO_ZERO as in the element flags (no zero only when signed)

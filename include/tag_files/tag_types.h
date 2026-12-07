@@ -3,7 +3,10 @@
 
 #include "memory/wrapped_arrays.h"
 
-#if defined(_WIN64) || defined(__LP64__)
+#ifdef HALO3_64BIT
+#include "port_tag_pointer.h"
+#define TAG_POINTER(t_target) s_tag_pointer<t_target >
+#elif defined(_WIN64) || defined(__LP64__)
 // 32-bit tag/cache pointer slot when type-checking on a 64-bit host: keeps on-disk tag layouts at their true 32-bit size.
 template<typename t_target>
 struct s_tag_pointer {

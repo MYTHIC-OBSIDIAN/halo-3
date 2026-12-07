@@ -468,16 +468,18 @@ Microcode_Stats :: struct {
 
 // The binding name without the generator's / HLSL macros' prefixes: what the Xbox constant table calls it.
 binding_base_name :: proc(name: string) -> string {
-	for p in ([]string{"LocalTexture_", "LocalSampler_", "GlobalTexture_", "GlobalSampler_"}) {
+	for p in ([]string{"LocalTexture_", "LocalSampler_", "LinearSampler_", "GlobalTexture_", "GlobalSampler_"}) {
 		if strings.has_prefix(name, p) {return name[len(p):]}
 	}
 	return name
 }
 
 microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack_Shader, module_of: map[^Job]int, tables: []Cbuffer_Table, table_index: map[string]int, stats: ^Microcode_Stats) -> [dynamic]Microcode_Entry {
+	shared_by_hash: map[u64]int
 	by_key := make(map[Pack_Key]int)
 	defer delete(by_key)
 	for &e, i in entries {
+		if e.kind == 1 && e.job.function_hash != 0 {shared_by_hash[e.job.function_hash] = i}
 		k := Pack_Key{kind = e.kind, stage = e.stage, ep = e.ep, vt = e.vt, explicit = e.kind == 0 ? e.explicit_index : 0xffff, name = e.kind == 0 ? "" : e.name}
 		if !(k in by_key) {by_key[k] = i}
 	}
@@ -535,7 +537,9 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 				// below resolve against the compute shader's cbuffers (the same Xbox vertex constants).
 				if idx < 0 && ms.stage == .VS {
 					for &e, i in entries {
-						if e.kind == 0 && int(e.explicit_index) == src.explicit && Stage(e.stage) == .CS {idx = i; break}
+						if e.kind != 0 || int(e.explicit_index) != src.explicit || Stage(e.stage) != .CS {continue}
+						if int(e.ep) == max(src.ep, 0) {idx = i; break}
+						if !opts.cleanroom && e.ep == 0 {idx = i}
 					}
 				}
 			case .Template:
@@ -548,6 +552,7 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 					idx = find(&by_key, 1, .VS, src.ep, src.vt, -1, src.name)
 				}
 			case .Shared:
+				if named, ok := shared_by_hash[ms.hash]; ok {idx = named; break}
 				list := by_rmdf[src.name]
 				modules: map[int]bool
 				defer delete(modules)

@@ -26,6 +26,8 @@ int port_config_host_display_size(unsigned long *width, unsigned long *height);
 // Primary output's current physical size and highest whole Hz advertised at that size (zero if unknown).
 typedef struct { unsigned int width, height, hz; } port_display_mode;
 void port_config_host_display_mode(port_display_mode *mode);
+// Physical mode at game startup, oriented for landscape rendering. Zero when unavailable.
+int port_display_native_size(unsigned *width, unsigned *height);
 // Whether `path` is a file (not a folder).
 int port_config_host_file_exists(const char *path);
 // Whether `path` is absolute ("/..." on Linux; "C:\...", "\\server\..." or "\..." on Windows).

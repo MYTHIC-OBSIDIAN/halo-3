@@ -277,8 +277,8 @@ extern "C" bool gui_custom_bitmap_storage_load_chunk_into_widget(
                 (const char *)manager->buffer, manager->buffer_size, 'scnd', 1, _blf_file_authentication_none, (unsigned long *)&chunk_size);
 #if !defined(_XBOX) || defined(__clang__)
             // the chunk payload's size is big-endian file data, which a little-endian host must swap
-            const long chunk_data_size = chunk ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
-            if (chunk && chunk_size - 4 == chunk_data_size &&
+            const long chunk_data_size = (chunk && chunk_size > 4) ? (long)byte_swap_long((unsigned long)chunk->size) : 0;
+            if (chunk && chunk_size > 4 && chunk_data_size > 0 && chunk_size - 4 == chunk_data_size &&
                 gui_custom_bitmap_widget_load_bitmap_from_buffer(widget, use_compressed_format, chunk->data, chunk_data_size, aspect_index))
 #else
             if (chunk && chunk_size - 4 == chunk->size &&

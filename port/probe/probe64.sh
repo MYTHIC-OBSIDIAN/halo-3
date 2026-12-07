@@ -35,7 +35,7 @@ fi
 : > "$out/subst.txt"
 : > "$out/subst-raw.txt"
 o0=${PROBE_O0_UNITS:-}
-{ if [ "$has_ipc" = 1 ]; then printf 'blamlibxbox/%s.cpp\n' game cache_files game_state_xenon async_helpers; fi
+{ if [ "$has_ipc" = 1 ]; then printf 'blamlibxbox/%s.cpp\n' game cache_files async_helpers; fi
   [ -z "$o0" ] || grep -o "^build CMakeFiles/halo3_game.dir$repo/tu/[^:]*\.cpp\.o:" build.ninja \
     | sed "s|^build CMakeFiles/halo3_game.dir$repo/tu/||; s|\.o:\$||" | grep -E "$o0" || true; } | sort -u > "$out/units.txt"
 while IFS= read -r rel <&3; do
@@ -43,7 +43,7 @@ while IFS= read -r rel <&3; do
   src=$orig
   if [ "$has_ipc" = 1 ]; then
     case $rel in
-      blamlibxbox/game.cpp|blamlibxbox/cache_files.cpp|blamlibxbox/game_state_xenon.cpp|blamlibxbox/async_helpers.cpp) src=$ipc_src/${rel##*/} ;;
+      blamlibxbox/game.cpp|blamlibxbox/cache_files.cpp|blamlibxbox/async_helpers.cpp) src=$ipc_src/${rel##*/} ;;
     esac
   fi
   objrel=CMakeFiles/halo3_game.dir$repo/tu/$rel.o
@@ -98,7 +98,7 @@ compile_extra_one() {
   if [ ! "$obj" -nt "$src" ] || deps_stale "$obj" "$obj.d" ||
      [ "$(cat "$obj.defs" 2>/dev/null)" != "$extra_defs $extra_flags" ]; then
     echo "probe64: compile extra $name"
-    eval "clang++ --target=x86_64-linux-gnu $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' -MMD -MF '$obj.d' -c '$src' -o '$obj'"
+    eval "CCACHE_DISABLE=1 clang++ --target=x86_64-linux-gnu $extra_defines $extra_defs $extra_includes $extra_flags -include '$repo/port/sdk/runtime/port_abi.h' -iquote '$repo/port/sdk' --embed-dir='$probe' -MMD -MF '$obj.d' -c '$src' -o '$obj'"
     printf '%s\n' "$extra_defs $extra_flags" > "$obj.defs"
   fi
   if [ "$has_bitcode" = 0 ]; then
@@ -110,6 +110,9 @@ pids=()
 : > "$out/extra-raw.txt"
 for src in "$psrc"/extra/*.cpp; do
   [ -e "$src" ] || continue
+  if [ "$(basename "$src")" = "test_hooks_noop.cpp" ] && [ -f "$psrc/extra/sim_scenario.cpp" ] && [ -f "$psrc/extra/h3_test_ipc.cpp" ]; then
+    continue
+  fi
   compile_extra_one "$src" &
   pids+=($!)
   if [ "${#pids[@]}" -ge "$jobs" ]; then
@@ -139,9 +142,9 @@ if [ "$has_ipc" = 1 ]; then
   printf '%s\t%s\n' "$build/stage1/elf/${objrel#CMakeFiles/}" "$obj" >> "$out/subst.txt"
 
   obj=$ipc_src/server.o
-  if [ ! "$obj" -nt "$psrc/ipc/server.cpp" ] || deps_stale "$obj" "$obj.d"; then
+  if [ ! "$obj" -nt "$psrc/probe64.sh" ] || [ ! "$obj" -nt "$psrc/ipc/server.cpp" ] || deps_stale "$obj" "$obj.d"; then
     echo "probe64: compile ipc/server.cpp"
-    clang++ --target=x86_64-linux-gnu -std=c++17 -O2 -g -mstackrealign -MMD -MF "$obj.d" -c "$psrc/ipc/server.cpp" -o "$obj"
+    clang++ --target=x86_64-linux-gnu -std=c++17 -O2 -g -fPIC -mstackrealign -MMD -MF "$obj.d" -c "$psrc/ipc/server.cpp" -o "$obj"
   fi
   echo "$obj" >> "$out/extra.txt"
   echo "$obj" >> "$out/extra-raw.txt"
@@ -225,9 +228,11 @@ clang --target=x86_64-linux-gnu -c "$out/no_stubs.c" -I"$repo/port/sdk" -o "$out
 printf 'kind\tname\n' > "$out/stubs.tsv"
 
 # Direct 0-filler, 0-stub final link.
-clang++ --target=x86_64-linux-gnu -fuse-ld=lld -no-pie -o "$probe/halo3_probe" @"$objects" "$out/stubs.o" \
+clang++ --target=x86_64-linux-gnu -fuse-ld=lld -pie -o "$probe/halo3_probe" @"$objects" "$out/stubs.o" \
   "${stdcxx[@]}" -lpthread -lm -ldl \
   -Wl,--allow-multiple-definition,--no-dependent-libraries,--wrap=main,--build-id="${PROBE64_BUILD_ID:-sha1}" \
   "${lto_link_flags[@]}" -Wl,--version-script="$out/hide.ver" -Wl,-Map="$out/halo3.map" > "$out/link.log" 2>&1 \
   || { tail -40 "$out/link.log"; exit 1; }
+# The desktop prewarm probe and runtime both discover packaged keys beside the executable.
+install -m644 "$repo"/port/packaging/android/assets/*pipeline_keys.v2.*.bin "$probe/"
 echo "probe64: $probe/halo3_probe (0 fillers, 0 stubs)"

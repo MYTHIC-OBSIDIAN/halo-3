@@ -37,6 +37,21 @@ struct s_rasterizer_stipple_textures
 
 void rasterizer_stipple_initialize(void)
 {
+#ifdef HALO3_64BIT
+    // Xbox 360 writes the 8x8 stipple mask into stencil via a color alias of EDRAM depth/stencil (surface 8).
+    // On Vulkan PC surface 8 is a separate color image never copied to depth/stencil, and
+    // render_player_view_setup_albedo_targets immediately clears stencil anyway. Still apply the state resets that
+    // subsequent passes (such as render_decorators when motion blur is off) rely on.
+    if (c_rasterizer::g_device) {
+        if (c_rasterizer::g_current_alpha_blend_mode != 0) {
+            c_rasterizer::g_current_alpha_blend_mode = c_rasterizer::_alpha_blend_opaque;
+            c_rasterizer::g_device->SetRenderState(D3DRS_ALPHABLENDENABLE, 0);
+        }
+        c_rasterizer::set_stencil_mode(c_rasterizer::_stencil_mode_off);
+        c_rasterizer::g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 15);
+    }
+    return;
+#endif
     if (c_rasterizer::set_explicit_shaders(89, _vertex_type_screen, _transfer_vector_vertex_none, _entry_point_default)) {
         if (c_rasterizer::g_current_alpha_blend_mode != 0) {
             c_rasterizer::g_current_alpha_blend_mode = c_rasterizer::_alpha_blend_opaque;

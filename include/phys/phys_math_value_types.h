@@ -33,19 +33,31 @@ public:
     inline phys_simd_scalar() {}
     inline phys_simd_scalar(const __vector4 &x) : m_simd_scalar(x) {}
     inline phys_simd_scalar(const float &x) {
+#ifdef HALO3_64BIT
+        m_simd_scalar = port_vmx_splat_f32(x);
+#else
         m_simd_scalar = __lvlx(&x, 0);
         m_simd_scalar = __vspltw(m_simd_scalar, 0);
+#endif
     }
     inline void set(const __vector4 &x) { m_simd_scalar = x; }
     inline void set(const float &x) {
+#ifdef HALO3_64BIT
+        m_simd_scalar = port_vmx_splat_f32(x);
+#else
         m_simd_scalar = __lvlx(&x, 0);
         m_simd_scalar = __vspltw(m_simd_scalar, 0);
+#endif
     }
     __forceinline void set_zero() { m_simd_scalar = phys_simd_vec_0000; }
     inline operator float() const {
+#ifdef HALO3_64BIT
+        return port_vmx_get_f32_0(m_simd_scalar);
+#else
         float x;
         __stvewx(m_simd_scalar, &x, 0);
         return x;
+#endif
     }
     inline __vector4 &get_quad() { return m_simd_scalar; }
     inline const __vector4 &get_quad() const { return m_simd_scalar; }

@@ -59,6 +59,7 @@
 #include "objects/light_globals.h"
 #include "camera/director_globals_types.h"
 #include "camera/observer_globals_types.h"
+#include "camera/camera_script_globals_types.h"
 #include "cutscene/cinematic_globals_types.h"
 #include "cutscene/cinematic_new_globals_types.h"
 #include "camera/camera_effect_interpolation.h"
@@ -146,8 +147,17 @@ const long k_fp_node_capacity = 64;            // fpw_weapon::node_matrices
 const float k_teleport_distance = 10.0f;       // world units an object moves in one tick (300 / s): a jump, not motion
 const float k_camera_cut_distance = 4.0f;      // world units the camera moves in one tick: a cut
 const float k_camera_cut_cosine = 0.8660254f;  // a tick-driven camera turning more than 30 degrees in one tick: a cut
-const float k_cinematic_cut_distance = 100.0f; // within the same cinematic shot, allow fast swoops without dropping to 30 Hz
-const float k_cinematic_cut_cosine = 0.0f;     // allow fast pans up to 90 deg/tick within the same cinematic shot
+const float k_cinematic_cut_distance = 100.0f; // within a continuous cinematic swoop, allow fast motion without dropping to 30 Hz
+const float k_cinematic_cut_cosine = 0.9063078f; // cos(25 deg): even fast whip pans stay well below 25 deg/tick (750 deg/s)
+const float k_cinematic_first_tick_cut_distance = 4.0f; // first tick after a cut/reset has no velocity history
+const float k_cinematic_first_tick_cut_cosine = 0.9396926f; // cos(20 deg) on first tick after a cut/reset
+const float k_cinematic_fov_cut = 0.08f;       // ~4.6 deg instant FOV snap in one tick: a cut
+const float k_cinematic_pos_impulse_min = 0.4f; // minimum sudden position jump (wu) to flag an in-shot cut
+const float k_cinematic_pos_impulse_ratio = 3.0f; // acceleration spike vs previous tick speed
+const float k_cinematic_ang_impulse_min = 0.1047198f; // 6 deg minimum sudden turn to flag an in-shot cut
+const float k_cinematic_ang_impulse_ratio = 2.5f; // angular acceleration spike vs previous tick angular speed
+const float k_cinematic_fov_impulse_min = 0.035f; // ~2 deg minimum sudden FOV snap
+const float k_cinematic_fov_impulse_ratio = 2.5f; // FOV acceleration spike vs previous tick FOV step
 const long k_look_driven_ticks = 15;           // a camera stays look-driven this long after its last in-tick turn
 const long k_pass_driven_ticks = 2;            // an object or camera anchor stays pass-driven this long after it last
                                                // moved between two frames of one tick
@@ -191,8 +201,21 @@ struct s_fp_record {
 struct s_camera_record {
     bool valid;
     bool cinematic_active;
+    bool is_cut;                               // true when this tick cut from the previous tick (shot change or kinematic jump)
+    bool is_cinematic_cut;                     // true when this tick is a cinematic cut (also snaps objects/lights/antennas)
+    bool has_prev_step;                        // true when previous->this was continuous motion (populates prev_*_step)
     long cinematic_scene;
     long cinematic_shot;
+    unsigned short script_mode;
+    long track_tag;
+    long track_shot_index;
+    long track_frame;
+    long track_flag_index;
+    long track_target_name;
+    real_vector3d prev_pos_delta;
+    float prev_pos_step;
+    float prev_ang_step;
+    float prev_fov_step;
     real_point3d anchor;                       // camera_anchor: the tick-driven part of the observer's focus
     real_point3d position;
     real_vector3d forward, up;
@@ -1148,8 +1171,9 @@ bool vehicle_pitch_range_turn(long user, const s_tick_record *previous, const s_
 // are. A tick-driven camera (scripted, cinematic) is blended whole: position, orientation and field of view.
 // A camera whose anchor moved between two frames of a tick (a free camera, an observer transition, the main menu's
 // eased camera_set pans) is pass-driven: drawn as it is.
-void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *record, bool same_tick, long time, float t)
+bool record_and_blend_cameras(const s_tick_record *previous, s_tick_record *record, bool same_tick, long time, float t)
 {
+    bool cinematic_cut = false;
     s_player_globals *observer = g_observer_globals;
     for (long user = 0; user < 4; user++) {
         s_camera_record *seen = &record->cameras[user];
@@ -1168,24 +1192,130 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
             g_interpolation.look_driven_until[user] = time + k_look_driven_ticks;
         if (same_tick && seen->valid && anchor_moved(&seen->anchor, &anchor))
             g_interpolation.anchor_pass_driven_until[user] = time + k_pass_driven_ticks;
+        const s_camera_record *entry = &previous->cameras[user];
         if (!same_tick || !seen->valid) {
             const bool cin_active = (cinematic_globals != 0 && cinematic_globals->in_progress) &&
                                     (cinematic_new_globals != 0 && cinematic_new_globals->current_scene != -1);
+            const s_camera_script_globals *script = g_camera_script_globals;
             seen->valid = true;
             seen->cinematic_active = cin_active;
+            seen->is_cut = false;
+            seen->is_cinematic_cut = false;
+            seen->has_prev_step = false;
             seen->cinematic_scene = cin_active ? cinematic_new_globals->current_scene : -1;
             seen->cinematic_shot = cin_active ? cinematic_new_globals->current_shot : -1;
+            seen->script_mode = script != 0 ? script->mode : 0;
+            if (script != 0 && script->mode == 5) {
+                seen->track_tag = script->camera_track.tag;
+                seen->track_shot_index = script->camera_track.shot_index;
+                seen->track_frame = script->camera_track.frame;
+                seen->track_flag_index = script->camera_track.cutscene_flag_index;
+                seen->track_target_name = script->camera_track.target_name;
+            } else {
+                seen->track_tag = -1;
+                seen->track_shot_index = -1;
+                seen->track_frame = -1;
+                seen->track_flag_index = -1;
+                seen->track_target_name = -1;
+            }
+            seen->prev_pos_delta.i = seen->prev_pos_delta.j = seen->prev_pos_delta.k = 0.0f;
+            seen->prev_pos_step = 0.0f;
+            seen->prev_ang_step = 0.0f;
+            seen->prev_fov_step = 0.0f;
             seen->anchor = anchor;
             seen->position = result->position;
             seen->forward = result->forward;
             seen->up = result->up;
             seen->horizontal_field_of_view = result->horizontal_field_of_view;
             seen->vertical_field_of_view = result->vertical_field_of_view;
+
+            if (entry->valid) {
+                const bool same_track =
+                    entry->script_mode == seen->script_mode &&
+                    (seen->script_mode != 5 ||
+                     (entry->track_tag == seen->track_tag &&
+                      entry->track_shot_index == seen->track_shot_index &&
+                      entry->track_flag_index == seen->track_flag_index &&
+                      entry->track_target_name == seen->track_target_name &&
+                      seen->track_frame >= entry->track_frame &&
+                      seen->track_frame <= entry->track_frame + 4));
+                const bool same_cinematic_shot =
+                    entry->cinematic_active && seen->cinematic_active &&
+                    entry->cinematic_scene == seen->cinematic_scene &&
+                    entry->cinematic_shot == seen->cinematic_shot &&
+                    same_track;
+                const bool explicit_shot_cut =
+                    (entry->cinematic_active || seen->cinematic_active) && !same_cinematic_shot;
+
+                real_vector3d pos_delta;
+                pos_delta.i = seen->position.x - entry->position.x;
+                pos_delta.j = seen->position.y - entry->position.y;
+                pos_delta.k = seen->position.z - entry->position.z;
+                const float dist2 = pos_delta.i * pos_delta.i + pos_delta.j * pos_delta.j + pos_delta.k * pos_delta.k;
+                const float step_dist = dist2 > 0.0f ? square_root(dist2) : 0.0f;
+                const float fwd_cos = entry->forward.i * seen->forward.i + entry->forward.j * seen->forward.j +
+                                      entry->forward.k * seen->forward.k;
+                const float up_cos = entry->up.i * seen->up.i + entry->up.j * seen->up.j +
+                                     entry->up.k * seen->up.k;
+                const float fwd_ang = acosf(PIN(fwd_cos, -1.0f, 1.0f));
+                const float up_ang = acosf(PIN(up_cos, -1.0f, 1.0f));
+                const float step_ang = fwd_ang > up_ang ? fwd_ang : up_ang;
+                const float step_fov = fabsf(seen->horizontal_field_of_view - entry->horizontal_field_of_view);
+
+                bool kinematic_cut = false;
+                if (same_cinematic_shot) {
+                    const float cut_dist = entry->has_prev_step ? k_cinematic_cut_distance : k_cinematic_first_tick_cut_distance;
+                    const float cut_cos = entry->has_prev_step ? k_cinematic_cut_cosine : k_cinematic_first_tick_cut_cosine;
+                    if (dist2 > cut_dist * cut_dist || !(fwd_cos >= cut_cos) || !(up_cos >= cut_cos) ||
+                        step_fov > k_cinematic_fov_cut) {
+                        kinematic_cut = true;
+                    } else if (entry->has_prev_step) {
+                        const float ax = pos_delta.i - entry->prev_pos_delta.i;
+                        const float ay = pos_delta.j - entry->prev_pos_delta.j;
+                        const float az = pos_delta.k - entry->prev_pos_delta.k;
+                        const float accel_dist = square_root(ax * ax + ay * ay + az * az);
+                        const float pos_limit = k_cinematic_pos_impulse_ratio * entry->prev_pos_step;
+                        const float ang_accel = fabsf(step_ang - entry->prev_ang_step);
+                        const float ang_limit = k_cinematic_ang_impulse_ratio * entry->prev_ang_step;
+                        const float fov_accel = fabsf(step_fov - entry->prev_fov_step);
+                        const float fov_limit = k_cinematic_fov_impulse_ratio * entry->prev_fov_step;
+                        if ((step_dist > k_cinematic_pos_impulse_min &&
+                             accel_dist > (pos_limit > k_cinematic_pos_impulse_min ? pos_limit : k_cinematic_pos_impulse_min)) ||
+                            (step_ang > k_cinematic_ang_impulse_min &&
+                             ang_accel > (ang_limit > k_cinematic_ang_impulse_min ? ang_limit : k_cinematic_ang_impulse_min)) ||
+                            (step_fov > k_cinematic_fov_impulse_min &&
+                             fov_accel > (fov_limit > k_cinematic_fov_impulse_min ? fov_limit : k_cinematic_fov_impulse_min))) {
+                            kinematic_cut = true;
+                        }
+                    }
+                } else if (!explicit_shot_cut) {
+                    if (dist2 > k_camera_cut_distance * k_camera_cut_distance ||
+                        !(fwd_cos >= k_camera_cut_cosine) || !(up_cos >= k_camera_cut_cosine) ||
+                        step_fov > k_cinematic_fov_cut) {
+                        kinematic_cut = true;
+                    }
+                }
+
+                if (explicit_shot_cut || kinematic_cut) {
+                    seen->is_cut = true;
+                    seen->is_cinematic_cut = (entry->cinematic_active || seen->cinematic_active);
+                    seen->has_prev_step = false;
+                } else {
+                    seen->is_cut = false;
+                    seen->is_cinematic_cut = false;
+                    seen->has_prev_step = true;
+                    seen->prev_pos_delta = pos_delta;
+                    seen->prev_pos_step = step_dist;
+                    seen->prev_ang_step = step_ang;
+                    seen->prev_fov_step = step_fov;
+                }
+            }
         }
         seen->last_forward = result->forward;
         seen->last_up = result->up;
         seen->last_fov = result->horizontal_field_of_view;
-        const s_camera_record *entry = &previous->cameras[user];
+        if (user == 0 && seen->is_cinematic_cut)
+            cinematic_cut = true;
         if (t >= 1.0f || !entry->valid)
             continue;
         if (holds_until(g_interpolation.anchor_pass_driven_until[user], time, k_pass_driven_ticks))
@@ -1255,11 +1385,8 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
             continue;
         }
         // Tick-driven (scripted / cinematic) camera: blend position, orientation, and FOV.
-        // Within an active cinematic shot, use the engine's own scene/shot index to distinguish real shot cuts
-        // from fast swooping cameras (which routinely exceed 4 wu/tick).
-        const bool same_cinematic_shot = entry->cinematic_active && seen->cinematic_active &&
-                                         entry->cinematic_scene == seen->cinematic_scene &&
-                                         entry->cinematic_shot == seen->cinematic_shot;
+        // Shot/track switches and in-shot kinematic discontinuities snap cleanly instead of interpolating across cuts.
+        const bool same_cinematic_shot = entry->cinematic_active && seen->cinematic_active && !seen->is_cut;
 #if defined(HALO3_64BIT) && defined(__ELF__)
         const bool record_ipc = h3_ipc_active && user == 0 && (entry->cinematic_active || seen->cinematic_active);
         auto write_ipc = [&](bool cut_snap, bool dist_snap, bool blended, bool swoop, float step_dist, float step_cos) {
@@ -1283,15 +1410,13 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
             __atomic_store_n(&g_ipc_interp_telemetry.seq, seq + 2u, __ATOMIC_RELEASE);
         };
 #endif
-        if ((entry->cinematic_active || seen->cinematic_active) && !same_cinematic_shot) {
+        if (seen->is_cut) {
 #if defined(HALO3_64BIT) && defined(__ELF__)
             if (record_ipc)
                 write_ipc(true, false, false, false, 0.0f, 1.0f);
 #endif
-            continue; // cinematic started, ended, or cut to a different shot
+            continue; // cinematic shot/track switch or hard camera cut: snap cleanly to the new pose
         }
-        const float cut_distance = same_cinematic_shot ? k_cinematic_cut_distance : k_camera_cut_distance;
-        const float cut_cosine = same_cinematic_shot ? k_cinematic_cut_cosine : k_camera_cut_cosine;
         const float dist2 = distance_squared(&entry->position, &seen->position);
         const float step_dist = dist2 > 0.0f ? square_root(dist2) : 0.0f;
         const bool turned = memcmp(&entry->forward, &seen->forward, sizeof(seen->forward)) != 0 ||
@@ -1299,13 +1424,6 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
                             entry->horizontal_field_of_view != seen->horizontal_field_of_view;
         const float cosine = entry->forward.i * seen->forward.i + entry->forward.j * seen->forward.j +
                              entry->forward.k * seen->forward.k;
-        if (dist2 > cut_distance * cut_distance || (turned && !(cosine >= cut_cosine))) {
-#if defined(HALO3_64BIT) && defined(__ELF__)
-            if (record_ipc)
-                write_ipc(false, true, false, false, step_dist, turned ? cosine : 1.0f);
-#endif
-            continue; // a tick-driven camera moved or turned past the cut threshold in one tick: a cut
-        }
         if (turned) {
             real_vector3d forward, up;
             if (unit_vector_blend(&entry->forward, &seen->forward, t, &forward) &&
@@ -1342,6 +1460,7 @@ void record_and_blend_cameras(const s_tick_record *previous, s_tick_record *reco
         }
 #endif
     }
+    return cinematic_cut;
 }
 
 // Each user's camera position as published, before record_and_blend_cameras moves it.
@@ -1704,10 +1823,10 @@ void render_interpolation_apply()
     }
     real_point3d published_cameras[4];
     published_camera_positions(published_cameras);
-    record_and_blend_cameras(previous, record, same_tick, time, t);
+    const bool cinematic_cut = record_and_blend_cameras(previous, record, same_tick, time, t);
     record_camera_offsets(record, published_cameras);
     s_blend_counts counts = { 0, 0, 0, 0, 0 };
-    if (t < 1.0f) {
+    if (t < 1.0f && !cinematic_cut) {
         blend_objects(previous, record, same_tick, time, t, &counts);
         blend_lights(previous, t);
         blend_first_person(previous, t, &counts);

@@ -29,6 +29,7 @@ import "core:sync"
 CAS_VERSION :: "shaderpack-cas 1"
 
 MAIN_SOURCE :: #load("main.odin", string)
+FETCH_SOURCE :: #load("fetch.odin", string) + #load("../xenos_spirv/spirv.odin", string) + #load("../xenos_spirv/pwl.odin", string)
 SPIRV_SOURCE :: #load("spirv.odin", string)
 CAS_BEGIN_MARK :: "// ---- compile cache: begin"
 CAS_END_MARK :: "// ---- compile cache: end"
@@ -92,14 +93,7 @@ cas_init :: proc(dir, hlsl: string) {
 		sub := fmt.tprintf("%s/%02x", dir, i)
 		if !os.exists(sub) {_ = os.make_directory(sub)}
 	}
-	entries, lerr := os.read_directory_by_path(hlsl, -1, context.allocator)
-	if lerr != nil {fail("cannot list %s", hlsl)}
-	for e in entries {
-		text, err := os.read_entire_file(strings.concatenate({hlsl, "/", e.name}, context.temp_allocator), context.allocator)
-		if err != nil {continue} // a directory or a dangling link: no #include can reach it
-		cas.sources[strings.clone(e.name)] = Cas_Source{hash = xxhash.XXH3_128(text), includes = cas_scan_includes(string(text))}
-		delete(text)
-	}
+	cas_read_sources(hlsl, "")
 	b: [dynamic]u8
 	add :: proc(b: ^[dynamic]u8, s: string) {
 		n := u32(len(s))
@@ -110,10 +104,31 @@ cas_init :: proc(dir, hlsl: string) {
 	add(&b, BUILDER_VERSION)
 	add(&b, cas_generator_source())
 	add(&b, SPIRV_SOURCE)
+	if opts.cleanroom {
+		add(&b, #load("cleanroom.odin", string))
+		add(&b, #load("alpha_test.odin", string))
+		add(&b, FETCH_SOURCE)
+	}
 	add(&b, cas_tool_version(opts.dxc))
 	add(&b, cas_tool_version("spirv-val"))
 	cas.base = b[:]
 	fmt.printfln("shaderpack: compile cache %s (%d tree files hashed)", dir, len(cas.sources))
+}
+
+cas_read_sources :: proc(hlsl, prefix: string) {
+	entries, lerr := os.read_directory_by_path(fmt.tprintf("%s/%s", hlsl, prefix), -1, context.allocator)
+	if lerr != nil {fail("cannot list %s", hlsl)}
+	for e in entries {
+		name := strings.concatenate({prefix, e.name})
+		if e.type == .Directory {
+			if opts.cleanroom {cas_read_sources(hlsl, strings.concatenate({name, "/"}))}
+			continue
+		}
+		text, err := os.read_entire_file(strings.concatenate({hlsl, "/", name}, context.temp_allocator), context.allocator)
+		if err != nil {continue} // a directory or a dangling link: no #include can reach it
+		cas.sources[name] = Cas_Source{hash = xxhash.XXH3_128(text), includes = cas_scan_includes(string(text))}
+		delete(text)
+	}
 }
 
 // the job's key; defs are its DXC defines, wrapper its g.hlsl
@@ -140,7 +155,14 @@ cas_job_key :: proc(j: ^Job, wrapper: string, defs: []string) -> string {
 		if name in seen {continue}
 		seen[name] = true
 		if src, ok := cas.sources[name]; ok {
-			for inc in src.includes {if !(inc in seen) {append(&stack, inc)}}
+			for inc in src.includes {
+				child := inc
+				if slash := strings.last_index_byte(name, '/'); slash >= 0 {
+					relative, _ := os.clean_path(strings.concatenate({name[:slash+1], inc}, context.temp_allocator), context.temp_allocator)
+					if relative in cas.sources {child = relative}
+				}
+				if !(child in seen) {append(&stack, child)}
+			}
 		}
 	}
 	names := make([dynamic]string, context.temp_allocator)

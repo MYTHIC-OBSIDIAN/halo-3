@@ -24,6 +24,20 @@
 #include "tag_files/string_ids.h"
 
 #include "interface/gui_screens/alpha/gui_screen_alpha_motd.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_release_notes.h"
+#include "port_start_menu_settings.h"
+#include "interface/user_interface_memory.h"
+#include "interface/user_interface_shared_globals.h"
+#include "interface/group_widget_definition.h"
+#include "interface/text_widget_definition.h"
+#include "interface/bitmap_widget_definition.h"
+#include "interface/gui_custom_bitmap_widget.h"
+#include "tag_files/tag_groups.h"
+#include <new>
+#include <string.h>
+extern const s_tag_block *port_get_screen_widget_groups(long name);
+#endif
 
 
 // @address 0x4d66d8 ?start_timeout@c_gui_screen_alpha_legal@@QAAXXZ
@@ -110,11 +124,293 @@ static __forceinline void gui_screen_alpha_motd_ascii_to_wchar(const char *sourc
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+struct s_screen_widget_definition
+{
+    s_core_widget_definition core;
+    s_gui_tag_reference string_list;
+    s_gui_tag_reference parent_screen;
+    long initial_button_key_name;
+    s_tag_block datasources, groups, button_keys;
+    s_gui_tag_reference sound_overrides;
+    char script_name[32];
+    short script_index;
+};
+
+namespace {
+
+struct s_motd_procedural_def
+{
+    s_screen_widget_definition screen;
+    s_group_widget_block group;
+    s_text_widget_block texts[12];
+    s_bitmap_widget_block bitmaps[13];
+};
+
+static const s_bitmap_widget_block *motd_donor_bitmap(long screen_name, long group_index, long bitmap_index)
+{
+    const s_tag_block *groups = port_get_screen_widget_groups(screen_name);
+    if (!groups || group_index < 0 || group_index >= groups->count)
+        return 0;
+    const s_group_widget_block *gblock = &((const s_group_widget_block *)(void *)groups->address)[group_index];
+    const s_group_widget_definition *gdef = &gblock->definition;
+    if (gdef->bitmap_widgets.count == 0 && gblock->group_widget_template.index != NONE)
+        gdef = TAG_GET('grup', s_group_widget_definition, gblock->group_widget_template.index);
+    if (!gdef || bitmap_index < 0 || bitmap_index >= gdef->bitmap_widgets.count)
+        return 0;
+    return &((const s_bitmap_widget_block *)(void *)gdef->bitmap_widgets.address)[bitmap_index];
+}
+
+static long motd_text_color_name(long index)
+{
+    const s_user_interface_shared_globals *shared = user_interface_shared_tag_globals_try_and_get();
+    if (shared && index >= 0 && index < shared->text_colors.count())
+        return shared->text_colors[index].name;
+    return NONE;
+}
+
+static void motd_init_text(s_text_widget_block *dst, long flags, long name, short layer,
+    short left, short top, short right, short bottom, long color_index, short font,
+    const s_gui_tag_reference *anim)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->text_widget_template.group = 'txt3';
+    dst->text_widget_template.index = NONE;
+    dst->definition.core.flags = flags;
+    dst->definition.core.name = name;
+    dst->definition.core.font = layer;
+    dst->definition.core.bounds[0].top = top;
+    dst->definition.core.bounds[0].left = left;
+    dst->definition.core.bounds[0].bottom = bottom;
+    dst->definition.core.bounds[0].right = right;
+    dst->definition.core.bounds[1] = dst->definition.core.bounds[0];
+    if (anim)
+        dst->definition.core.animation = *anim;
+    else {
+        dst->definition.core.animation.group = 'wacd';
+        dst->definition.core.animation.index = NONE;
+    }
+    dst->definition.string_id = NONE;
+    dst->definition.string_list = NONE;
+    dst->definition.color_name = motd_text_color_name(color_index);
+    dst->definition.font = font;
+}
+
+static void motd_init_bitmap(s_bitmap_widget_block *dst, const s_bitmap_widget_block *donor,
+    const s_gui_tag_reference *anim_override, long flags, long name, short layer,
+    short left, short top, short right, short bottom, unsigned short blend)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->bitmap_widget_template.group = 'bmp3';
+    dst->bitmap_widget_template.index = NONE;
+    dst->definition.core.animation.group = 'wacd';
+    dst->definition.core.animation.index = NONE;
+    dst->definition.bitmap.group = 'bitm';
+    dst->definition.bitmap.index = NONE;
+    dst->definition.shader.group_tag = 'shad';
+    dst->definition.shader.index = NONE;
+    if (donor) {
+        dst->bitmap_widget_template = donor->bitmap_widget_template;
+        dst->definition.core.animation = donor->definition.core.animation;
+        dst->definition.bitmap = donor->definition.bitmap;
+        dst->definition.shader = donor->definition.shader;
+        if (dst->definition.bitmap.index == NONE && donor->bitmap_widget_template.index != NONE) {
+            const s_bitmap_widget_definition *tpl = TAG_GET('bmp3', s_bitmap_widget_definition, donor->bitmap_widget_template.index);
+            if (tpl) {
+                dst->definition.bitmap = tpl->bitmap;
+                if (dst->definition.core.animation.index == NONE)
+                    dst->definition.core.animation = tpl->core.animation;
+                dst->bitmap_widget_template.index = NONE;
+            }
+        }
+    }
+    if (anim_override)
+        dst->definition.core.animation = *anim_override;
+    dst->definition.core.flags = flags;
+    dst->definition.core.name = name;
+    dst->definition.core.font = layer;
+    dst->definition.core.bounds[0].top = top;
+    dst->definition.core.bounds[0].left = left;
+    dst->definition.core.bounds[0].bottom = bottom;
+    dst->definition.core.bounds[0].right = right;
+    dst->definition.core.bounds[1] = dst->definition.core.bounds[0];
+    dst->definition.blend_method = blend;
+}
+
+} // namespace
+
+// Bungie's procedural Halo 3 TU2 motd_popup screen (ported from Halo 3: ODST Disc 2 default.pe 0x825099c0):
+// borrows native mainmenu.map bitmaps and animations from existing screens so it renders with genuine Halo 3 chrome.
+void c_gui_screen_alpha_motd::reload_assets()
+{
+    delete_all_children();
+    memset(&m_core_definition, 0, sizeof(m_core_definition));
+    m_core_definition.name = _string_id_alpha_motd;
+    m_core_definition.animation_definition_index = NONE;
+    m_core_definition.string_list_index = NONE;
+    m_core_definition.initial_button_key_name = NONE;
+    m_core_definition.sound_override_index = NONE;
+    m_core_definition.script_index = NONE;
+    clear_display_groups();
+
+    static union {
+        unsigned long long align;
+        unsigned char bytes[sizeof(s_motd_procedural_def)];
+    } s_def_storage;
+    s_motd_procedural_def *def = (s_motd_procedural_def *)s_def_storage.bytes;
+    memset(def, 0, sizeof(*def));
+
+    // Screen definition (widescreen -640..640 x -360..360, flags = 8).
+    def->screen.core.flags = 8;
+    def->screen.core.name = _string_id_alpha_motd;
+    def->screen.core.bounds[0].top = -360;
+    def->screen.core.bounds[0].left = -640;
+    def->screen.core.bounds[0].bottom = 360;
+    def->screen.core.bounds[0].right = 640;
+    def->screen.core.bounds[1].top = -267;
+    def->screen.core.bounds[1].left = -449;
+    def->screen.core.bounds[1].bottom = 0;
+    def->screen.core.bounds[1].right = 348;
+    def->screen.core.animation.group = 'wacd';
+    def->screen.core.animation.index = NONE;
+    def->screen.string_list.group = 'unic';
+    def->screen.string_list.index = NONE;
+    def->screen.parent_screen.group = 'scn3';
+    def->screen.parent_screen.index = NONE;
+    def->screen.initial_button_key_name = NONE;
+    def->screen.sound_overrides.group = 'uise';
+    def->screen.sound_overrides.index = NONE;
+    def->screen.groups.count = 1;
+    def->screen.groups.address = &def->group;
+
+    // Group 0 (flags = 0: loaded automatically on initialization; bit 8 suppresses auto-load).
+    def->group.group_widget_template.group_tag = 'grup';
+    def->group.group_widget_template.index = NONE;
+    def->group.definition.core.flags = 0;
+    def->group.definition.core.animation.group = 'wacd';
+    def->group.definition.core.animation.index = NONE;
+    const long note_count_raw = (long)(sizeof(k_port_release_notes) / sizeof(k_port_release_notes[0]));
+    const long note_count = note_count_raw > 4 ? 4 : note_count_raw;
+
+    def->group.definition.text_widgets.count = 4 + note_count * 2;
+    def->group.definition.text_widgets.address = def->texts;
+    def->group.definition.bitmap_widgets.count = 13;
+    def->group.definition.bitmap_widgets.address = def->bitmaps;
+
+    const s_bitmap_widget_block *start_bmp0 = motd_donor_bitmap(_start_menu_string_start_menu, 0, 0);
+    const s_bitmap_widget_block *start_bmp1 = motd_donor_bitmap(_start_menu_string_start_menu, 0, 1);
+    const s_bitmap_widget_block *start_bmp2 = motd_donor_bitmap(_start_menu_string_start_menu, 0, 2);
+    const s_gui_tag_reference *fade_anim = start_bmp0 ? &start_bmp0->definition.core.animation : 0;
+
+    // 4 fixed text widgets (title, subtitle, continue prompt, wait prompt) + per-section bold heading & body widgets.
+    motd_init_text(&def->texts[0], 0x48, _string_id_title,          20, 249,  98, 1060, 200, 3, 2, fade_anim);
+    motd_init_text(&def->texts[1], 0x48, _start_menu_string_header, 20, 529, 165, 1015, 228, 3, 4, fade_anim);
+    motd_init_text(&def->texts[2], 0x10, 0x10048,                   20, 529, 613, 1025, 645, 3, 1, fade_anim);
+    motd_init_text(&def->texts[3], 0x10, 0x105a9,                   20, 529, 613, 1025, 645, 3, 1, fade_anim);
+    for (long i = 0; i < note_count; ++i) {
+        const short y = (short)(214 + i * 90);
+        motd_init_text(&def->texts[4 + i * 2],     0x48,   0x7f010000 + i, 20, 529, y,            1085, (short)(y + 24), 3, 1, fade_anim);
+        motd_init_text(&def->texts[4 + i * 2 + 1], 0x4008, 0x7f010100 + i, 20, 529, (short)(y + 21), 1085, (short)(y + 84), 2, 1, fade_anim);
+    }
+
+    // 10 native mainmenu.map bitmap widgets + additive Forerunner Terminal schematic slot (270x273, 1:1 aspect).
+    def->group.definition.bitmap_widgets.count = 10;
+    motd_init_bitmap(&def->bitmaps[0],  start_bmp0, 0, 0x08, 0, -5, 203, 140, 1220, 643, 3);
+    motd_init_bitmap(&def->bitmaps[1],  0, fade_anim, 0x00, 0x10325, 2, 228, 236, 498, 509, 1);
+    motd_init_bitmap(&def->bitmaps[2],  start_bmp2, 0, 0x08, 0, -22, -180, -64, 1250, 1000, 3);
+    motd_init_bitmap(&def->bitmaps[3],  start_bmp2, 0, 0x18, 0, -23, -180, -64, 1250, 1000, 3);
+    motd_init_bitmap(&def->bitmaps[4],  start_bmp2, 0, 0x18, 0, 5, 511, 160, 1220, 586, 3);
+    motd_init_bitmap(&def->bitmaps[5],  motd_donor_bitmap(_string_id_game_options, 0, 5), 0, 0x08, 0, 7, 511, 160, 1220, 586, 3);
+    motd_init_bitmap(&def->bitmaps[6],  start_bmp1, 0, 0x08, 0, 8, 203, 86, 1220, 140, 3);
+    motd_init_bitmap(&def->bitmaps[7],  motd_donor_bitmap(_string_id_pregame_switch_lobby, 0, 0), 0, 0x08, 0, 8, 511, 160, 1220, 161, 3);
+    motd_init_bitmap(&def->bitmaps[8],  motd_donor_bitmap(_string_id_pregame_switch_lobby, 0, 0), 0, 0x08, 0, 8, 511, 197, 1220, 198, 3);
+    motd_init_bitmap(&def->bitmaps[9],  motd_donor_bitmap(_start_menu_string_start_menu_hq, 1, 1), 0, 0x08, 0, 8, 511, 161, 1220, 197, 3);
+
+    add_definition_fields(&def->screen, false);
+    m_name = _string_id_alpha_motd;
+    create_and_add_child_widgets_from_definition(&m_core_definition);
+}
+
+c_gui_bitmap_widget *c_gui_screen_alpha_motd::create_bitmap_widget(const s_runtime_bitmap_widget_definition *definition)
+{
+    if (definition && definition->name == 0x10325) {
+        void *memory = user_interface_malloc_tracked(sizeof(c_gui_custom_bitmap_widget), 0, 0);
+        if (memory)
+            return new (memory) c_gui_custom_bitmap_widget();
+        return 0;
+    }
+    return c_gui_screen_widget::create_bitmap_widget(definition);
+}
+#endif
+
 // @address 0x4d6950 ?post_initialize@c_gui_screen_alpha_motd@@UAAXXZ
 void c_gui_screen_alpha_motd::post_initialize()
 {
     c_gui_screen_widget::post_initialize();
 
+#if !defined(_XBOX) || defined(__clang__)
+    if (c_gui_text_widget *title = get_child_text_widget(_string_id_title)) {
+        wchar_t buf[256];
+        gui_screen_alpha_motd_ascii_to_wchar(PORT_RELEASE_MOTD_HEADER, buf, 256);
+        title->set_text(buf);
+    }
+    if (c_gui_text_widget *header = get_child_text_widget(_start_menu_string_header)) {
+        wchar_t buf[256];
+        gui_screen_alpha_motd_ascii_to_wchar(PORT_RELEASE_MOTD_SUBTITLE, buf, 256);
+        header->set_text(buf);
+    }
+    const long note_count_raw = (long)(sizeof(k_port_release_notes) / sizeof(k_port_release_notes[0]));
+    const long note_count = note_count_raw > 4 ? 4 : note_count_raw;
+    for (long i = 0; i < note_count; ++i) {
+        if (c_gui_text_widget *heading = get_child_text_widget(0x7f010000 + i)) {
+            char upper[256];
+            long p = 0;
+            const char *h = k_port_release_notes[i].heading;
+            while (*h && p + 1 < (long)sizeof(upper)) {
+                char c = *h++;
+                if (c >= 'a' && c <= 'z')
+                    c = (char)(c - 'a' + 'A');
+                upper[p++] = c;
+            }
+            upper[p] = 0;
+            wchar_t wbuf[256];
+            gui_screen_alpha_motd_ascii_to_wchar(upper, wbuf, 256);
+            heading->set_text(wbuf);
+        }
+        if (c_gui_text_widget *detail = get_child_text_widget(0x7f010100 + i)) {
+            wchar_t wbuf[512];
+            gui_screen_alpha_motd_ascii_to_wchar(k_port_release_notes[i].detail, wbuf, 512);
+            detail->set_text(wbuf);
+        }
+    }
+    if (c_gui_text_widget *ok = get_child_text_widget(0x10048)) {
+        const wchar_t prompt[] = { 0xE100, L' ', L'C', L'o', L'n', L't', L'i', L'n', L'u', L'e', 0 };
+        ok->set_text(prompt);
+    }
+    if (c_gui_widget *wait = get_child_widget(_gui_text_widget, 0x105a9))
+        wait->set_visible(false);
+    if (c_gui_widget *art = get_child_widget(_gui_bitmap_widget, 0x10325)) {
+        // term_5.blf is 67 KB and exceeds c_gui_custom_bitmap_widget's 48 KB (0xc000) async read buffer.
+        static const char *const k_motd_terminal_art[7] = {
+            "d:\\maps\\images\\term_1.blf",
+            "d:\\maps\\images\\term_2.blf",
+            "d:\\maps\\images\\term_3.blf",
+            "d:\\maps\\images\\term_4.blf",
+            "d:\\maps\\images\\term_6.blf",
+            "d:\\maps\\images\\term_7.blf",
+            "d:\\maps\\images\\term_8.blf",
+        };
+        unsigned long tick = GetTickCount();
+        long idx = (long)((tick ^ (tick >> 5) ^ (tick >> 11)) % 7);
+        c_gui_custom_bitmap_widget *custom = (c_gui_custom_bitmap_widget *)art;
+        strncpy(custom->m_map_image, k_motd_terminal_art[idx], sizeof(custom->m_map_image) - 1);
+        custom->m_map_image[sizeof(custom->m_map_image) - 1] = 0;
+        custom->m_loading = false;
+        custom->m_task_id = 0;
+        art->set_visible(true);
+    }
+    m_text_length = (long)GetTickCount();
+#else
     c_gui_text_widget *text_widget = get_child_text_widget(0x10005);
     if (text_widget != 0) {
         wchar_t text[4096];
@@ -124,16 +420,27 @@ void c_gui_screen_alpha_motd::post_initialize()
         gui_screen_alpha_motd_ascii_to_wchar(m_text, text, 4096);
         text_widget->set_text(text);
     }
+#endif
 }
 
 // @address 0x4d6a38 ?handle_controller_input_message@c_gui_screen_alpha_motd@@UAA_NPBVc_controller_input_message@@@Z
 bool c_gui_screen_alpha_motd::handle_controller_input_message(const c_controller_input_message *message)
 {
     bool handled = false;
+#if !defined(_XBOX) || defined(__clang__)
+    if (message->get_event_type() == _event_type_button_press && (unsigned long)message->get_component() < 2) {
+        if ((unsigned long)(GetTickCount() - (unsigned long)m_text_length) >= 1500ul) {
+            port_release_toast_mark_seen();
+            transition_out_with_transition_type(0, _screen_transition_normal);
+        }
+        handled = true;
+    }
+#else
     if (message->get_event_type() == _event_type_button_press && message->get_component() == 0) {
         transition_out_with_transition_type(0, _screen_transition_normal);
         handled = true;
     }
+#endif
     if (!handled)
         handled = c_gui_screen_widget::handle_controller_input_message(message);
     return handled;

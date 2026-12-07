@@ -50,6 +50,9 @@
 #include "rasterizer/rasterizer_dynamic_render_target_types.h"
 #include "memory/data_typed_access.h"
 #include "math/color_math.h"
+#if !defined(_XBOX) || defined(__clang__)
+#include "port_cui_canvas.h"
+#endif
 #include "interface/c_gui_list_item_widget.h"
 #if !defined(_XBOX) || defined(__clang__)
 #include "../../port/probe/extra/hd_text_atlas.h"
@@ -586,27 +589,19 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
     {
         gui_real_rectangle2d effective_bounds = render_data->projected_bounds;
 #if !defined(_XBOX) || defined(__clang__)
-        // PC custom resolutions (16:9 vs authored 1152x640 = 1.8:1, or 21:9 ultrawide):
-        // The 1152x640 authored UI canvas is centered inside the window, leaving ~13px uncovered
-        // strips at top/bottom on 16:9 (or left/right on 21:9). Snap edge-anchored UI panels and
-        // full-screen backdrops/blurs that already sit flush against the authored canvas boundary
-        // to the true window edge so menus (like the Main Menu panel) never float above the bottom.
+        const port_cui_canvas canvas(*window_bounds);
+        bool full_bleed = false;
         {
             const float win_w = (float)(window_bounds->x1 - window_bounds->x0);
             const float win_h = (float)(window_bounds->y1 - window_bounds->y0);
-            const real_vector2d ui_scale_vec = c_gui_bitmap_widget_authoring_to_target_dimensions_scaling();
-            const float ui_scale = ui_scale_vec.i > 0.0f ? ui_scale_vec.i : 1.0f;
-            const point2d authoring_dims = k_authored_ui_dimensions[interface_get_closest_authored_ui_aspect_ratio()];
-            const float canvas_w = (float)authoring_dims.x * ui_scale;
-            const float canvas_h = (float)authoring_dims.y * ui_scale;
-            const float canvas_y0 = (win_h - canvas_h) * 0.5f;
-            const float canvas_y1 = (win_h + canvas_h) * 0.5f;
-            const float tol = 12.0f * ui_scale;
+            const float canvas_y0 = canvas.top;
+            const float canvas_y1 = canvas.top + canvas.height;
+            const float tol = 12.0f * canvas.scale;
             const real_point2d *p = effective_bounds.points;
             const bool axis_aligned =
                 fabsf(p[0].y - p[2].y) < 2.0f && fabsf(p[1].y - p[3].y) < 2.0f &&
                 fabsf(p[0].x - p[1].x) < 2.0f && fabsf(p[2].x - p[3].x) < 2.0f;
-            if (axis_aligned && height >= 8.0f * ui_scale)
+            if (axis_aligned && height >= 8.0f * canvas.scale)
             {
                 if (canvas_y0 > 0.5f && p[0].y > 0.0f && p[0].y <= canvas_y0 + tol)
                 {
@@ -618,9 +613,14 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
                     effective_bounds.points[1].y = win_h;
                     effective_bounds.points[3].y = win_h;
                 }
-                if (win_h >= canvas_h - tol && height >= canvas_h - tol &&
-                    win_w >= canvas_w - tol && width >= canvas_w - tol)
+                // Full-size quads also occur in sliding panes. Extend a backdrop
+                // into the wings only while its projected quad covers the canvas.
+                if (win_h >= canvas.height - tol && height >= canvas.height - tol &&
+                    win_w >= canvas.width - tol && width >= canvas.width - tol &&
+                    (canvas.left < 0.5f || (p[0].x <= canvas.left + tol && p[2].x >= canvas.left + canvas.width - tol &&
+                                           p[0].y <= canvas_y0 + tol && p[1].y >= canvas_y1 - tol)))
                 {
+                    full_bleed = true;
                     const float x0 = p[0].x < 0.0f ? p[0].x : 0.0f;
                     const float x1 = p[2].x > win_w ? p[2].x : win_w;
                     effective_bounds.points[0].x = x0;
@@ -806,6 +806,11 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             }
             parameters.alpha_blend_mode = (short)PIN(render_data->blend_method, 0, 12);
             parameters.explicit_shader_index = shader_index;
+#if !defined(_XBOX) || defined(__clang__)
+            // Blur generation above uses the full render target. Only its
+            // compositing quad (also used for model previews) is a CUI draw.
+            port_cui_widget_scissor scissor(*window_bounds, canvas, full_bleed);
+#endif
             rasterizer_draw_dynamic_screen_quad(&parameters, vertices);
             c_rasterizer::clear_sampler_textures(sampler_mask);
         }

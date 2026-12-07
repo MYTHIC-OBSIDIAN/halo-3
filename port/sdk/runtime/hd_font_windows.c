@@ -149,7 +149,7 @@ static struct {
 } g_font;
 
 static const unsigned short *const family_names[PORT_HD_FONT_FAMILY_COUNT] = {
-    L"Halo 3 Display", L"Halo 3 Body"
+    L"Halo 3 Conduit", L"Halo 3 TV Nord"
 };
 
 static int try_load_font_file(const unsigned short *path)
@@ -173,7 +173,7 @@ static int try_load_env_font(const unsigned short *var)
 
 static int load_bundled_font(e_port_hd_font_family family)
 {
-    if (family == PORT_HD_FONT_DISPLAY &&
+    if (family == PORT_HD_FONT_CONDUIT &&
         (try_load_env_font(L"HALO3_HD_FONT") || try_load_env_font(L"HALO3_GUIDE_FONT")))
         return 1;
 

@@ -15,6 +15,7 @@
 #include <string.h>
 #include "d3dx_decode.h"
 #include "d3dx_encode.h"
+#include "vulkan_device.h"
 #include "../runtime/port_runtime.h"
 
 namespace {
@@ -577,6 +578,9 @@ HRESULT WINAPI D3DXLoadSurfaceFromFileInMemory(LPDIRECT3DSURFACE9 pDestSurface, 
             }
         }
     }
+    if ((pDestSurface->Common & D3DCOMMON_SURFACE_FROM_TEXTURE) != 0 && pDestSurface->Parent != 0 &&
+        port_vulkan_device_active_fast())
+        port_vk_texture_written(pDestSurface->Parent);
     free(image);
     return S_OK;
 }

@@ -8,8 +8,10 @@
 // Writing it (port_config_save) keeps the file as the player left it, comments and unknown keys included: each
 // setting's line gets the new value where it is, a setting the file lacks is added at the end of its section (a
 // section it lacks at the end of the file), and a new file has every setting under a comment saying what it does.
+#include "port_cpu.h"
 #include "port_config.h"
 #include "config_host.h"
+#include "resolution_presets.h"
 #include "port_runtime.h"
 #include "../kernel/storage.h"
 #include "../kernel/storage_host.h"
@@ -55,10 +57,16 @@ enum { k_section_display, k_section_audio, k_section_network, k_section_paths, k
 
 static const char *const k_sections[k_section_count] = { "display", "audio", "network", "paths", "input", "bindings" };
 static const char *const k_window_modes[] = { "windowed", "borderless", "fullscreen", 0 };
+static const char *const k_aspect_ratios[] = { "auto", "16:9", "16:10", "21:9", 0 };
 static const char *const k_vsync_modes[] = { "auto", "1", "0", 0 };
-static const char *const k_renderers[] = { "auto", "vulkan", "d3d12", 0 };
+#ifdef __APPLE__
+static const char *const k_renderers[] = { "auto", "vulkan", "metal", 0 };
+#else
+static const char *const k_renderers[] = { "auto", "vulkan", 0 };
+#endif
 static const char *const k_draw_distances[] = { "1", "2", "4", 0 };
 static const char *const k_anisotropies[] = { "0", "4", "8", "16", 0 };
+static const char *const k_antialiasings[] = { "off", "fxaa", "smaa", 0 };
 static const char *const k_shadow_resolutions[] = { "512", "1024", "2048", 0 };
 static const char *const k_kbm_presets[] = { "modern", "classic", 0 }; // port_kbm_preset's order
 
@@ -75,6 +83,8 @@ typedef struct {
 static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "window_mode", "HALO3_WINDOW_MODE", k_kind_choice, 1, 0, 0, k_window_modes, "fullscreen",
       "windowed, borderless (no frame, filling the screen's work area) or fullscreen" },
+    { k_section_display, "aspect_ratio", "HALO3_ASPECT_RATIO", k_kind_choice, 1, 0, 0, k_aspect_ratios, "auto",
+      "auto (match your display), 16:9, 16:10, or 21:9 (ultrawide)" },
     { k_section_display, "resolution", "HALO3_RESOLUTION", k_kind_resolution, 1, 0, 0, 0, "display",
       "display (the size your display shows), native (the game's own 1152x640, shown 16:9; res_scale applies)\n"
       "or the size the game renders at: 1280x720, 1920x1080, 2560x1440, 3840x2160, ultrawide 2560x1080 or\n"
@@ -86,15 +96,22 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_display, "vsync", "HALO3_VSYNC", k_kind_choice, 1, 0, 0, k_vsync_modes, "1",
       "vertical sync: 1 (on), 0 (off) or auto (on at 30 frames a second, off above)" },
     { k_section_display, "renderer", "HALO3_RENDERER", k_kind_choice, 0, 0, 0, k_renderers, "auto",
-      "the graphics API: auto (Vulkan), vulkan, or d3d12 (Direct3D 12, Windows; Vulkan when it cannot start)" },
+#ifdef __APPLE__
+      "the graphics API: auto, metal, or vulkan" },
+#else
+      "the graphics API: auto (Vulkan) or vulkan" },
+#endif
     { k_section_display, "hd_text", "HALO3_HD_TEXT", k_kind_flag, 1, 0, 0, 0, "1",
-      "1: use high-resolution menu and Guide fonts where available; 0: use the original fonts" },
+      "unused: HD Assets (hd_assets) has the high-resolution fonts, logos and map icons too" },
     { k_section_display, "hd_assets", "HALO3_HD_ASSETS", k_kind_flag, 1, 0, 0, 0, "1",
-      "1: use the high-resolution weapon and vehicle textures (bin/hd/hd_assets.pack) where available; 0: the originals" },
+      "1: use high-resolution fonts, menu logos, map icons, and weapon and vehicle textures where available;\n"
+      "0: the original assets" },
     { k_section_display, "draw_distance", "HALO3_DRAW_DISTANCE", k_kind_choice, 1, 0, 0, k_draw_distances, "2",
       "object and decorator draw distance: 1 (original), 2 (high), or 4 (ultra)" },
-    { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "16",
+    { k_section_display, "anisotropy", "HALO3_ANISOTROPY", k_kind_choice, 1, 0, 0, k_anisotropies, "0",
       "anisotropic texture filtering: 0 (original), 4 (4x), 8 (8x), or 16 (16x)" },
+    { k_section_display, "antialiasing", "HALO3_AA", k_kind_choice, 1, 0, 0, k_antialiasings, "off",
+      "pre-HUD post-process anti-aliasing: off, fxaa, or smaa" },
     { k_section_display, "shadow_resolution", "HALO3_SHADOW_RES", k_kind_choice, 0, 0, 0, k_shadow_resolutions, "1024",
       "shadow map resolution: 512 (original), 1024 (high), or 2048 (ultra)" },
     { k_section_display, "splitscreen_quality", "HALO3_SPLITSCREEN_QUALITY", k_kind_flag, 1, 0, 0, 0, "1",
@@ -117,8 +134,6 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
       "the game folder (with maps/ and bink/ in it), or its maps folder" },
     { k_section_paths, "shaders_pack", "HALO3_SHADER_PACK", k_kind_path, 0, 0, 0, 0, "",
       "the shader pack file (halo3_shaders_xenos.pack)" },
-    { k_section_paths, "shaders_pack_dxil", "HALO3_SHADER_PACK_DXIL", k_kind_path, 0, 0, 0, 0, "",
-      "the Direct3D 12 renderer's shader pack file (halo3_shaders_dxil.pack; Windows)" },
     { k_section_paths, "userdata_dir", "HALO3_DATA", k_kind_path, 0, 0, 0, 0, "",
       "the folder for profiles, saved games and caches" },
     { k_section_input, "raw_mouse", "HALO3_RAW_MOUSE", k_kind_flag, 1, 0, 0, 0, "1",
@@ -142,6 +157,8 @@ static const config_setting k_settings[PORT_SETTING_COUNT] = {
     { k_section_input, "kbm_preset", "HALO3_KBM_PRESET", k_kind_choice, 1, 0, 0, k_kbm_presets, "modern",
       "the keyboard layout the bindings start from: modern or classic (grenade on the\n"
       "right mouse button, zoom on the middle one); a binding left out below takes this preset's" },
+    { k_section_input, "controller_rumble", "HALO3_CONTROLLER_RUMBLE", k_kind_flag, 1, 0, 0, 0, "1",
+      "1: enable controller rumble; 0: disable controller rumble for all controllers" },
 #define CONFIG_BINDING_ROW(id, key, label, modern, classic) \
     { k_section_bindings, key, "", k_kind_binding, 1, 0, 0, 0, modern, "" },
     PORT_KBM_ACTIONS(CONFIG_BINDING_ROW)
@@ -159,7 +176,8 @@ static int exported(int setting)
     return k_settings[setting].section < k_section_input && setting != PORT_SETTING_HD_TEXT &&
            setting != PORT_SETTING_HD_ASSETS &&
            setting != PORT_SETTING_DRAW_DISTANCE && setting != PORT_SETTING_ANISOTROPY &&
-           setting != PORT_SETTING_SHADOW_RES && setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
+           setting != PORT_SETTING_ANTIALIASING && setting != PORT_SETTING_SHADOW_RES &&
+           setting != PORT_SETTING_SPLITSCREEN_QUALITY &&
            setting != PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD && setting != PORT_SETTING_MIC_DEVICE && setting != PORT_SETTING_COOP_4P;
 }
 
@@ -196,6 +214,26 @@ static struct {
     unsigned char given[PORT_SETTING_COUNT];            // halo3.ini has it (a binding it lacks takes the preset's)
 } g_config;
 
+// Lock-free atomic cache of parsed scalar settings, updated on init and port_config_set() so hot
+// per-frame/per-draw getters (e.g. port_config_hd_text, port_config_draw_distance) avoid config_lock().
+static struct {
+    int window_mode;
+    unsigned long fps_cap;
+    int vsync;
+    int hd_text;
+    unsigned int draw_distance;
+    unsigned int anisotropy;
+    unsigned int antialiasing;
+    unsigned int shadow_resolution;
+    int splitscreen_full_quality;
+    int splitscreen_symmetric_hud;
+    int coop_4p;
+    int raw_mouse;
+    int invert_mouse_y;
+    int crouch_hold;
+    int controller_rumble;
+} g_config_cache;
+
 static volatile char g_save_busy; // one port_config_save at a time (g_file, g_text)
 static char g_file[CONFIG_FILE_MAX];
 static char g_text[CONFIG_TEXT_MAX];
@@ -203,7 +241,7 @@ static char g_text[CONFIG_TEXT_MAX];
 static void config_lock(void)
 {
     while (__atomic_test_and_set(&g_config.busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
 }
 static void config_unlock(void) { __atomic_clear(&g_config.busy, __ATOMIC_RELEASE); }
 
@@ -357,9 +395,7 @@ static int resolution_of(const char *text, config_size length, unsigned long *wi
     unsigned long wide, high;
     if (!number_of(w, w_length, &wide) || !number_of(h, h_length, &high))
         return 0;
-    if (wide < CONFIG_RESOLUTION_MIN_WIDTH || wide > CONFIG_RESOLUTION_MAX_WIDTH || high < CONFIG_RESOLUTION_MIN_HEIGHT ||
-        high > CONFIG_RESOLUTION_MAX_HEIGHT || (wide & 1ul) != 0 || (high & 1ul) != 0 ||
-        wide * high > CONFIG_RESOLUTION_MAX_PIXELS)
+    if (!port_resolution_supported(wide, high))
         return 0;
     *width = wide;
     *height = high;
@@ -997,18 +1033,12 @@ static int find_pack_file(const char *variable, const char *const *names, unsign
     return 0;
 }
 
-// The shader packs, when neither the launch nor halo3.ini names them: the Xenos pack (then the others) for every
-// renderer, and on Windows the Direct3D 12 renderer's own DXIL pack (gpu_backend_shader_pack), each beside the
+// The shader pack, when neither the launch nor halo3.ini names it: the Xenos pack (then the others), beside the
 // executable, in the portable game folder or in the data folder.
 static void find_shader_pack(const char *exe_directory, const char *data_directory)
 {
-    static const char *const k_names[] = { "halo3_shaders_xenos.pack", "halo3_shaders_all.pack", "halo3_shaders.pack" };
-    int dxil = 0;
-#if defined(_WIN32)
-    static const char *const k_dxil_names[] = { "halo3_shaders_dxil.pack" };
-    dxil = find_pack_file("HALO3_SHADER_PACK_DXIL", k_dxil_names, 1, exe_directory, data_directory,
-                          "Direct3D 12 shader pack");
-#endif
+    static const char *const k_names[] = { "halo3_shaders_xenos.pack", "halo3_shaders_all.pack", "halo3_shaders.pack",
+                                           "halo3_shaders_performance.pack" };
     // The renderer handles shaders/ in the effective data directory. Keep the Vulkan path automatic here
     // so it can try halo3_shaders.abi6.pack before falling back to the managed ABI 5 pack.
     const char *data_override = port_config_host_getenv("HALO3_DATA");
@@ -1020,10 +1050,6 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
     if (find_pack_file("HALO3_SHADER_PACK", k_names, sizeof(k_names) / sizeof(k_names[0]), exe_directory,
                        data_directory, "shader pack"))
         return;
-    if (dxil) {
-        port_write_error("port: config: no Vulkan shader pack found (halo3_shaders_xenos.pack): Direct3D 12 only\n");
-        return;
-    }
     port_write_error("port: config: no shader pack found (halo3_shaders_xenos.pack beside the executable");
     if (data_directory[0] != 0) {
         port_write_error(" or in ");
@@ -1032,11 +1058,30 @@ static void find_shader_pack(const char *exe_directory, const char *data_directo
     port_write_error("); set [paths] shaders_pack in halo3.ini\n");
 }
 
+static port_display_mode g_display_mode;
+#ifdef __ANDROID__
+static char g_android_resolution[24] = "native";
+#endif
+
+int port_display_native_size(unsigned *width, unsigned *height)
+{
+#ifdef __ANDROID__
+    port_display_mode mode;
+    port_config_host_display_mode(&mode);
+    *width = mode.width > mode.height ? mode.width : mode.height;
+    *height = mode.width > mode.height ? mode.height : mode.width;
+#else
+    *width = g_display_mode.width;
+    *height = g_display_mode.height;
+#endif
+    return *width && *height;
+}
+
 // Seed only the saved values. Launch overrides stay in g_config.launch and never leak into the INI.
+#ifndef __ANDROID__
 static void first_display_defaults(void)
 {
-    port_display_mode mode = { 0 };
-    port_config_host_display_mode(&mode);
+    port_display_mode mode = g_display_mode;
     char text[32];
     number_text(mode.width, text);
     config_size at = length_of(text);
@@ -1055,18 +1100,22 @@ static void first_display_defaults(void)
     }
 }
 
+#endif
+
 static const char *load_or_create(void)
 {
     unsigned int size = 0;
     unsigned long error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
     if (error == CONFIG_ERROR_FILE_NOT_FOUND || error == CONFIG_ERROR_PATH_NOT_FOUND) {
+#ifndef __ANDROID__
         if (g_config.interactive)
             first_display_defaults();
+#endif
         bindings_from_preset();
         error = write_file(g_config.value, 1);
         if (error == CONFIG_ERROR_ALREADY_EXISTS) {
             // Read the winner's file. Even keys it omitted take their ordinary compiled defaults.
-            copy_string(g_config.value[PORT_SETTING_RESOLUTION], PORT_CONFIG_VALUE, k_settings[PORT_SETTING_RESOLUTION].fallback);
+            copy_string(g_config.value[PORT_SETTING_RESOLUTION], PORT_CONFIG_VALUE, port_config_default(PORT_SETTING_RESOLUTION));
             copy_string(g_config.value[PORT_SETTING_FPS_CAP], PORT_CONFIG_VALUE, k_settings[PORT_SETTING_FPS_CAP].fallback);
             error = port_host_read_file(g_config.path, g_file, sizeof(g_file), &size);
         } else {
@@ -1093,6 +1142,8 @@ void port_config_init(void)
 {
     if (g_config.initialized)
         return;
+    const char *probe_option = port_config_host_getenv("HALO3_PREWARM_ONLY");
+    const int prewarm_only = probe_option && same(probe_option, "1");
     // 1. what the launch set, and the defaults
     for (int i = 0; i < PORT_SETTING_COUNT; i++) {
         const char *v = variable_of(i);
@@ -1112,10 +1163,12 @@ void port_config_init(void)
         exe_directory[0] = 0;
     if (!port_config_host_current_directory(current, sizeof(current)))
         current[0] = 0;
+#ifndef __ANDROID__
     if (exe_directory[0] != 0 && portable_folder(exe_directory))
         copy_string(g_config.root, PORT_STORAGE_PATH, exe_directory);
     else if (current[0] != 0 && portable_folder(current))
         copy_string(g_config.root, PORT_STORAGE_PATH, current);
+#endif
     g_config.portable = g_config.root[0] != 0;
     if (!g_config.portable && !port_host_user_data_directory(data_directory, sizeof(data_directory)))
         data_directory[0] = 0;
@@ -1127,7 +1180,7 @@ void port_config_init(void)
         } else if (named[0] != 0 && !(named[0] == '0' && named[1] == 0)) {
             port_write_error("port: config: HALO3_CONFIG is too long a path; no halo3.ini\n");
         }
-    } else if (g_config.interactive) {
+    } else if (g_config.interactive || prewarm_only) {
         char directory[PORT_STORAGE_PATH];
         const int found = g_config.portable ? (copy_string(directory, sizeof(directory), g_config.root), 1)
                                             : port_config_host_config_directory(directory, sizeof(directory));
@@ -1142,9 +1195,34 @@ void port_config_init(void)
 #ifdef _WIN32
     g_config.crlf = 1;
 #endif
+    // Linux's bounded monitor probe forks, so take the snapshot before starting game threads.
+    const char *window_option = port_config_host_getenv("HALO3_WINDOW");
+    if (!prewarm_only && (g_config.interactive || (window_option && same(window_option, "1") &&
+        !(headless && same(headless, "1")) && port_config_host_display()))) {
+        port_config_host_display_mode(&g_display_mode);
+        if (g_display_mode.width < g_display_mode.height) {
+            unsigned width = g_display_mode.width;
+            g_display_mode.width = g_display_mode.height;
+            g_display_mode.height = width;
+        }
+    }
+#ifdef __ANDROID__
+    // Mobile defaults keep Halo 3 locked at 60 FPS on phones without desktop-level overhead.
+    // Explicit halo3.ini and launch settings still take precedence.
+    copy_string(g_config.value[PORT_SETTING_DRAW_DISTANCE], PORT_CONFIG_VALUE, "1");
+    copy_string(g_config.value[PORT_SETTING_ANISOTROPY], PORT_CONFIG_VALUE, "0");
+    copy_string(g_config.value[PORT_SETTING_ANTIALIASING], PORT_CONFIG_VALUE, "off");
+    copy_string(g_config.value[PORT_SETTING_SHADOW_RES], PORT_CONFIG_VALUE, "512");
+    unsigned tier_width = port_resolution_tier_width(g_display_mode.width, g_display_mode.height, 720);
+    if (!set_other_than_1("HALO3_RES_SCALE") && port_resolution_supported(tier_width, 720)) {
+        number_text(tier_width, g_android_resolution);
+        copy_string(g_android_resolution + length_of(g_android_resolution), 5, "x720");
+        copy_string(g_config.value[PORT_SETTING_RESOLUTION], PORT_CONFIG_VALUE, g_android_resolution);
+    }
+#endif
     // 3. halo3.ini: read, or written with the defaults when it does not exist
     const char *state = "none";
-    if (g_config.active)
+    if (g_config.active && (!prewarm_only || port_config_host_file_exists(g_config.path)))
         state = load_or_create();
     else
         bindings_from_preset();
@@ -1186,6 +1264,50 @@ void port_config_init(void)
         }
         find_shader_pack(exe_directory, g_config.portable ? "" : data_directory);
     }
+    // Populate lock-free scalar cache before publishing initialized=1.
+    {
+        const char *v;
+        int on;
+        unsigned long n;
+        v = g_config.locked[PORT_SETTING_WINDOW_MODE] ? g_config.launch[PORT_SETTING_WINDOW_MODE] : g_config.value[PORT_SETTING_WINDOW_MODE];
+        __atomic_store_n(&g_config_cache.window_mode, same(v, "windowed") ? PORT_WINDOW_MODE_WINDOWED : same(v, "borderless") ? PORT_WINDOW_MODE_BORDERLESS : PORT_WINDOW_MODE_FULLSCREEN, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_FPS_CAP] ? g_config.launch[PORT_SETTING_FPS_CAP] : g_config.value[PORT_SETTING_FPS_CAP];
+        __atomic_store_n(&g_config_cache.fps_cap, number_of(v, length_of(v), &n) && (n == 0 || (n >= 30 && n <= 1000)) ? n : 60ul, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_VSYNC] ? g_config.launch[PORT_SETTING_VSYNC] : g_config.value[PORT_SETTING_VSYNC];
+        __atomic_store_n(&g_config_cache.vsync, same(v, "1") ? 1 : same(v, "0") ? 0 : -1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_HD_ASSETS] ? g_config.launch[PORT_SETTING_HD_ASSETS] : g_config.value[PORT_SETTING_HD_ASSETS];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.hd_text, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_DRAW_DISTANCE] ? g_config.launch[PORT_SETTING_DRAW_DISTANCE] : g_config.value[PORT_SETTING_DRAW_DISTANCE];
+        __atomic_store_n(&g_config_cache.draw_distance, same(v, "1") ? 1u : same(v, "4") ? 4u : 2u, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_ANISOTROPY] ? g_config.launch[PORT_SETTING_ANISOTROPY] : g_config.value[PORT_SETTING_ANISOTROPY];
+        __atomic_store_n(&g_config_cache.anisotropy, same(v, "16") ? 16u : same(v, "8") ? 8u : same(v, "4") ? 4u : 0u, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_ANTIALIASING] ? g_config.launch[PORT_SETTING_ANTIALIASING] : g_config.value[PORT_SETTING_ANTIALIASING];
+        __atomic_store_n(&g_config_cache.antialiasing, same(v, "fxaa") ? 1u : same(v, "smaa") ? 2u : 0u, __ATOMIC_RELAXED);
+        v = g_config.launch[PORT_SETTING_SHADOW_RES];
+        __atomic_store_n(&g_config_cache.shadow_resolution, same(v, "512") ? 512u : same(v, "2048") ? 2048u : 1024u, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_SPLITSCREEN_QUALITY] ? g_config.launch[PORT_SETTING_SPLITSCREEN_QUALITY] : g_config.value[PORT_SETTING_SPLITSCREEN_QUALITY];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.splitscreen_full_quality, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD] ? g_config.launch[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD] : g_config.value[PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.splitscreen_symmetric_hud, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_COOP_4P] ? g_config.launch[PORT_SETTING_COOP_4P] : g_config.value[PORT_SETTING_COOP_4P];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.coop_4p, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_RAW_MOUSE] ? g_config.launch[PORT_SETTING_RAW_MOUSE] : g_config.value[PORT_SETTING_RAW_MOUSE];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.raw_mouse, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_INVERT_MOUSE_Y] ? g_config.launch[PORT_SETTING_INVERT_MOUSE_Y] : g_config.value[PORT_SETTING_INVERT_MOUSE_Y];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.invert_mouse_y, on >= 0 ? on : 0, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_CROUCH_HOLD] ? g_config.launch[PORT_SETTING_CROUCH_HOLD] : g_config.value[PORT_SETTING_CROUCH_HOLD];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.crouch_hold, on >= 0 ? on : 0, __ATOMIC_RELAXED);
+        v = g_config.locked[PORT_SETTING_CONTROLLER_RUMBLE] ? g_config.launch[PORT_SETTING_CONTROLLER_RUMBLE] : g_config.value[PORT_SETTING_CONTROLLER_RUMBLE];
+        on = flag_of(v, length_of(v));
+        __atomic_store_n(&g_config_cache.controller_rumble, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&g_config.initialized, 1, __ATOMIC_RELEASE);
     // 6. the log
     char count[12];
@@ -1224,6 +1346,13 @@ const char *port_config_default(int setting)
 {
     if (!valid(setting))
         return "";
+#ifdef __ANDROID__
+    if (setting == PORT_SETTING_RESOLUTION) return g_android_resolution;
+    if (setting == PORT_SETTING_DRAW_DISTANCE) return "1";
+    if (setting == PORT_SETTING_ANISOTROPY) return "0";
+    if (setting == PORT_SETTING_ANTIALIASING) return "off";
+    if (setting == PORT_SETTING_SHADOW_RES) return "512";
+#endif
     if (binding_setting(setting)) { // the preset's
         config_lock();
         const int preset = preset_now();
@@ -1280,6 +1409,65 @@ int port_config_set(int setting, const char *value)
     if (!g_config.locked[setting] && !same(g_config.value[setting], normal)) {
         copy_string(g_config.value[setting], PORT_CONFIG_VALUE, normal);
         changed = 1;
+        {
+            const char *v = g_config.value[setting];
+            int on;
+            unsigned long n;
+            switch (setting) {
+            case PORT_SETTING_WINDOW_MODE:
+                __atomic_store_n(&g_config_cache.window_mode, same(v, "windowed") ? PORT_WINDOW_MODE_WINDOWED : same(v, "borderless") ? PORT_WINDOW_MODE_BORDERLESS : PORT_WINDOW_MODE_FULLSCREEN, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_FPS_CAP:
+                __atomic_store_n(&g_config_cache.fps_cap, number_of(v, length_of(v), &n) && (n == 0 || (n >= 30 && n <= 1000)) ? n : 60ul, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_VSYNC:
+                __atomic_store_n(&g_config_cache.vsync, same(v, "1") ? 1 : same(v, "0") ? 0 : -1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_HD_ASSETS:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.hd_text, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_DRAW_DISTANCE:
+                __atomic_store_n(&g_config_cache.draw_distance, same(v, "1") ? 1u : same(v, "4") ? 4u : 2u, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_ANISOTROPY:
+                __atomic_store_n(&g_config_cache.anisotropy, same(v, "16") ? 16u : same(v, "8") ? 8u : same(v, "4") ? 4u : 0u, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_ANTIALIASING:
+                __atomic_store_n(&g_config_cache.antialiasing, same(v, "fxaa") ? 1u : same(v, "smaa") ? 2u : 0u, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_SPLITSCREEN_QUALITY:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.splitscreen_full_quality, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.splitscreen_symmetric_hud, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_COOP_4P:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.coop_4p, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_RAW_MOUSE:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.raw_mouse, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_INVERT_MOUSE_Y:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.invert_mouse_y, on >= 0 ? on : 0, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_CROUCH_HOLD:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.crouch_hold, on >= 0 ? on : 0, __ATOMIC_RELAXED);
+                break;
+            case PORT_SETTING_CONTROLLER_RUMBLE:
+                on = flag_of(v, length_of(v));
+                __atomic_store_n(&g_config_cache.controller_rumble, on >= 0 ? on : 1, __ATOMIC_RELAXED);
+                break;
+            default:
+                break;
+            }
+        }
         if (k_settings[setting].live)
             __atomic_store_n(&g_config.revision, g_config.revision + 1, __ATOMIC_RELEASE);
     }
@@ -1292,7 +1480,7 @@ unsigned long port_config_save(void)
     if (!g_config.active)
         return CONFIG_ERROR_NOT_SUPPORTED;
     while (__atomic_test_and_set(&g_save_busy, __ATOMIC_ACQUIRE))
-        __builtin_ia32_pause();
+        port_cpu_relax();
     static char values[PORT_SETTING_COUNT][PORT_CONFIG_VALUE]; // (under g_save_busy)
     config_lock();
     __builtin_memcpy(values, g_config.value, sizeof(values));
@@ -1376,6 +1564,8 @@ PORT_MS_ABI int port_config_resolution(unsigned int *width, unsigned int *height
 
 int port_config_window_mode(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.window_mode, __ATOMIC_RELAXED);
     char value[PORT_CONFIG_VALUE];
     config_lock();
     current(PORT_SETTING_WINDOW_MODE, value);
@@ -1387,6 +1577,8 @@ int port_config_window_mode(void)
 
 unsigned long port_config_fps_cap(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.fps_cap, __ATOMIC_RELAXED);
     char value[PORT_CONFIG_VALUE];
     config_lock();
     current(PORT_SETTING_FPS_CAP, value);
@@ -1397,6 +1589,8 @@ unsigned long port_config_fps_cap(void)
 
 int port_config_vsync(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.vsync, __ATOMIC_RELAXED);
     char value[PORT_CONFIG_VALUE];
     config_lock();
     current(PORT_SETTING_VSYNC, value);
@@ -1414,11 +1608,19 @@ static int flag_now(int setting, int fallback)
     return on >= 0 ? on : fallback;
 }
 
-PORT_MS_ABI int port_config_hd_text(void) { return flag_now(PORT_SETTING_HD_TEXT, 1); }
-PORT_MS_ABI int port_config_hd_assets(void) { return flag_now(PORT_SETTING_HD_ASSETS, 1); }
+// HD Text is part of HD Assets: one setting (hd_assets) for the high-resolution fonts, logos, map icons and textures
+PORT_MS_ABI int port_config_hd_text(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.hd_text, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_HD_ASSETS, 1);
+}
+PORT_MS_ABI int port_config_hd_assets(void) { return port_config_hd_text(); }
 
 PORT_MS_ABI float port_config_draw_distance(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return (float)__atomic_load_n(&g_config_cache.draw_distance, __ATOMIC_RELAXED);
     char value[PORT_CONFIG_VALUE];
     config_lock();
     current(PORT_SETTING_DRAW_DISTANCE, value);
@@ -1428,33 +1630,57 @@ PORT_MS_ABI float port_config_draw_distance(void)
 
 PORT_MS_ABI unsigned int port_config_anisotropy(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.anisotropy, __ATOMIC_RELAXED);
     char value[PORT_CONFIG_VALUE];
     config_lock();
     current(PORT_SETTING_ANISOTROPY, value);
     config_unlock();
-    return same(value, "0") ? 0u : same(value, "4") ? 4u : same(value, "8") ? 8u : 16u;
+    return same(value, "16") ? 16u : same(value, "8") ? 8u : same(value, "4") ? 4u : 0u;
+}
+
+PORT_MS_ABI unsigned int port_config_antialiasing(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.antialiasing, __ATOMIC_RELAXED);
+    char value[PORT_CONFIG_VALUE];
+    config_lock();
+    current(PORT_SETTING_ANTIALIASING, value);
+    config_unlock();
+    return same(value, "fxaa") ? 1u : same(value, "smaa") ? 2u : 0u;
 }
 
 PORT_MS_ABI unsigned int port_config_shadow_resolution(void)
 {
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.shadow_resolution, __ATOMIC_RELAXED);
     // applies at the next launch (live = 0): read the launch value once initialized
     char value[PORT_CONFIG_VALUE];
-    if (!__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE)) {
-        const char *v = variable_of(PORT_SETTING_SHADOW_RES);
-        if (v == 0 || !normalize_string(PORT_SETTING_SHADOW_RES, v, value))
-            copy_string(value, PORT_CONFIG_VALUE, k_settings[PORT_SETTING_SHADOW_RES].fallback);
-    } else {
-        config_lock();
-        copy_string(value, PORT_CONFIG_VALUE, g_config.launch[PORT_SETTING_SHADOW_RES]);
-        config_unlock();
-    }
+    const char *v = variable_of(PORT_SETTING_SHADOW_RES);
+    if (v == 0 || !normalize_string(PORT_SETTING_SHADOW_RES, v, value))
+        copy_string(value, PORT_CONFIG_VALUE, k_settings[PORT_SETTING_SHADOW_RES].fallback);
     return same(value, "512") ? 512u : same(value, "2048") ? 2048u : 1024u;
 }
 
-PORT_MS_ABI int port_config_splitscreen_full_quality(void) { return flag_now(PORT_SETTING_SPLITSCREEN_QUALITY, 1); }
-PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void) { return flag_now(PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, 1); }
+PORT_MS_ABI int port_config_splitscreen_full_quality(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.splitscreen_full_quality, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_SPLITSCREEN_QUALITY, 1);
+}
+PORT_MS_ABI int port_config_splitscreen_symmetric_hud(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.splitscreen_symmetric_hud, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_SPLITSCREEN_SYMMETRIC_HUD, 1);
+}
 
-PORT_MS_ABI int port_config_coop_4p(void) { return flag_now(PORT_SETTING_COOP_4P, 1); }
+PORT_MS_ABI int port_config_coop_4p(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.coop_4p, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_COOP_4P, 1);
+}
 
 PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity)
 {
@@ -1469,9 +1695,30 @@ PORT_MS_ABI unsigned int port_config_mic_device(char *out, unsigned int capacity
 
 // ---- [input] and [bindings] ----
 
-int port_config_raw_mouse(void) { return flag_now(PORT_SETTING_RAW_MOUSE, 1); }
-int port_config_invert_mouse_y(void) { return flag_now(PORT_SETTING_INVERT_MOUSE_Y, 0); }
-int port_config_crouch_hold(void) { return flag_now(PORT_SETTING_CROUCH_HOLD, 0); }
+int port_config_raw_mouse(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.raw_mouse, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_RAW_MOUSE, 1);
+}
+int port_config_invert_mouse_y(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.invert_mouse_y, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_INVERT_MOUSE_Y, 0);
+}
+int port_config_crouch_hold(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.crouch_hold, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_CROUCH_HOLD, 0);
+}
+int port_config_controller_rumble(void)
+{
+    if (__builtin_expect(__atomic_load_n(&g_config.initialized, __ATOMIC_ACQUIRE), 1))
+        return __atomic_load_n(&g_config_cache.controller_rumble, __ATOMIC_RELAXED);
+    return flag_now(PORT_SETTING_CONTROLLER_RUMBLE, 1);
+}
 
 static float decimal_now(int setting, unsigned long fallback)
 {
@@ -1564,3 +1811,141 @@ int port_config_apply_kbm_preset(int preset)
     config_unlock();
     return changed;
 }
+
+extern void *malloc(__SIZE_TYPE__);
+extern void free(void *);
+
+int PORT_MS_ABI port_hd_map_icon_read(const char *blf_path, void **out_data, unsigned int *out_size)
+{
+    if (!blf_path || !out_data || !out_size)
+        return 0;
+    *out_data = 0;
+    *out_size = 0;
+    if (!port_config_hd_text())
+        return 0;
+
+    // Extract basename after last '/' or '\'.
+    const char *base = blf_path;
+    for (const char *p = blf_path; *p; p++) {
+        if (*p == '/' || *p == '\\')
+            base = p + 1;
+    }
+    if (!base[0])
+        return 0;
+
+    // Strip ".blf" suffix (case-insensitive) and reject suspicious characters.
+    char stem[128];
+    unsigned int len = 0;
+    while (base[len] != '\0' && len < sizeof(stem))
+        len++;
+    if (base[len] != '\0')
+        return 0;
+    if (len >= 4 &&
+        base[len - 4] == '.' &&
+        (base[len - 3] == 'b' || base[len - 3] == 'B') &&
+        (base[len - 2] == 'l' || base[len - 2] == 'L') &&
+        (base[len - 1] == 'f' || base[len - 1] == 'F')) {
+        len -= 4;
+    }
+    if (len == 0 || len >= sizeof(stem))
+        return 0;
+    for (unsigned int i = 0; i < len; i++) {
+        char ch = base[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'))
+            return 0;
+        stem[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+    }
+    stem[len] = '\0';
+
+    // Halo 3 lobbies request <map>_sm.blf (and _variant/_film/_clip.blf), which are the same 463x152 banner.
+    static const char *const k_suffixes[4] = { "_sm", "_variant", "_film", "_clip" };
+    for (int s = 0; s < 4; s++) {
+        unsigned int slen = 0;
+        while (k_suffixes[s][slen] != '\0')
+            slen++;
+        if (len > slen) {
+            int match = 1;
+            for (unsigned int k = 0; k < slen; k++) {
+                if (stem[len - slen + k] != k_suffixes[s][k]) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) {
+                len -= slen;
+                stem[len] = '\0';
+                break;
+            }
+        }
+    }
+
+    char user_dir[PORT_STORAGE_PATH];
+    const char *data_dir = port_config_host_getenv("HALO3_DATA");
+    if (!data_dir || !data_dir[0]) {
+        if (g_config.portable && g_config.root[0] != 0 && join(user_dir, g_config.root, "userdata"))
+            data_dir = user_dir;
+        else if (port_host_user_data_directory(user_dir, (unsigned long)sizeof(user_dir)))
+            data_dir = user_dir;
+        else
+            data_dir = "userdata";
+    }
+
+    char exe_dir[512];
+    int has_exe_dir = port_host_executable_directory(exe_dir, (unsigned long)sizeof(exe_dir));
+
+    // Search order:
+    //   1. <HALO3_DATA>/hd_map_icons/<stem>.{jpg,png}        (user override)
+    //   2. <exe_dir>/hd_map_icons/<stem>.{jpg,png}           (Windows / portable / AppImage bin)
+    //   3. <exe_dir>/../share/halo3/hd_map_icons/<stem>...   (AppImage / Flatpak share)
+    const char *roots[3] = { data_dir, has_exe_dir ? exe_dir : 0, has_exe_dir ? exe_dir : 0 };
+    const char *subdirs[3] = { "/hd_map_icons/", "/hd_map_icons/", "/../share/halo3/hd_map_icons/" };
+    static const char *const k_exts[2] = { ".jpg", ".png" };
+    char full_path[1024];
+
+    for (int r = 0; r < 3; r++) {
+        if (!roots[r] || !roots[r][0])
+            continue;
+        for (int e = 0; e < 2; e++) {
+            unsigned int pos = 0;
+            const char *parts[4] = { roots[r], subdirs[r], stem, k_exts[e] };
+            int overflow = 0;
+            for (int p = 0; p < 4 && !overflow; p++) {
+                for (const char *s = parts[p]; *s; s++) {
+                    if (pos + 1 >= sizeof(full_path)) {
+                        overflow = 1;
+                        break;
+                    }
+                    full_path[pos++] = (*s == '/') ? PORT_HOST_SEPARATOR : *s;
+                }
+            }
+            if (overflow)
+                continue;
+            full_path[pos] = '\0';
+
+            unsigned int sz = 0;
+            unsigned long err = port_host_read_file(full_path, 0, 0, &sz);
+            if (err != CONFIG_ERROR_INSUFFICIENT_BUFFER || sz == 0 || sz > 16u * 1024u * 1024u)
+                continue;
+            void *buf = malloc((__SIZE_TYPE__)sz);
+            if (!buf)
+                return 0;
+            unsigned int got = 0;
+            err = port_host_read_file(full_path, buf, (unsigned long)sz, &got);
+            if (err != CONFIG_ERROR_SUCCESS || got == 0) {
+                free(buf);
+                continue;
+            }
+            *out_data = buf;
+            *out_size = got;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void PORT_MS_ABI port_hd_map_icon_free(void *data)
+{
+    free(data);
+}
+

@@ -9,6 +9,7 @@
 #include "vulkan_backend.h"
 #include "gpu_backend.h"
 #include "gpu_crt.h"
+#include "vulkan_command_stream.h"
 #include "../../shaders/xenos_spirv_abi.h"
 
 #define VULKAN_MAX_FRAMES 4
@@ -44,14 +45,22 @@ struct s_vulkan_retire_list {
  * large part of a frame at high frame rates. A pooled buffer unused for VULKAN_BUFFER_POOL_FRAMES frames is
  * destroyed, and the pool keeps at most VULKAN_BUFFER_POOL_BYTES (the oldest go first). */
 #define VULKAN_BUFFER_POOL_CAPACITY 256u
+#ifdef __ANDROID__
+#define VULKAN_BUFFER_POOL_BYTES (64u << 20)
+#else
 #define VULKAN_BUFFER_POOL_BYTES (128u << 20)
+#endif
 #define VULKAN_BUFFER_POOL_FRAMES 240u
 
 /* Each frame slot's staging ring: the staging memory of the uploads the frame records ahead of its commands (a new
  * texture's levels, a buffer's first contents), reused once the slot's fence has signalled. A texture the game first
  * draws mid-frame then costs no staging allocation (a driver call and fresh pages to fault in for every texture); an
  * upload larger than the space left gets its own staging buffer, as before. */
+#ifdef __ANDROID__
+#define VULKAN_STAGING_RING_BYTES (16u << 20)
+#else
 #define VULKAN_STAGING_RING_BYTES (32u << 20)
+#endif
 struct s_vulkan_pooled_buffer {
     struct s_vulkan_buffer *buffer;
     uint32_t serial; /* backend->frame_serial when it was pooled */
@@ -67,17 +76,63 @@ struct s_vulkan_occlusion_record {
     uint32_t slot_count;
 };
 
-#define VULKAN_GPU_PASS_TRACE_QUERIES 256u
-#define VULKAN_GPU_PASS_TRACE_MAX_SPANS 120u
+#define VULKAN_GPU_PASS_TRACE_MAX_SPANS 512u
+#define VULKAN_GPU_PASS_TRACE_QUERIES (2u + 2u * VULKAN_GPU_PASS_TRACE_MAX_SPANS)
 struct s_vulkan_gpu_pass_span {
     const char *kind;
     uint32_t w, h, fmt, draws;
-    uint32_t q_begin, q_end;
+    uint32_t discard_loads, discard_stores, readonly_stores;
+};
+
+struct s_vulkan_gpu_pass_trace {
+    uint32_t requested; /* includes spans that did not fit in the query pool */
+    s_vulkan_gpu_pass_span spans[VULKAN_GPU_PASS_TRACE_MAX_SPANS];
+    uint64_t stamps[VULKAN_GPU_PASS_TRACE_QUERIES];
+    uint32_t span_us[VULKAN_GPU_PASS_TRACE_MAX_SPANS], order[VULKAN_GPU_PASS_TRACE_MAX_SPANS];
+};
+
+// Each stage appends immutable resource descriptors to a page until a binding fills.
+constexpr uint32_t k_source_page_size = 8192;
+constexpr uint32_t k_source_cache_size = 256;
+constexpr uint32_t k_source_write_batch = 2048;
+constexpr uint32_t k_source_buf_info_batch = 8192;
+constexpr uint32_t k_source_img_info_batch = 2048;
+struct s_vulkan_source_page {
+    VkDescriptorSet set;
+    VkDescriptorPool pool;
+    s_vulkan_source_page *next;
+    // After the fence, image and sampler descriptors often match across frames (indexed by table - 1).
+    // UBOs (table 0) use ring offsets that change every frame, so they bypass contents[] to avoid L2 thrashing.
+    struct s_resource {
+        uint64_t handle;
+        uint32_t offset, range, epoch;
+    } contents[2][k_source_page_size];
+};
+struct s_vulkan_source_pages {
+    s_vulkan_source_page *head, *current;
+    uint32_t used[3];
+    struct s_slot {
+        uint64_t handle;
+        uint32_t offset, range, epoch, index;
+    } cache[3][k_source_cache_size];
 };
 
 struct s_vulkan_frame {
+    s_vulkan_source_pages source_pages[2];
+    uint32_t source_write_count;
+    uint32_t source_buf_count[2];
+    uint32_t source_img_count;
+    int32_t source_last_ubo_write[2];
+    VkWriteDescriptorSet *source_writes;
+    VkDescriptorBufferInfo *source_buf_infos[2];
+    VkDescriptorImageInfo *source_img_infos;
+    uint8_t *command_stream_data;
+    uint32_t submit_pending;
     VkCommandPool command_pool;
     VkCommandBuffer command_buffer;
+    VkCommandBuffer readback_tail;       /* commands after an early readback copy */
+    VkFence readback_fence;
+    bool readback_split;
     VkCommandBuffer upload_command_buffer; /* first-use uploads recorded while the frame is open, submitted ahead of
                                              command_buffer in the same batch (vulkan_frame_end) */
     uint32_t upload_recording;           /* upload_command_buffer has been begun this frame */
@@ -98,11 +153,9 @@ struct s_vulkan_frame {
     uint32_t results_serial;
     uint32_t result_count;
     uint64_t results[VULKAN_OCCLUSION_RECORDS]; /* samples per record */
-    VkQueryPool timestamp_pool;          /* 2 timestamps (or 256 with HALO3_GPU_PASS_TRACE): frame GPU time */
+    VkQueryPool timestamp_pool;          /* frame begin/end, then two queries per traced pass */
     uint32_t timestamps_written;         /* the slot's last recording wrote them */
-    uint32_t pass_trace_next_query;      /* next timestamp query index when HALO3_GPU_PASS_TRACE is on */
-    uint32_t pass_trace_span_count;
-    struct s_vulkan_gpu_pass_span *pass_trace_spans; /* allocated only when HALO3_GPU_PASS_TRACE is on */
+    struct s_vulkan_gpu_pass_trace *pass_trace; /* allocated only when HALO3_GPU_PASS_TRACE is on */
     struct s_vulkan_buffer *staging_ring; /* VULKAN_STAGING_RING_BYTES of mapped upload memory for the uploads recorded
                                             in upload_command_buffer (made on first use, kept) */
     uint32_t staging_used;               /* its bytes taken this frame */
@@ -121,6 +174,7 @@ struct s_vulkan_bound_sets {
 };
 
 struct s_vulkan_bound_vertex_buffer {
+    const s_vulkan_buffer *src;
     VkBuffer buffer;
     VkDeviceSize offset, stride;
 };
@@ -139,6 +193,7 @@ struct s_vulkan_set_layout_entry {
 
 struct s_vulkan_pipeline_layout_entry {
     uint32_t hash;
+    VkPipelineLayoutCreateFlags flags;
     uint32_t set_count;
     VkDescriptorSetLayout set_layouts[VULKAN_MAX_SETS];
     VkPushConstantRange push;
@@ -176,6 +231,12 @@ struct s_vulkan_bindless_token {
 };
 
 struct s_vulkan_image {
+    // A full depth clear defines a version of both aspects (including unchanged stencil).
+    uint64_t clear_serial, copied_clear_serial;
+    VkImageAspectFlags cleared_aspects;
+    VkClearDepthStencilValue clear_value;
+    uint64_t store_epoch;
+    VkRenderingAttachmentInfo *pending_stores[2]; // color or depth, then stencil
     VkImage image;
     VkDeviceMemory memory;
 #ifdef HALO3_64BIT
@@ -185,12 +246,14 @@ struct s_vulkan_image {
     VkImageView view;
     VkImageView sampled_view; /* depth/stencil formats with SAMPLED usage: the depth aspect alone (a sampled view
                                  may name one aspect); VK_NULL_HANDLE otherwise */
+    VkImageView first_layer_view; // layered color images bound to a reflected Texture2D
     VkImageView array_view;   /* 2D images sampled through a 2D_ARRAY binding (Xenos k2DOrStacked); created lazily */
     VkImageView stencil_view; /* depth/stencil formats with SAMPLED usage: the stencil aspect alone, read as unsigned
                                  integers (vulkan_cmd_pack_depth_stencil); created lazily */
     VkImageView swizzled_view; /* the image through another swizzle than desc.swizzle (vulkan_image_swizzled_view): a
                                   storage image's own view keeps the identity; created lazily */
     uint32_t swizzled_view_swizzle; /* VULKAN_SWIZZLE of swizzled_view */
+    uint32_t upload_format;  /* source blocks as supplied by the caller; desc.format is the VkImage format */
     struct s_vulkan_image_desc desc;
     uint32_t aspect;         /* VkImageAspectFlags */
     uint32_t layout;         /* VkImageLayout of every subresource (the backend moves whole images) */
@@ -226,6 +289,8 @@ struct s_vulkan_dynamic_state {
 
 struct s_vulkan_pipeline {
     VkPipeline pipeline;
+    VkPipeline fixed_library;
+    s_vulkan_pipeline *particle_rows;  /* optional four-row Performance compute pipeline */
     VkPipelineLayout layout;
     uint32_t bind_point;     /* VkPipelineBindPoint */
     uint32_t null_binding;   /* binding of the null vertex buffer, or 0xffffffff */
@@ -233,6 +298,8 @@ struct s_vulkan_pipeline {
     uint32_t set_count;
     VkDescriptorSetLayout set_layouts[VULKAN_MAX_SETS];
     uint32_t dynamic;        /* linked from pipeline libraries: dynamic_state is set when it is bound */
+    bool attachment_state_known;
+    uint32_t color_writes;
     bool dynamic_viewport_scissor;
     bool dynamic_vertex_stride;
     s_vulkan_dynamic_state dynamic_state;
@@ -253,6 +320,12 @@ enum e_vulkan_image_pass {
 #ifdef HALO3_64BIT
     k_vulkan_image_pass_depth_gather,
 #endif
+    k_vulkan_image_pass_fxaa_f16,
+    k_vulkan_image_pass_fxaa_u8,
+    k_vulkan_image_pass_smaa_edge,
+    k_vulkan_image_pass_smaa_weight,
+    k_vulkan_image_pass_smaa_blend_f16,
+    k_vulkan_image_pass_smaa_blend_u8,
     k_vulkan_image_pass_count
 };
 
@@ -260,7 +333,7 @@ enum e_vulkan_image_pass {
 
 struct s_vulkan_image_pass_slot {
     VkDescriptorSet set;
-    VkImageView src_view, dst_view;
+    VkImageView src_view, src2_view, dst_view;
     VkBuffer buf;
     VkDeviceSize range;
     uint32_t offset;
@@ -297,8 +370,34 @@ struct s_vulkan_bindless {
     s_vulkan_bindless_binding bindings[5];
 };
 
+struct s_source_layout_guard {
+    struct s_port_gpu_monitor *monitor;
+    explicit s_source_layout_guard(s_vulkan_backend *backend);
+    ~s_source_layout_guard();
+};
+
+struct s_vulkan_pack_cache {
+    struct s_shader_pack *pack;
+    VkShaderModule *modules;
+    VkShaderModule clip_fragment;
+    const char **entry_points;
+    uint32_t *output_masks;
+    uint8_t *specializations;
+    struct s_indexed_module {
+        VkShaderModule module;
+        bool tried;
+    } *indexed;
+    uint32_t shader_count;
+    uint32_t module_count;
+};
+
+struct s_vulkan_color_load_key {
+    uint32_t color_count, colors[VULKAN_MAX_COLOR_ATTACHMENTS], depth, slot, mode;
+};
+
 struct s_vulkan_backend {
     struct s_vulkan_functions vk;
+    mutable s_vulkan_command_stream commands;
 
     /* Hot command-recording state: kept contiguous right after `vk` so draw/pass recording stays in a few cache
        lines (away from cold device properties, the frame ring, and the 128 KiB checkpoint ring). */
@@ -311,6 +410,9 @@ struct s_vulkan_backend {
     uint32_t rendering_width;         /* the current rendering's area and attachments (vulkan_cmd_clear_attachments) */
     uint32_t rendering_height;
     uint32_t rendering_epoch;
+    uint32_t draw_writes, pass_writes, draw_tests, pass_tests; // color slots, then depth and stencil
+    uint64_t deferred_pass_epoch;
+    struct s_deferred_rendering *deferred_pass;
     uint32_t rendering_color_count;
     uint32_t rendering_has_depth;
     uint32_t rendering_has_stencil;
@@ -321,6 +423,8 @@ struct s_vulkan_backend {
     uint32_t bound_vertex_mask;       /* which vertex bindings have a known buffer, offset, and dynamic stride */
     uint32_t viewport_valid;
     uint32_t scissor_valid;
+    uint64_t clear_serial;
+    mutable uint64_t last_untracked_clear;
     mutable bool untracked_commands;  /* the raw frame command buffer was handed to another recorder */
     uint32_t synchronization2;
     uint32_t occlusion_active;        /* record index + 1 of the open occlusion query (this frame), 0 none */
@@ -332,7 +436,9 @@ struct s_vulkan_backend {
     VkPipelineLayout bound_pipeline_layouts[2];
     VkPipelineLayout pushed_layout;
     VkShaderStageFlags pushed_stages;
-    uint8_t pushed_bytes[sizeof(xe_push_v6)];
+    uint32_t pushed_offset, pushed_size, pushed_valid_mask;
+    alignas(16) uint8_t pushed_bytes[sizeof(xe_push_v6) > 128 ? sizeof(xe_push_v6) : 128];
+    const s_vulkan_buffer *bound_index_src;
     VkBuffer bound_index_buffer;      /* VK_NULL_HANDLE: none */
     VkDeviceSize bound_index_offset;
     VkIndexType bound_index_type;
@@ -355,12 +461,19 @@ struct s_vulkan_backend {
     VkDebugUtilsMessengerEXT messenger;
     VkPhysicalDevice physical_device;
     VkPhysicalDeviceProperties properties;
+    VkDriverId driver_id;
     VkPhysicalDeviceMemoryProperties memory_properties;
     VkQueue queue;
     uint32_t queue_family;
     uint32_t window_system;
     uint32_t presentation;
     uint32_t validation;
+    bool image_gather_extended;
+    bool has_bc;
+    bool pwl_float16;
+    bool fill_mode_non_solid;
+    bool large_points;
+    bool independent_blend;
     uint32_t sampler_anisotropy;
     uint32_t sampler_mirror_clamp_to_edge; /* samplerMirrorClampToEdge is on: D3DTADDRESS_MIRRORONCE samples exactly */
     uint32_t storage_write_without_format; /* shaderStorageImageWriteWithoutFormat is on (vulkan_cmd_convert_pwl) */
@@ -373,8 +486,37 @@ struct s_vulkan_backend {
     uint32_t tessellation;     /* tessellationShader is on */
     uint32_t geometry;         /* geometryShader is on */
     uint32_t clip_distance;    /* shaderClipDistance is on */
+    bool xenos_scalar_addresses; /* lower packed address casts for the Qualcomm shader compiler */
     uint32_t xenos_requested;  /* the creator asked for them */
     bool xenos_abi6_supported;
+    VkDescriptorSetLayout source_tables[2];
+    bool source_indexing;
+    uint32_t source_page_size;
+    struct s_vulkan_submit_job {
+        uint32_t kind; /* 0 = frame submit, 1 = swapchain present */
+        uint32_t slot;
+        uint8_t *stream_data;
+        size_t stream_used;
+        VkCommandBuffer command_buffer;
+        VkCommandBuffer uploads;
+        VkQueryPool timestamp_pool;
+        VkSemaphore wait_semaphore;
+        VkSemaphore signal_semaphore;
+        VkFence fence;
+        VkSwapchainKHR swapchain;
+        uint32_t present_image;
+    };
+    struct s_vulkan_submit_worker {
+        struct s_port_gpu_monitor *monitor;
+        void *thread;
+        s_vulkan_submit_job jobs[8];
+        uint32_t head, tail;
+        uint32_t inflight;
+        bool stopping;
+        VkResult last_present_result;
+        VkSwapchainKHR last_present_swapchain;
+        VkSemaphore failed_signal_semaphore;
+    } submit_worker;
     s_vulkan_bindless bindless;
     uint32_t bindless_epoch;
     uint64_t bindless_revision;
@@ -385,6 +527,13 @@ struct s_vulkan_backend {
     struct s_vulkan_descriptor_pools texture_set_pools; /* vulkan_texture_set_allocate */
     struct s_vulkan_descriptor_pools free_texture_pools; /* reset and reused instead of vkDestroyDescriptorPool */
     uint32_t rebar_upload;                        /* nonzero when a >=1 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */
+    bool load_op_none;
+    uint32_t color_load_mask;
+    struct {
+        bool used;
+        s_vulkan_color_load_key key;
+        s_vulkan_pipeline *pipeline;
+    } color_load_pipelines[48];
     struct s_vulkan_image_pass image_passes[k_vulkan_image_pass_count]; /* the backend's own compute passes */
 #ifdef HALO3_64BIT
     struct s_vulkan_buffer *depth_gather_buffer;
@@ -399,6 +548,7 @@ struct s_vulkan_backend {
     float timestamp_period;      /* nanoseconds per timestamp tick; 0: no GPU frame times */
     float gpu_frame_ms;          /* GPU time of the last finished frame command buffer (timestamps), -1: none */
     VkPipelineCache pipeline_cache;
+    bool pipeline_cache_loaded;
     uint32_t pipelines_created; /* graphics and compute pipelines made through pipeline_cache (its contents grew) */
 
     /* Frame ring. */
@@ -431,12 +581,8 @@ struct s_vulkan_backend {
     uint32_t pipeline_layout_capacity;
     struct s_vulkan_cache_index pipeline_layout_index;
 
-    /* Shader pack module cache (vulkan_pack.cpp). */
-    struct s_shader_pack *pack;
-    VkShaderModule *pack_modules;
-    const char **pack_entry_points;
-    uint32_t *pack_output_masks;   /* per module: the color locations a fragment shader writes (vulkan_spirv_output_mask) */
-    uint32_t pack_module_count;
+    /* Both packs stay attached for the lifetime of the device. */
+    s_vulkan_pack_cache packs[2];
 
     s_vulkan_buffer *null_vertex_buffer;  /* k_xenos_vertex_null_buffer_data, created on first use */
 
@@ -458,7 +604,17 @@ struct s_vulkan_backend {
 };
 
 VkPipelineLayout vulkan_pipeline_layout_with_push(s_vulkan_backend *backend, const VkDescriptorSetLayout *sets,
-                                                  uint32_t count, const VkPushConstantRange &push);
+                                                  uint32_t count, const VkPushConstantRange &push,
+                                                  VkPipelineLayoutCreateFlags flags = 0);
+VkPipeline vulkan_pack_fragment_library(s_vulkan_backend *backend, const s_vulkan_shader_stage &stage,
+                                        VkPipelineLayout layout, const s_vulkan_graphics_state &state);
+s_vulkan_pipeline *vulkan_pack_link_pipeline(s_vulkan_backend *backend, const VkPipeline libraries[2],
+                                             VkPipelineLayout layout, const s_xenos_vertex_input *vertex_input,
+                                             const s_vulkan_graphics_state *state);
+VkImageView vulkan_image_first_layer_view(s_vulkan_backend *backend, s_vulkan_image *image);
+bool vulkan_cmd_transfer_clear_depth(s_vulkan_backend *backend, s_vulkan_image *image,
+                                     uint32_t flags, float depth, uint32_t stencil);
+void vulkan_cmd_snapshot_sampleable(s_vulkan_backend *backend, s_vulkan_image *image);
 bool vulkan_bindless_create(s_vulkan_backend *backend);
 void vulkan_bindless_destroy(s_vulkan_backend *backend);
 void vulkan_bindless_set_dummy(s_vulkan_backend *backend, uint32_t binding, uint64_t identity);
@@ -537,6 +693,7 @@ inline VkDescriptorSet vulkan_gpu_native_bind_group(gpu_bind_group group)
 }
 
 /* Translate when the draw state changes. The resulting value can be reused across pipeline binds. */
+void vulkan_gpu_translate_graphics_state(const s_gpu_graphics_state &state, s_vulkan_graphics_state *out);
 void vulkan_gpu_translate_dynamic_state(const s_gpu_graphics_state *state, s_vulkan_dynamic_state *out);
 
 enum e_dynamic_state_valid {
@@ -569,10 +726,12 @@ inline void invalidate_command_state(s_vulkan_backend *backend, bool preserve_se
     backend->bound_vertex_mask = 0;
     backend->viewport_valid = backend->scissor_valid = 0;
     backend->bound_pipelines[0] = backend->bound_pipelines[1] = VK_NULL_HANDLE;
+    backend->bound_index_src = nullptr;
     backend->bound_index_buffer = VK_NULL_HANDLE;
     if (!preserve_sets) {
         backend->bound_sets[0].valid_mask = backend->bound_sets[1].valid_mask = 0;
         backend->pushed_layout = VK_NULL_HANDLE;
+        backend->pushed_valid_mask = 0;
     }
 }
 
@@ -652,6 +811,8 @@ inline void bind_group(s_vulkan_backend *backend, const s_vulkan_pipeline *pipel
 
 inline void prepare_draw(s_vulkan_backend *backend)
 {
+    backend->pass_writes |= backend->draw_writes;
+    backend->pass_tests |= backend->draw_tests;
     if (__builtin_expect(!backend->rendering_dirty, 0)) {
         backend->rendering_dirty = 1;
         for (uint32_t i = 0; i < backend->rendering_color_count && i < VULKAN_MAX_COLOR_ATTACHMENTS; i++)
@@ -661,15 +822,14 @@ inline void prepare_draw(s_vulkan_backend *backend)
             backend->rendering_depth->attachment_dirty = 1;
     }
     if (__builtin_expect(backend->pass_trace_active_span != 0, 0))
-        backend->frames[backend->frame_index].pass_trace_spans[backend->pass_trace_active_span - 1u].draws++;
+        backend->frames[backend->frame_index].pass_trace->spans[backend->pass_trace_active_span - 1u].draws++;
 }
 
 inline void record_dispatch(s_vulkan_backend *backend, VkCommandBuffer command_buffer,
                             uint32_t groups_x, uint32_t groups_y, uint32_t groups_z)
 {
-    backend->vk.vkCmdDispatch(command_buffer, groups_x, groups_y, groups_z);
-    if (backend->bindless.set == VK_NULL_HANDLE)
-        invalidate_command_state(backend);
+    backend->commands.emit(backend->vk.vkCmdDispatch, command_buffer, groups_x, groups_y, groups_z);
+    // Dispatch consumes the compute bindings. It leaves both bind points and graphics dynamic state intact.
 }
 
 void dispatch_traced(s_vulkan_backend *backend, VkCommandBuffer command_buffer, uint32_t groups_x, uint32_t groups_y,
@@ -680,18 +840,26 @@ void dispatch_traced(s_vulkan_backend *backend, VkCommandBuffer command_buffer, 
 inline void vulkan_cmd_push_constants_inline(s_vulkan_backend *backend, VkPipelineLayout layout,
                                              VkShaderStageFlags stages, uint32_t offset, uint32_t size, const void *data)
 {
-    const bool full = offset == 0 && size == sizeof(backend->pushed_bytes);
-    if (full && vulkan_recording::command_state_known(backend) && backend->pushed_layout == layout &&
-        backend->pushed_stages == stages && memcmp(backend->pushed_bytes, data, size) == 0)
+    const bool cacheable = offset <= sizeof(backend->pushed_bytes) && size <= sizeof(backend->pushed_bytes) - offset;
+    if (cacheable && vulkan_recording::command_state_known(backend) && backend->pushed_layout == layout &&
+        backend->pushed_stages == stages && backend->pushed_offset == offset && backend->pushed_size == size &&
+        memcmp(backend->pushed_bytes + offset, data, size) == 0)
         return;
     const VkCommandBuffer cmd = vulkan_recording::recording_command_buffer(backend, "vulkan_cmd_push_constants");
     if (cmd == 0)
         return;
-    backend->vk.vkCmdPushConstants(cmd, layout, stages, offset, size, data);
-    backend->pushed_layout = full ? layout : VK_NULL_HANDLE;
-    if (full) {
+    backend->commands.emit_push_constants(cmd, layout, stages, offset, size, data);
+    backend->pushed_layout = cacheable ? layout : VK_NULL_HANDLE;
+    backend->pushed_valid_mask = 0;
+    if (cacheable) {
+        backend->pushed_offset = offset;
+        backend->pushed_size = size;
         backend->pushed_stages = stages;
-        memcpy(backend->pushed_bytes, data, size);
+        memcpy(backend->pushed_bytes + offset, data, size);
+        if ((offset & 3u) == 0 && (size & 3u) == 0 && offset + size <= 128u) {
+            const uint32_t d0 = offset >> 2, dn = size >> 2;
+            backend->pushed_valid_mask = (dn >= 32u ? ~0u : ((1u << dn) - 1u)) << d0;
+        }
     }
 }
 
@@ -713,7 +881,7 @@ inline void vulkan_cmd_set_viewport_inline(s_vulkan_backend *backend, float x, f
         return;
     backend->viewport = { x, vy, width, vh, min_depth, max_depth };
     backend->viewport_valid = 1;
-    backend->vk.vkCmdSetViewport(command_buffer, 0, 1, &backend->viewport);
+    backend->commands.emit(backend->vk.vkCmdSetViewport, command_buffer, 0, 1, command_array(&backend->viewport));
 }
 
 inline void vulkan_cmd_set_scissor_inline(s_vulkan_backend *backend, int32_t x, int32_t y, uint32_t width,
@@ -729,7 +897,7 @@ inline void vulkan_cmd_set_scissor_inline(s_vulkan_backend *backend, int32_t x, 
         return;
     backend->scissor = { { x, y }, { width, height } };
     backend->scissor_valid = 1;
-    backend->vk.vkCmdSetScissor(command_buffer, 0, 1, &backend->scissor);
+    backend->commands.emit(backend->vk.vkCmdSetScissor, command_buffer, 0, 1, command_array(&backend->scissor));
 }
 
 /* NULL uses the linked pipeline's default dynamic state. Static pipelines ignore the state argument. */
@@ -781,8 +949,8 @@ inline void vulkan_cmd_bind_group_pair_native(s_vulkan_backend *backend, const s
     } else if (same1) {
         if ((bound.valid_mask & 1u) != 0 && bound.sets[0] == set0 && bound.offset_count[0] == offset_count0 &&
             offset_count0 <= VULKAN_MAX_DYNAMIC_OFFSETS) {
-            backend->vk.vkCmdBindDescriptorSets(command_buffer, (VkPipelineBindPoint)bind_point, layout, 0, 1, &set0,
-                                                offset_count0, offsets0);
+            backend->commands.emit_bind_descriptor_sets(command_buffer, (VkPipelineBindPoint)bind_point, layout, 0, 1,
+                                                        &set0, offset_count0, offsets0);
             backend->bind_counters.sets++;
             if (offset_count0 != 0)
                 memcpy(bound.offsets[0], offsets0, offset_count0 * sizeof(*offsets0));
@@ -802,15 +970,15 @@ inline void vulkan_cmd_bind_vertex_buffer_native(s_vulkan_backend *backend, uint
     const uint32_t mask = binding < XENOS_VERTEX_MAX_STREAMS ? 1u << binding : 0u;
     if (command_state_known(backend) && (backend->bound_vertex_mask & mask) != 0) {
         const s_vulkan_bound_vertex_buffer &bound = backend->bound_vertices[binding];
-        if (bound.buffer == buffer->buffer && bound.offset == offset && bound.stride == stride)
+        if ((bound.src == buffer || bound.buffer == buffer->buffer) && bound.offset == offset && bound.stride == stride)
             return;
     }
     const VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_bind_vertex_buffer");
     if (command_buffer == 0)
         return;
-    backend->vk.vkCmdBindVertexBuffers2(command_buffer, binding, 1, &buffer->buffer, &offset, 0, &stride);
+    backend->commands.emit_bind_vb2_1(command_buffer, binding, buffer->buffer, offset, stride);
     if (mask != 0) {
-        backend->bound_vertices[binding] = { buffer->buffer, offset, stride };
+        backend->bound_vertices[binding] = { buffer, buffer->buffer, offset, stride };
         backend->bound_vertex_mask |= mask;
     }
 }
@@ -820,7 +988,7 @@ inline void vulkan_cmd_bind_index_buffer_native(s_vulkan_backend *backend, const
 {
     using namespace vulkan_recording;
     if (__builtin_expect(command_state_known(backend) && backend->bound_index_buffer != VK_NULL_HANDLE &&
-                         backend->bound_index_buffer == buffer->buffer &&
+                         (backend->bound_index_src == buffer || backend->bound_index_buffer == buffer->buffer) &&
                          backend->bound_index_offset == offset && backend->bound_index_type == index_type,
                          1)) {
         backend->bind_counters.index_buffers_skipped++;
@@ -829,7 +997,8 @@ inline void vulkan_cmd_bind_index_buffer_native(s_vulkan_backend *backend, const
     const VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_bind_index_buffer");
     if (command_buffer == 0)
         return;
-    backend->vk.vkCmdBindIndexBuffer(command_buffer, buffer->buffer, offset, index_type);
+    backend->commands.emit_bind_ib(command_buffer, buffer->buffer, offset, index_type);
+    backend->bound_index_src = buffer;
     backend->bound_index_buffer = buffer->buffer;
     backend->bound_index_offset = offset;
     backend->bound_index_type = index_type;
@@ -843,7 +1012,7 @@ inline void vulkan_cmd_draw_inline(s_vulkan_backend *backend, uint32_t vertex_co
     const VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_draw");
     if (__builtin_expect(command_buffer != 0, 1)) {
         prepare_draw(backend);
-        backend->vk.vkCmdDraw(command_buffer, vertex_count, instance_count, first_vertex, first_instance);
+        backend->commands.emit_draw(command_buffer, vertex_count, instance_count, first_vertex, first_instance);
     }
 }
 
@@ -854,8 +1023,8 @@ inline void vulkan_cmd_draw_indexed_inline(s_vulkan_backend *backend, uint32_t i
     const VkCommandBuffer command_buffer = recording_command_buffer(backend, "vulkan_cmd_draw_indexed");
     if (__builtin_expect(command_buffer != 0, 1)) {
         prepare_draw(backend);
-        backend->vk.vkCmdDrawIndexed(command_buffer, index_count, instance_count, first_index, vertex_offset,
-                                     first_instance);
+        backend->commands.emit_draw_indexed(command_buffer, index_count, instance_count, first_index, vertex_offset,
+                                            first_instance);
     }
 }
 

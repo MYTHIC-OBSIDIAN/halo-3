@@ -206,7 +206,11 @@ unsigned high1secrate(int frames, unsigned *ends, unsigned rate, int *hs, int *c
 extern int g_bink_sound_tracks[];
 extern char g_bink_error_string[];
 extern int g_bink_io_thread;
+#ifdef HALO3_64BIT
+extern __UINTPTR_TYPE__ g_bink_sound_thread;
+#else
 extern long g_bink_sound_thread;
+#endif
 extern binkread_sound_system_state g_bink_sound_system;
 }
 
