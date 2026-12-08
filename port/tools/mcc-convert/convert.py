@@ -91,6 +91,9 @@ TAG_PATCHES = [
     ('landslide.map', _LS_BSP, ('Materials', 10, 'RenderMethod'), _LS_PANEL),
     ('landslide.map', _LS_BSP, ('CollisionMaterials', 3, 'RenderMethod'), _LS_PANEL),
     ('landslide.map', _LS_BSP, ('CollisionMaterials', 3, 'RuntimeGlobalMaterialIndex'), 99),
+    # Landslide's zip line cable (the zipwire instance's second part): a material with no shader at all, which the
+    # game does not draw; given the map's riverworld metal (asked for: the cable was not visible)
+    ('landslide.map', _LS_BSP, ('Materials', 16, 'RenderMethod'), ('rmsh', 'levels\\multi\\riverworld\\shaders\\riverworld_metal')),
 ]
 # The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
 # Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
