@@ -301,7 +301,7 @@
 ## Large collision BSPs; script object constants; Forge text (2026-12-01)
 - Diamondback, Reactor and Skybridge keep their collision in MCC's LargeCollisionBsps (62263 / 60744 planes;
   Skybridge 42706 2D nodes): past what the retail layout holds (15-bit plane designators, 15-bit 2D children).
-  The port reads a large layout (include/physics/collision_bsp_large.h), told apart by the signature 'lbsp' in
+  The port reads a large layout (include/physics/collision_bsp_large.h), told apart by the signature 'lbsp' ('lbs2' with wide 3D nodes past 65536 planes) in
   the bsp3d_nodes block header's definition word, which no retail BSP has; every retail map runs the original
   code. Only the BSP tree changes: 3D node planes read unsigned (16-bit), references 8 bytes and 2D nodes 20
   bytes (32-bit, flag 0x80000000). largebsp.py orders the planes so every surface and cluster portal plane is

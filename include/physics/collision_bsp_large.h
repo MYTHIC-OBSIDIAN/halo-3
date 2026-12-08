@@ -15,8 +15,12 @@
 //   bsp2d_nodes       collision_large_bsp2d_node (20 bytes): children as above
 //   surfaces, edges, vertices: retail
 // The signature is the definition word of the bsp3d_nodes block header (unused by the game at run time).
+// A BSP with more than 65536 planes (Digsite's Beachhead: 73378) has the signature 'lbs2' and wide 3D nodes: front
+// child in bits 63..41, back child in 40..18, plane in 17..0 (unsigned, up to 262143 planes); a child is a node index,
+// 0x400000 | leaf index, or 0x7fffff for none. Read here as the 24-bit children of the other layout.
 
 #include "physics/collision_bsp_types.h"
+#include "physics/bsp3d.h"
 #include "math/real_math_types.h"
 
 #if !defined(_XBOX) || defined(__clang__)
@@ -28,6 +32,7 @@
 enum
 {
     k_collision_bsp_large_signature = 0x6c627370, // 'lbsp'
+    k_collision_bsp_large_wide_signature = 0x6c627332, // 'lbs2'
 };
 
 struct collision_large_reference
@@ -54,9 +59,41 @@ static __forceinline unsigned int collision_bsp_large_block_definition_word(cons
     return *(const unsigned int *)block_definition;
 }
 
+static __forceinline bool collision_bsp_large_signature_test(unsigned int word)
+{
+    return word == k_collision_bsp_large_signature || word == k_collision_bsp_large_wide_signature;
+}
+
 static __forceinline bool collision_bsp_is_large(const collision_bsp *bsp)
 {
-    return collision_bsp_large_block_definition_word(&bsp->bsp3d_nodes.definition) == k_collision_bsp_large_signature;
+    return collision_bsp_large_signature_test(collision_bsp_large_block_definition_word(&bsp->bsp3d_nodes.definition));
+}
+
+static __forceinline bool collision_bsp_large_is_wide(const collision_bsp *bsp)
+{
+    return collision_bsp_large_block_definition_word(&bsp->bsp3d_nodes.definition) == k_collision_bsp_large_wide_signature;
+}
+
+// a large BSP's 3D node child (0: back, 1: front) as the 24-bit layout has it: a node index, a leaf with bit 23 set,
+// or -1 for none
+static __forceinline long collision_bsp_large_node_child(const bsp3d_node *node, bool wide, long child)
+{
+    if (!wide)
+        return (long)(child ? node->front_child : node->back_child);
+    const unsigned long long raw = *(const unsigned long long *)node;
+    const unsigned long value = (unsigned long)((raw >> (child ? 41 : 18)) & 0x7fffff);
+    if (value == 0x7fffff)
+        return -1;
+    if (value & 0x400000)
+        return (long)(0xff800000UL | (value & 0x3fffff));
+    return (long)value;
+}
+
+static __forceinline long collision_bsp_large_node_plane(const bsp3d_node *node, bool wide)
+{
+    if (!wide)
+        return (long)(unsigned short)node->plane;
+    return (long)(*(const unsigned long long *)node & 0x3ffff);
 }
 #endif
 

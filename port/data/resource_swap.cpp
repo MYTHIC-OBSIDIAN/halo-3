@@ -381,11 +381,13 @@ void walk_control_array(s_resource_walk *w, const uint8_t *base, uint32_t struct
 // definition word 'lbsp'. Its blocks are retail but for bsp2d_references (8-byte elements) and bsp2d_nodes (20-byte),
 // all 32-bit words; the converter keeps those two in paged data.
 const uint32_t k_collision_bsp_large_signature = 0x6c627370u;
+const uint32_t k_collision_bsp_large_wide_signature = 0x6c627332u; // 'lbs2': wide 3D nodes, the same blocks
 
 bool is_large_collision_geometry(const uint8_t *base)
 {
     const uint32_t word = load_u32(base + 8);
-    return word == k_collision_bsp_large_signature || word == bswap32(k_collision_bsp_large_signature);
+    return word == k_collision_bsp_large_signature || word == bswap32(k_collision_bsp_large_signature)
+        || word == k_collision_bsp_large_wide_signature || word == bswap32(k_collision_bsp_large_wide_signature);
 }
 
 void walk_large_collision_geometry(s_resource_walk *w, const uint8_t *base)

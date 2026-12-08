@@ -482,9 +482,13 @@ bool collision_surface_test_point(const collision_bsp *bsp, short breakable_surf
 // The functions above with the large layouts: 3D node planes unsigned 16-bit, references and 2D nodes 32-bit
 // (flip/leaf flag 0x80000000). Surfaces, edges, vertices and leaves are retail and handled by the functions above.
 
-static __forceinline long large_bsp3d_node_get_plane(const bsp3d_node *node)
+static __forceinline long large_bsp3d_node_get_plane(const collision_bsp *bsp, const bsp3d_node *node)
 {
-    return (long)(unsigned short)node->plane;
+    return collision_bsp_large_node_plane(node, collision_bsp_large_is_wide(bsp));
+}
+static __forceinline long large_bsp3d_node_get_child_index(const collision_bsp *bsp, const bsp3d_node *node, long child)
+{
+    return collision_bsp_large_node_child(node, collision_bsp_large_is_wide(bsp), child);
 }
 
 static long large_bsp2d_test_point(const collision_bsp *bsp, const real_point2d *point, long index)
@@ -529,9 +533,9 @@ static void large_bsp3d_test_sphere_recursive(test_sphere_data *data, long node_
     if (!(node_index & 0x800000))
     {
         const bsp3d_node *node = &((const bsp3d_node *)bsp->bsp3d_nodes.address)[node_index];
-        long back_child = collision_bsp_bsp3d_node_get_child_index(node, 0);
-        long front_child = collision_bsp_bsp3d_node_get_child_index(node, 1);
-        long plane_index = large_bsp3d_node_get_plane(node);
+        long back_child = large_bsp3d_node_get_child_index(bsp, node, 0);
+        long front_child = large_bsp3d_node_get_child_index(bsp, node, 1);
+        long plane_index = large_bsp3d_node_get_plane(bsp, node);
         const real_plane3d *plane = &((const real_plane3d *)bsp->planes.address)[plane_index];
         float distance = (dot_product3d(&plane->normal, data->point) - plane->d);
         bool behind = distance < data->radius;
@@ -555,7 +559,7 @@ static void large_bsp3d_test_sphere_recursive(test_sphere_data *data, long node_
         }
         else
         {
-            large_bsp3d_test_sphere_recursive(data, collision_bsp_bsp3d_node_get_child_index(node, in_front));
+            large_bsp3d_test_sphere_recursive(data, large_bsp3d_node_get_child_index(bsp, node, in_front));
             if (COLLISION_BSP_TEST_SPHERE_DONE(data))
                 return;
         }
@@ -632,7 +636,7 @@ static bool large_collision_bsp_test_vector_recursive(test_vector_data *data, lo
     while (!(node_index & (1 << 23)))
     {
         const bsp3d_node *node = &((const bsp3d_node *)data->bsp->bsp3d_nodes.address)[node_index & 0x7fffff];
-        long node_plane_index = large_bsp3d_node_get_plane(node);
+        long node_plane_index = large_bsp3d_node_get_plane(data->bsp, node);
         const real_plane3d *plane = &((const real_plane3d *)data->bsp->planes.address)[node_plane_index];
         float distance = plane3d_distance_to_point(plane, data->point);
         float dot = dot_product3d(data->vector, &plane->normal);
@@ -646,19 +650,19 @@ static bool large_collision_bsp_test_vector_recursive(test_vector_data *data, lo
             bool front = dot > 0.0f;
             float t = -distance / dot;
 
-            if (large_collision_bsp_test_vector_recursive(data, collision_bsp_bsp3d_node_get_child_index(node, !front), t0, t))
+            if (large_collision_bsp_test_vector_recursive(data, large_bsp3d_node_get_child_index(data->bsp, node, !front), t0, t))
                 return true;
 
             if (data->result->fraction <= t)
                 return false;
 
             data->plane_index = node_plane_index;
-            node_index = collision_bsp_bsp3d_node_get_child_index(node, front);
+            node_index = large_bsp3d_node_get_child_index(data->bsp, node, front);
             t0 = t;
         }
         else
         {
-            node_index = collision_bsp_bsp3d_node_get_child_index(node, front0);
+            node_index = large_bsp3d_node_get_child_index(data->bsp, node, front0);
         }
     }
 

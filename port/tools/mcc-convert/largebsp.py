@@ -10,10 +10,14 @@ layout (halo-3 include/physics/collision_bsp_large.h), which only the PC build r
   surfaces, edges, vertices: retail
 The bsp3d_nodes header's definition word carries the signature 'lbsp'. Every block goes to the required page (the
 port's resource swap walks the two wide blocks there).
+
+A BSP with more than 65536 planes (Beachhead's 73378) takes the wide node layout instead, signature 'lbs2': front 23 |
+back 23 | plane 18 (children: node index, 0x400000 | leaf, 0x7fffff none).
 """
 import struct
 
 SIGNATURE = 0x6c627370
+WIDE_SIGNATURE = 0x6c627332
 PAGED = 2
 
 
@@ -30,6 +34,17 @@ def node_child(c):
     leaf = c & 0x7fffffff
     if leaf >= 0x800000: raise ValueError('large BSP: leaf %d past 23 bits' % leaf)
     return 0x800000 | leaf
+
+
+def wide_child(c):
+    """a child in the wide layout's 23 bits: node index, 0x400000 | leaf, 0x7fffff none"""
+    if c >= 0:
+        if c >= 0x400000: raise ValueError('large BSP: 3D node child %d past 22 bits' % c)
+        return c
+    if c == -1: return 0x7fffff
+    leaf = c & 0x7fffffff
+    if leaf >= 0x3fffff: raise ValueError('large BSP: leaf %d past 22 bits' % leaf)
+    return 0x400000 | leaf
 
 
 def u16(v, what):
@@ -52,7 +67,8 @@ def convert(L, sbsp):
     first |= {p['PlaneIndex'] for p in portals if p['PlaneIndex'] >= 0}
     order = sorted(first) + [i for i in range(len(planes)) if i not in first]
     if len(first) >= 0x8000: raise ValueError('large BSP: %d surface/portal planes' % len(first))
-    if len(planes) > 0x10000: raise ValueError('large BSP: %d planes' % len(planes))
+    wide = len(planes) > 0x10000
+    if len(planes) > 0x40000: raise ValueError('large BSP: %d planes' % len(planes))
     remap = {old: new for new, old in enumerate(order)}
     for p in portals:
         if p['PlaneIndex'] >= 0: p['PlaneIndex'] = remap[p['PlaneIndex']]
@@ -60,6 +76,8 @@ def convert(L, sbsp):
 
     def node(n):
         if n['Plane'] < 0: raise ValueError('large BSP: negative 3D node plane')
+        if wide:
+            return ((wide_child(n['FrontChild']) << 41) | (wide_child(n['BackChild']) << 18) | remap[n['Plane']],)
         return ((node_child(n['FrontChild']) << 40) | (node_child(n['BackChild']) << 16) | remap[n['Plane']],)
 
     def designator(d):
@@ -89,7 +107,7 @@ def convert(L, sbsp):
         return (l['Flags'] & 0xff, l['Flags2'] & 0xff, l['Bsp2dReferenceCount'], l['FirstBsp2dReference'] & 0xffffffff)
 
     return {
-        'Bsp3dNodes': rawblock(nodes, '>Q', node, SIGNATURE),
+        'Bsp3dNodes': rawblock(nodes, '>Q', node, WIDE_SIGNATURE if wide else SIGNATURE),
         'Planes': rawblock([planes[i] for i in order], '>4f', lambda p: tuple(p['Value'])),
         'Leaves': rawblock(leaves, '>BBHI', leaf),
         'Bsp2dReferences': rawblock(refs, '>II', ref),

@@ -151,5 +151,25 @@
   "picture": "/home/claude/mcc/maps/pictures/wave2/beaver_creek.png",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "beachhead",
+  "name": "Beachhead",
+  "map_id": 809,
+  "folder": "digsite",
+  "description": "A beach landing between sea stacks and palms, cut from Halo 3.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/beachead.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "damn",
+  "name": "Damn",
+  "map_id": 810,
+  "folder": "digsite",
+  "description": "A dam at night: floodlit buildings over dark water, cut from Halo 3.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/damn.png",
+  "min_players": 2,
+  "max_players": 16
  }
 ]
