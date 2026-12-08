@@ -55,6 +55,8 @@ _FT = 'levels\\temp\\flood_tunnels\\'
 _RUBBER = ('bitm', _FT + 'bitmaps\\rubber_mat_a_dif')
 _BH_BSP = ('sbsp', 'levels\\dlc2\\beachhead\\beachhead')
 _BH_ROCK = ('rmsh', 'levels\\dlc2\\beachhead\\shaders\\nature\\rock_sandstone_big')
+_FO_BSP = ('sbsp', 'levels\\dlc2\\fortress\\fortress')
+_FO_METAL = ('rmsh', 'levels\\solo\\070_waste\\shaders\\waste_metal_b')
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -77,6 +79,10 @@ TAG_PATCHES = [
     ('beachhead.map', _BH_BSP, ('Materials', 18, 'RenderMethod'), _BH_ROCK),
     ('beachhead.map', _BH_BSP, ('CollisionMaterials', 2, 'RenderMethod'), _BH_ROCK),
     ('beachhead.map', _BH_BSP, ('CollisionMaterials', 2, 'RuntimeGlobalMaterialIndex'), 103),
+    # Fortress's likewise: given its Forerunner metal (070_waste's waste_metal_b, the map's most used; asked for)
+    ('fortress.map', _FO_BSP, ('Materials', 49, 'RenderMethod'), _FO_METAL),
+    ('fortress.map', _FO_BSP, ('CollisionMaterials', 30, 'RenderMethod'), _FO_METAL),
+    ('fortress.map', _FO_BSP, ('CollisionMaterials', 30, 'RuntimeGlobalMaterialIndex'), 99),
 ]
 # The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
 # Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
