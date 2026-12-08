@@ -349,6 +349,7 @@ class Converter:
         for k, i in self.w.tag_index.items():
             if k[0] == 'zone': self.w.tags[i][2] = z
             if k[0] == 'play': self.w.tags[i][2] = p
+        self.coll_model_datums()
         self.copy_locale()
         info = self.w.write(out, header_patch=self.rb.precache_header_patch, map_name=os.path.basename(self.scenario[1]),
                             scenario_path=self.scenario[1])
@@ -614,6 +615,42 @@ class Converter:
                 if obj and 'spawn_point' in obj[1]:
                     e['Position'] = (x, y, z); e['Rotation'] = (math.radians(yaw), 0.0, 0.0)
             note('TEST respawn points moved', test)
+
+    def coll_model_datums(self):
+        """A collision model's BSP physics (its geometry shapes) name its model by datum (GeometryShape 'Model', a raw
+        tag index, not a reference): the game takes the surfaces' materials from that model's (hlmt) materials. Each
+        source map's datum names a tag of that map, so copied as it was it named another tag of this one: something
+        touching Diamondback's cracks (crack_01) read a non-model as the model and crashed (flipping an Anti-Air
+        Wraith there). Set to the datum here of the model that uses the collision model (of its name when several
+        do), and none (-1) where no model here uses it."""
+        users = collections.defaultdict(list)
+        for i, (g, n, tree) in enumerate(self.w.tags):
+            if g == 'hlmt' and tree:
+                cm = tree.get('CollisionModel')
+                if isinstance(cm, tuple) and cm[0] == 'coll':
+                    users[cm[1]].append((n, i))
+
+        def shapes(v):
+            if isinstance(v, dict):
+                gs = v.get('GeometryShape')
+                if isinstance(gs, dict) and 'Model' in gs:
+                    yield gs
+                for x in v.values():
+                    yield from shapes(x)
+            elif isinstance(v, list):
+                for x in v:
+                    yield from shapes(x)
+        for g, n, tree in self.w.tags:
+            if g != 'coll' or not tree:
+                continue
+            us = users.get(n, [])
+            pick = next((i for un, i in us if un == n), us[0][1] if us else None)
+            datum = self.w.datum(pick) if pick is not None else 0xffffffff
+            for gs in shapes(tree):
+                if gs['Model'] in (0xffffffff, -1) or gs['Model'] == datum:
+                    continue
+                gs['Model'] = datum
+                note('collision model geometry shapes given their model here', (n, '%08x' % datum))
 
     def phmo_mopp_headers(self, ref, tree):
         """a physics model's MOPP codes (its mopp shapes'): MCC writes their hkpMoppCode headers 64-bit little-endian,
