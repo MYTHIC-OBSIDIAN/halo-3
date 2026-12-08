@@ -5,11 +5,6 @@
 #include "cseries/atomic_intrinsics.h"
 #include "shell/shell.h"
 #include "main/levels_globals.h"
-#if !defined(_XBOX) || defined(__clang__)
-// The catalogue's items (k_saved_game_item_maximum) kept for the downloadable content's packages: the saved games
-// take at most the rest
-static const long k_content_catalogue_marketplace_reserve = 16;
-#endif
 
 // @address 0x2f7990 ??1exception@std@@UAA@XZ
 // @address 0x2f79a0 ?_Doraise@bad_alloc@std@@MBAXXZ

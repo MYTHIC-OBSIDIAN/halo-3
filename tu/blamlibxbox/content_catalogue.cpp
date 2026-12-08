@@ -1147,12 +1147,23 @@ extern "C" int content_catalogue_is_name_available(c_content_catalogue *catalogu
 extern "C" long content_catalogue_get_remaining_slots(c_content_catalogue *catalogue, long game_content_type, long unused)
 {
     c_saved_game_scope_lock lock;
+#if !defined(_XBOX) || defined(__clang__)
+    // The port: no console quota (100 maps, game types and films; 50 screenshots and clips). A profile saves as many
+    // items as its catalogue lists: k_saved_game_item_maximum, less the room kept for the downloadable content's
+    // packages (content_catalogue_tasks.cpp), shared by every kind of saved game.
+    long remaining = k_saved_game_item_maximum - k_content_catalogue_marketplace_reserve;
+#else
     long remaining = game_content_type != _game_content_type_shot ? 100 : 50;
+#endif
     if (content_catalogue_has_storage_device(catalogue) && catalogue->m_flags.test(1) && catalogue->m_data != 0 && catalogue->m_data->valid) {
         for (long index = content_catalogue_get_first_item_index(catalogue); index != -1; index = content_catalogue_get_next_item_index(catalogue, index)) {
             s_saved_game_item_metadata_packed metadata;
             if (!content_catalogue_item_metadata_matches(catalogue, index, &metadata))
                 continue;
+#if !defined(_XBOX) || defined(__clang__)
+            --remaining;
+            continue;
+#endif
             if (game_content_type == _game_content_type_shot) {
                 if (metadata.file_type == _game_content_type_clip)
                     --remaining;

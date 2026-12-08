@@ -7,6 +7,8 @@
 // content_catalogue_tasks.cpp, c_controller.cpp) and the map, game type and film lists' (gui_selected_items_*).
 #if !defined(_XBOX) || defined(__clang__)
 #define k_saved_game_item_maximum 2048
+// The catalogue's items kept for the downloadable content's packages after the saved games (content_catalogue_tasks.cpp)
+#define k_content_catalogue_marketplace_reserve 16
 #else
 #define k_saved_game_item_maximum 151
 #endif
