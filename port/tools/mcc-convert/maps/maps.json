@@ -171,5 +171,25 @@
   "picture": "/home/claude/mcc/maps/pictures/wave2/damn.png",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "desecration",
+  "name": "Desecration",
+  "map_id": 811,
+  "folder": "digsite",
+  "description": "A Covenant spire rising from a misty canyon. Unfinished ODST DLC map.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/desecration.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "fortress",
+  "name": "Fortress",
+  "map_id": 812,
+  "folder": "digsite",
+  "description": "Forerunner halls around a beam of light, cut from Halo 3.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/fortress.png",
+  "min_players": 2,
+  "max_players": 16
  }
 ]
