@@ -131,5 +131,25 @@
   "picture": "/home/claude/mcc/maps/pictures/playground.jpg",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "anxiety",
+  "name": "Anxiety",
+  "map_id": 807,
+  "folder": "digsite",
+  "description": "A box canyon with a base at each end and a bridge over the top. Unfinished ODST DLC map.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/anxiety.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "battlecreek",
+  "name": "Beaver Creek",
+  "map_id": 808,
+  "folder": "digsite",
+  "description": "The classic creek between two bases, remade for Halo 3 and never shipped.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/beaver_creek.png",
+  "min_players": 2,
+  "max_players": 16
  }
 ]
