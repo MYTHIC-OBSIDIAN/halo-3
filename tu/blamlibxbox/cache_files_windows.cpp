@@ -953,10 +953,17 @@ extern "C" void cache_files_windows_initialize(void)
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+static void cache_files_windows_drop_stale_copy(const char *path);
+#endif
+
 // @address 0x1f3500 cache_files_windows_set_active_map
 extern "C" bool cache_files_windows_set_active_map(const char *path, s_cache_file_header *header)
 {
     bool result = false;
+#if !defined(_XBOX) || defined(__clang__)
+    cache_files_windows_drop_stale_copy(path);
+#endif
     long file_index = game_state_xenon_find_file_by_path(path);
     if (cache_files_windows_is_external_map_path(path))
         content_catalogue_make_ready_for_path(path, true);
@@ -1043,6 +1050,40 @@ static __forceinline bool cache_files_windows_read_header(const char *path, s_ca
     }
     return result;
 }
+#if !defined(_XBOX) || defined(__clang__)
+// PC: a cached multiplayer map is a copy of its source as it was when copied, and only the level files' copies are
+// checked against their sources (above): on the 360 a map never changed. A converted map replaced by a newer version
+// (a fix to Sky Bridge's containers, Diamondback's crash) kept playing as the old copy. The first time in a session
+// that a cached map is wanted, its source's content checksum (s_cache_file_header.cached_map_checksum, which the copy
+// is verified against) is compared with the copy's; a copy of another version is dropped, so the map is copied again
+// (or played from its source meanwhile). A source that cannot be read leaves the copy as it is.
+static void cache_files_windows_drop_stale_copy(const char *path)
+{
+    static unsigned long s_checked_files;
+    c_static_string<256> canonical_path;
+    cache_files_windows_get_canonical_map_path(path, &canonical_path);
+    long index = game_state_xenon_find_file_by_path(canonical_path.get_string());
+    if (index == NONE || index < 3 || index >= 32 || (s_checked_files & (1UL << index)) != 0
+        || index == xenon_game_state_globals.active_file_index || index == xenon_game_state_globals.pending_file_index)
+        return;
+    s_checked_files |= 1UL << index;
+    if (cache_files_windows_is_external_map_path(canonical_path.get_string()))
+        content_catalogue_make_ready_for_path(canonical_path.get_string(), true);
+    s_cache_file_header source_header;
+    cache_files_windows_header_construct(&source_header);
+    if (!cache_files_windows_read_header(canonical_path.get_string(), &source_header))
+        return;
+    s_xenon_game_state_file *file = cache_files_windows_map_file_get(index);
+    if (source_header.cached_map_checksum == file->header.cached_map_checksum)
+        return;
+    c_static_string<256> line;
+    line.print("port: map cache: %s changed since it was copied (checksum %08lx, the copy's %08lx); copying it again\n",
+        canonical_path.get_string(), (unsigned long)source_header.cached_map_checksum,
+        (unsigned long)file->header.cached_map_checksum);
+    port_write_error(line.get_string());
+    cached_map_file_close(index);
+}
+#endif
 // @address 0x1f3df8 cache_files_windows_scan_cached_maps
 extern "C" void cache_files_windows_scan_cached_maps(bool *success_out)
 {
@@ -1805,6 +1846,9 @@ extern "C" void cache_files_windows_idle(void)
     s_cache_files_windows_cached_map *request = &g_cache_files_windows_pending_load.m_cached_maps[1];
     if (request->name.m_string[0] == 0)
         return;
+#if !defined(_XBOX) || defined(__clang__)
+    cache_files_windows_drop_stale_copy(request->name.m_string);
+#endif
 
     s_failed_map *failed_map = find_failed_map(request->name.m_string);
     bool failed_too_often = failed_map && failed_map->failure_count >= 3;
