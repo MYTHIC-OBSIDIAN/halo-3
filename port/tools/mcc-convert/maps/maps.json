@@ -211,5 +211,25 @@
   "picture": "/home/claude/mcc/maps/pictures/wave2/midship.png",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "sanctuary",
+  "name": "Sanctuary",
+  "map_id": 815,
+  "folder": "digsite",
+  "description": "The Halo 2 temple ruins by the water, remade for Halo 3 and never shipped.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/sanctuary.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "warthog_inc",
+  "name": "Warthog Inc",
+  "map_id": 816,
+  "folder": "digsite",
+  "description": "A cliffside base in early blockout, cut from Halo 3.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/warthog_inc.png",
+  "min_players": 2,
+  "max_players": 16
  }
 ]

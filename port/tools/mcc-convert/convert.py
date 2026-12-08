@@ -59,6 +59,8 @@ _FO_BSP = ('sbsp', 'levels\\dlc2\\fortress\\fortress')
 _FO_METAL = ('rmsh', 'levels\\solo\\070_waste\\shaders\\waste_metal_b')
 _LS_BSP = ('sbsp', 'levels\\dlc2\\landslide\\landslide')
 _LS_PANEL = ('rmsh', 'levels\\multi\\riverworld\\shaders\\forerunner\\panel_generic_simple')
+_SA_BSP = ('sbsp', 'levels\\dlc2\\sanctuary\\sanctuary')
+_SA = 'levels\\dlc2\\sanctuary\\shaders\\'
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -94,7 +96,15 @@ TAG_PATCHES = [
     # Landslide's zip line cable (the zipwire instance's second part): a material with no shader at all, which the
     # game does not draw; given the map's riverworld metal (asked for: the cable was not visible)
     ('landslide.map', _LS_BSP, ('Materials', 16, 'RenderMethod'), ('rmsh', 'levels\\multi\\riverworld\\shaders\\riverworld_metal')),
-]
+    # Sanctuary's: eleven of its BSP materials and a collision material on shaders\invalid. Each given the map's own
+    # shader for what its faces are, judged by where they are (floors, walls, columns, upper carvings) and by the
+    # instances using them (temple pieces and masts, ceiling lamps, hanging vines)
+    ('sanctuary.map', _SA_BSP, ('CollisionMaterials', 0, 'RenderMethod'), ('rmsh', _SA + 'sanc_stone_walls')),
+    ('sanctuary.map', _SA_BSP, ('CollisionMaterials', 0, 'RuntimeGlobalMaterialIndex'), 86),
+] + [('sanctuary.map', _SA_BSP, ('Materials', i, 'RenderMethod'), ('rmsh', _SA + n)) for i, n in (
+    (10, 'sanc_stone_column'), (12, 'sanc_stone_masonry'), (15, 'sanc_stone_clean'), (24, 'sanc_stone_walls'),
+    (27, 'sanc_stone_clean'), (28, 'sanc_stone_masonry'), (31, 'sanc_stone_masonry'), (33, 'sanc_metal_rusted'),
+    (34, 'sanc_metal_rusted'), (35, 'sanc_metal_rusted'), (36, 'sanc_trees'))]
 # The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
 # Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
 # turret. The stock Halo 3 AA Wraith is the Wraith with its anti_air variant: a copy of the Wraith's anti-infantry
