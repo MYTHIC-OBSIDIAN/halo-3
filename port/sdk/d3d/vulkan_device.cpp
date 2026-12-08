@@ -785,6 +785,10 @@ uint32_t g_trace_frame = 0xffffffffu;
 // HALO3_TEXTURE_RECHECK=1: hash each texture's source texels on every bind and report (and convert again) when the
 // memory changed under an unchanged header, base and generation. Diagnostic only: it reads every bound texture.
 bool g_texture_recheck = false;
+// HALO3_BINK_TRACE=1 (also port/sdk/bink/bink_read.cpp): one line per conversion of a movie plane (an 8-bit 1280 x 960
+// or 640 x 480 texture), its mean texel over the top and bottom halves, for the first few hundred conversions.
+bool g_bink_plane_trace = false;
+uint32_t g_bink_plane_trace_lines = 0;
 bool tracing() { return g_presented == g_trace_frame; }
 const char *pack_name(const s_shader_entry *entry)
 {
@@ -5167,6 +5171,26 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
     // RGB are): the shader reads them gamma-encoded where the Xenos fetch would have linearized them
     if ((info.gamma_channels & ~info.gamma_mask) != 0)
         report(desc.d3d_format ^ 0x67616d61u, "a GPUSIGN_GAMMA texture channel the converter does not linearize");
+    if (g_bink_plane_trace && g_bink_plane_trace_lines < 600 && info.bytes_per_block == 1 && info.block_width == 1 &&
+        desc.dimension == k_xenos_dimension_2d &&
+        ((desc.width == 1280 && desc.height == 960) || (desc.width == 640 && desc.height == 480))) {
+        g_bink_plane_trace_lines++;
+        const uint32_t pitch = info.level[0].row_pitch, rows = desc.height;
+        unsigned long long sum[2] = {0, 0};
+        for (uint32_t y = 0; y < rows; y++) {
+            const uint8_t *row = (const uint8_t *)pixels + info.level[0].offset + (size_t)y * pitch;
+            for (uint32_t x = 0; x < desc.width; x++)
+                sum[y >= rows / 2] += row[x];
+        }
+        const unsigned long long half = (unsigned long long)desc.width * (rows / 2);
+        char line[200];
+        snprintf(line, sizeof(line),
+                 "vulkan: bink plane %ux%u header %p base %p format %08x host order %u converted at frame %u: mean top "
+                 "%.1f bottom %.1f\n",
+                 desc.width, desc.height, texture->key, texture->source.base, desc.d3d_format, host_order, g_presented,
+                 (double)sum[0] / (double)half, (double)sum[1] / (double)half);
+        port_write_error(line);
+    }
     const bool volume = desc.dimension == k_xenos_dimension_3d && !as_array;
     // A texture without its base level (MinMipLevel 1: the high-resolution level is not loaded) keeps its level
     // numbers, as Xenia's texture cache does: the converted levels start at image level 1, image level 0 is never
@@ -9195,6 +9219,7 @@ int PORT_MS_ABI port_vulkan_device_startup(unsigned int back_buffer_width, unsig
         }
     }
     g_texture_recheck = getenv("HALO3_TEXTURE_RECHECK") != 0 && getenv("HALO3_TEXTURE_RECHECK")[0] == '1';
+    g_bink_plane_trace = getenv("HALO3_BINK_TRACE") != 0 && getenv("HALO3_BINK_TRACE")[0] == '1';
     if (const char *present_resolve = getenv("HALO3_PRESENT_RESOLVE")) {
         g_present_resolve = 0;
         for (const char *c = present_resolve; *c >= '0' && *c <= '9'; c++)

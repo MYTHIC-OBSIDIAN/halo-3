@@ -481,7 +481,91 @@ void texels_written(const s_bink_frame_buffers *buffers, const bink_video_planes
             port_vk_texels_written(planes->data[p], planes->pitch[p] * heights[p]);
 }
 
+// HALO3_BINK_TRACE: the first frames decoded (the startup movie's head), what each wrote (each plane's mean over the
+// top and bottom halves) and whether a set changed between its decode and the next one (another writer).
+const unsigned k_trace_planes_frames = 150;
+unsigned g_trace_plane_lines;
+unsigned long long g_trace_set_sum[2];
+unsigned g_trace_set_frame[2];
+int g_trace_set_valid[2];
+
+unsigned long long plane_sum(const unsigned char *data, unsigned pitch, unsigned width, unsigned y0, unsigned y1)
+{
+    unsigned long long sum = 0;
+    for (unsigned y = y0; y < y1; y++) {
+        const unsigned char *row = data + (size_t)y * pitch;
+        for (unsigned x = 0; x < width; x++)
+            sum += row[x];
+    }
+    return sum;
+}
+
+unsigned long long set_sum(const s_bink_frame_buffers *buffers, const bink_video_planes *p)
+{
+    return plane_sum(p->data[0], p->pitch[0], buffers->y_width, 0, buffers->y_height) * 3 +
+           plane_sum(p->data[1], p->pitch[1], buffers->chroma_width, 0, buffers->chroma_height) * 5 +
+           plane_sum(p->data[2], p->pitch[2], buffers->chroma_width, 0, buffers->chroma_height) * 7;
+}
+
+// before a decode: did either set change since it was decoded?
+void trace_sets_before(const s_bink_frame_buffers *buffers, long count, unsigned frame)
+{
+    if (!trace_on() || g_trace_plane_lines >= k_trace_planes_frames)
+        return;
+    for (long s = 0; s < count && s < 2; s++) {
+        if (!g_trace_set_valid[s])
+            continue;
+        bink_video_planes set;
+        planes_of(&buffers->frames[s], 0, &set);
+        if (set_sum(buffers, &set) != g_trace_set_sum[s])
+            s_trace_line().add("set ").add((int)s).add(" (frame ").add((int)g_trace_set_frame[s])
+                .add(") changed before frame ").add((int)frame).add(" was decoded").write();
+    }
+}
+
+// after a decode into `out` (set `index`)
+void trace_planes_after(const s_bink_frame_buffers *buffers, long index, const bink_video_planes *out, unsigned frame)
+{
+    if (!trace_on() || g_trace_plane_lines >= k_trace_planes_frames || index < 0 || index > 1)
+        return;
+    g_trace_plane_lines++;
+    const unsigned yh = buffers->y_height, ch = buffers->chroma_height;
+    const unsigned long long yhalf = (unsigned long long)buffers->y_width * (yh / 2);
+    const unsigned long long chalf = (unsigned long long)buffers->chroma_width * (ch / 2);
+    int means[6];
+    means[0] = (int)(plane_sum(out->data[0], out->pitch[0], buffers->y_width, 0, yh / 2) * 10 / yhalf);
+    means[1] = (int)(plane_sum(out->data[0], out->pitch[0], buffers->y_width, yh / 2, yh) * 10 / yhalf);
+    means[2] = (int)(plane_sum(out->data[1], out->pitch[1], buffers->chroma_width, 0, ch / 2) * 10 / chalf);
+    means[3] = (int)(plane_sum(out->data[1], out->pitch[1], buffers->chroma_width, ch / 2, ch) * 10 / chalf);
+    means[4] = (int)(plane_sum(out->data[2], out->pitch[2], buffers->chroma_width, 0, ch / 2) * 10 / chalf);
+    means[5] = (int)(plane_sum(out->data[2], out->pitch[2], buffers->chroma_width, ch / 2, ch) * 10 / chalf);
+    s_trace_line line;
+    line.add("frame ").add((int)frame).add(" set ").add((int)index).add(" at ").add((int)RADTimerRead())
+        .add(" ms, means x10 (top/bottom) Y ").add(means[0]).add("/").add(means[1]).add(" plane1 ").add(means[2])
+        .add("/").add(means[3]).add(" plane2 ").add(means[4]).add("/").add(means[5]);
+    line.write();
+    g_trace_set_sum[index] = set_sum(buffers, out);
+    g_trace_set_frame[index] = frame;
+    g_trace_set_valid[index] = 1;
+}
+
 } // namespace
+
+// PC (HALO3_BINK_TRACE): the game drawing a movie frame (bink_playback_bind_frame_textures), the first few hundred.
+extern "C" void bink_port_trace_draw(long index, long current, long blend, float constant_alpha, float alpha_multiplier,
+    const void *y, const void *cb, const void *cr, const void *alpha, unsigned long flags)
+{
+    static unsigned lines;
+    if (!trace_on() || lines >= 300)
+        return;
+    lines++;
+    s_trace_line line;
+    line.add("draw set ").add((int)index).add(" (current ").add((int)current).add(") at ").add((int)RADTimerRead())
+        .add(" ms, blend ").add((int)blend).add(", alpha x1000 ").add((int)(constant_alpha * 1000.0f))
+        .add(", multiplier x1000 ").add((int)(alpha_multiplier * 1000.0f)).add(", flags ").add((int)flags)
+        .add(y ? " y" : " no-y").add(cb ? " cb" : " no-cb").add(cr ? " cr" : " no-cr").add(alpha ? " alpha" : " no-alpha");
+    line.write();
+}
 
 // PC: the game's frame buffers, newly registered, cleared to black (Y 16, Cb and Cr 128, alpha 255) and reported to the
 // renderer. They are the game's memory as it was allocated (bink_playback.cpp: allocate_list_contiguous), and the game
@@ -526,10 +610,12 @@ void decode_video(s_bink *b, unsigned frame)
     planes_of(&buffers->frames[current], alpha, &previous);
     if (out.data[1] == 0 || out.data[2] == 0)
         return;
+    trace_sets_before(buffers, count, frame);
     if (frame <= b->prefix_frames) {
         // the startup movie's frame
         const unsigned start = RADTimerRead();
         bink_mpeg_video(b->prefix, frame - 1, &out, b->header.width, b->header.height);
+        trace_planes_after(buffers, next, &out, frame);
         b->decode_ms = RADTimerRead() - start;
         b->decoded++;
         b->decoded_any = 1;

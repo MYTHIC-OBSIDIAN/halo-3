@@ -1641,6 +1641,11 @@ static __forceinline void bink_playback_set_sampler_filter_mode(long sampler, c_
 }
 
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC (port/sdk/bink/bink_read.cpp): a "bink:" line per frame drawn, with HALO3_BINK_TRACE=1
+extern "C" void bink_port_trace_draw(long index, long current, long blend, float constant_alpha, float alpha_multiplier,
+    const void *y, const void *cb, const void *cr, const void *alpha, unsigned long flags);
+#endif
 // @address 0x20f778 bink_playback_bind_frame_textures
 extern "C" void bink_playback_bind_frame_textures(long index)
 {
@@ -1694,6 +1699,9 @@ extern "C" void bink_playback_bind_frame_textures(long index)
     // menu's unfinished first frames (purple blocks fading out over a second).
     if (frame_buffers->frames[index].alpha.Allocate == 0 && constants[3].w >= alpha_multiplier)
         alpha_blend_mode = c_rasterizer::_alpha_blend_opaque;
+    bink_port_trace_draw(index, frame_buffers->current_frame, alpha_blend_mode, constants[3].w, alpha_multiplier,
+        frame_buffers->frames[index].y.Buffer, frame_buffers->frames[index].cb.Buffer,
+        frame_buffers->frames[index].cr.Buffer, frame_buffers->frames[index].alpha.Buffer, control_flags);
 #endif
     D3DDevice_SetPixelShaderConstantFN(c_rasterizer::get_device(), 3, constants[0].n, 4, (unsigned __int64)3 << 62);
     c_rasterizer::set_alpha_blend_mode(alpha_blend_mode);
