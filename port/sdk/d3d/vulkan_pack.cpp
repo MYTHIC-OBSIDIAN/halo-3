@@ -210,6 +210,12 @@ static VkShaderModule create_indexed_stage(s_vulkan_backend *vk, s_shader_pack *
 static VkShaderModule indexed_stage(s_vulkan_backend *vk, s_shader_pack *pack, uint32_t shader,
                                     const s_shader_pack_shader_info &info)
 {
+    // Keep the bone palette on its reflected uniform binding. The indexed
+    // variant adds another array lookup around Nodes[joint][row], which can
+    // lose the device on skinned draws under GPU validation.
+    if (info.stage == k_shader_pack_stage_vertex &&
+        (info.vertex_type == k_shader_pack_vertex_skinned || info.vertex_type == k_shader_pack_vertex_flat_skinned))
+        return VK_NULL_HANDLE;
     if (!vk->source_indexing || info.stage > k_shader_pack_stage_pixel || !info.binding_count ||
         info.binding_count > (info.stage ? k_source_pixel_indices : k_source_vertex_indices))
         return VK_NULL_HANDLE;

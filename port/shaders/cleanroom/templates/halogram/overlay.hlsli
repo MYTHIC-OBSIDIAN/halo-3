@@ -17,7 +17,8 @@ float3 hgOverlay(float3 emission, float2 uv)
 float3 hgEdgeFade(float3 color, float cosine)
 {
 #if category_edge_fade
-    float center = pow(abs(cosine), edge_fade_power);
+    float facing = abs(cosine);
+    float center = facing > 0 ? pow(facing, edge_fade_power) : (edge_fade_power <= 0 ? 1 : 0);
     color *= lerp(edge_fade_edge_tint, edge_fade_center_tint, center);
 #endif
     return color;

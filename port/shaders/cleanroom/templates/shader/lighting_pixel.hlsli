@@ -89,7 +89,7 @@ CrAccumOut CR_PIXEL_ENTRY(CrLightingVaryings input)
     if (n2<0.99) s.mask = 0;
 #endif
 #endif
-    s.n /= sqrt(n2);
+    s.n /= sqrt(max(n2,1e-12f));
     s.reflected = (dot(s.eye,s.n)*s.n-s.eye)*2 + s.eye;
 #if CR_PASS >= 6 && CR_PASS <= 8
     s.transfer = input.transfer;

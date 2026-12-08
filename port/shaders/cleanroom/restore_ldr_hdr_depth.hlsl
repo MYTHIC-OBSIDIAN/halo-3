@@ -26,9 +26,18 @@ CrTripleOut default_ps(CrScreenIn input CR_VPOS_ARG)
     float4 ldr_val, hdr_val, depth_val;
 
 #if defined(pc)
-    ldr_val   = CR_SAMPLE_2D_REG(ldr_sampler, 0, input.uv);
-    hdr_val   = CR_SAMPLE_2D_REG(hdr_sampler, 1, input.uv);
-    depth_val = CR_SAMPLE_2D_REG(depth_sampler, 2, input.uv);
+    // Fetch by pixel, matching the Xenon branch: the quad spans the EDRAM-pitch
+    // alias of the depth buffer (e.g. 1200 wide for 1152, 3520 wide for 3456),
+    // so sampling by normalized input.uv stretches the resolved scene/depth
+    // horizontally whenever width is not a multiple of 80.
+    uint2 ldr_size, hdr_size, depth_size;
+    LocalTexture_ldr_sampler.GetDimensions(ldr_size.x, ldr_size.y);
+    LocalTexture_hdr_sampler.GetDimensions(hdr_size.x, hdr_size.y);
+    LocalTexture_depth_sampler.GetDimensions(depth_size.x, depth_size.y);
+    int2 pixel = int2(CR_VPOS_XY(input));
+    ldr_val   = LocalTexture_ldr_sampler.Load(int3(min(pixel, int2(ldr_size) - 1), 0));
+    hdr_val   = LocalTexture_hdr_sampler.Load(int3(min(pixel, int2(hdr_size) - 1), 0));
+    depth_val = LocalTexture_depth_sampler.Load(int3(min(pixel, int2(depth_size) - 1), 0));
 #else
     float2 px = CR_VPOS_XY(input);
     asm {

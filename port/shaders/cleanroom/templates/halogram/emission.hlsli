@@ -33,9 +33,9 @@ float3 hgEmission(float2 uv, inout float3 diffuse, float3 tangentEye)
     float noiseA = HG_MAP(noise_map_a,uv).r;
     float noiseB = HG_MAP(noise_map_b,uv).r;
     float field = 1 - abs(noiseA - noiseB);
-    float middle = pow(field, thinness_medium);
-    float core = pow(field, thinness_sharp);
-    float rim = pow(field, thinness_wide);
+    float middle = field > 0 ? pow(field, thinness_medium) : (thinness_medium <= 0 ? 1 : 0);
+    float core = field > 0 ? pow(field, thinness_sharp) : (thinness_sharp <= 0 ? 1 : 0);
+    float rim = field > 0 ? pow(field, thinness_wide) : (thinness_wide <= 0 ? 1 : 0);
     float outerBand = rim - middle;
     float innerBand = middle - core;
     float3 glow = (color_medium.rgb * color_medium.a * innerBand
@@ -85,11 +85,11 @@ float3 hgEmission(float2 uv, inout float3 diffuse, float3 tangentEye)
         hgIntegrateLayer(cursor, transmission, integral, stride);
     }
 #ifdef pc
-    float3 mean = integral / (layers_of_4 * 4);
+    float3 mean = layers_of_4 > 0 ? integral / (layers_of_4 * 4) : (float3)0;
 #else
     float3 mean = integral * inverseSamples;
 #endif
-    float3 glow = pow(mean, layer_contrast) * self_illum_color.rgb;
+    float3 glow = pow(max(mean, 1e-30f), layer_contrast) * self_illum_color.rgb;
 #elif category_self_illumination == 9
     float2 center = hgCoordinates(uv, self_illum_map_xform);
 #ifdef pc

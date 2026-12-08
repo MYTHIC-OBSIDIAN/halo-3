@@ -18,7 +18,10 @@ float2 sc_displace(float2 uv, float3 eyeTS)
     float nextHeight = (SC_SAMPLE(height_map, probe).g - 0.5f) * SC_P(height_scale).x;
     float residual = nextHeight - rayHeight;
     if (sign(residual) != sign(displacement - rayHeight))
-        probe = origin + (displacement / (rayHeight - nextHeight + displacement)) * travel;
+    {
+        float denom = rayHeight - nextHeight + displacement;
+        probe = origin + (abs(denom) > 1e-6f ? displacement / denom : 0.0f) * travel;
+    }
     else
         probe += residual * eyeTS.xy;
 #endif

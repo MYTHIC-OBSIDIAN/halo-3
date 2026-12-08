@@ -104,7 +104,7 @@ float4 hgStaticLight(float2 pixel, float3x3 basis, float3 toEye, float2 uv, floa
     hgSurface(uv, pixel, basis[2], paint, normal);
 #endif
 #if category_edge_fade
-    float3 unitNormal = normal / sqrt(dot(normal, normal));
+    float3 unitNormal = normal / sqrt(max(dot(normal, normal), 1e-12f));
 #if !defined(pc) && (HG_PASS == 3 || HG_PASS == 4) && !HG_FORWARD
     float incidence = dot(unitNormal, eye);
 #else

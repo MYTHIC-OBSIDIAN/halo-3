@@ -49,7 +49,7 @@ CrMaterialLight cr_material(CrShading s, CrProbe p, CrSun sun, float3 baked)
 #endif
 #if category_material_model == 1 || category_material_model == 2
     if (SC_P(analytical_anti_shadow_control).x > 0)
-        direct *= pow(1-cr_ambient_fraction(p,sun),100*SC_P(analytical_anti_shadow_control).x);
+        direct *= pow(max(1-cr_ambient_fraction(p,sun),1e-6f),100*SC_P(analytical_anti_shadow_control).x);
 #endif
     CrLobes local = (CrLobes)0;
     if (!CR_FLAG(no_dynamic_lights))
@@ -95,7 +95,8 @@ CrMaterialLight cr_material(CrShading s, CrProbe p, CrSun sun, float3 baked)
                           direct*SC_P(analytical_specular_contribution).x+local.glossy)*mask;
 #if category_material_model == 5
     float base = SC_P(fresnel_coefficient).x;
-    float edge = base+(1-base)*pow(1-max(dot(s.n,s.eye),0),SC_P(fresnel_curve_steepness).x)
+    float glance = max(1-max(dot(s.n,s.eye),0),0);
+    float edge = base+(1-base)*(glance > 0 ? pow(glance,SC_P(fresnel_curve_steepness).x) : (SC_P(fresnel_curve_steepness).x <= 0 ? 1 : 0))
                  + SC_P(fresnel_curve_bias).x;
     light.specular.a = edge;
     light.env = float4((mask*edge).xxx,width);

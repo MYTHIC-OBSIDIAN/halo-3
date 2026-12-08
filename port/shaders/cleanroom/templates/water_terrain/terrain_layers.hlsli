@@ -30,7 +30,8 @@ float4 layer_weights(float2 uv)
 #if WT_M3 != 2
     total += channels.w;
 #endif
-    return channels / total;
+    // An all-zero blend map: Xenos multiplies 0 by rcp(0) and gets 0 weights; IEEE GPUs get NaN.
+    return total > 0 ? channels / total : (float4)0;
 #endif
 }
 

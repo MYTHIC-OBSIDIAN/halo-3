@@ -134,10 +134,14 @@ MeshOutput WT_MESH_ENTRY(MeshInput v)
     {
         float3x4 transform;
 #if WT_MESH == 2
-        float4 weights = v.weights / (v.weights.x + v.weights.y + v.weights.z + v.weights.w);
+        uint4 j = min(v.joints, 69u);
+        float wsum = v.weights.x + v.weights.y + v.weights.z + v.weights.w;
+        float4 weights = wsum > 0.0 ? (v.weights / wsum) : float4(1.0, 0.0, 0.0, 0.0);
         [unroll] for (int row = 0; row < 3; ++row)
-            transform[row] = weights.x*Nodes[v.joints.x][row] + weights.y*Nodes[v.joints.y][row] +
-                             weights.z*Nodes[v.joints.z][row] + weights.w*Nodes[v.joints.w][row];
+            transform[row] = (weights.x > 0.0 ? weights.x * Nodes[j.x][row] : 0.0)
+                           + (weights.y > 0.0 ? weights.y * Nodes[j.y][row] : 0.0)
+                           + (weights.z > 0.0 ? weights.z * Nodes[j.z][row] : 0.0)
+                           + (weights.w > 0.0 ? weights.w * Nodes[j.w][row] : 0.0);
 #else
         transform = float3x4(Nodes[0][0],Nodes[0][1],Nodes[0][2]);
 #endif

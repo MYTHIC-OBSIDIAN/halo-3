@@ -91,7 +91,8 @@ float3 cr_integrated_specular(CrShading s, CrProbe p, CrSun sun, float3 f0, floa
 #elif category_material_model == 2
 void cr_phong_parameters(CrShading s,out float power,out float3 tint)
 {
-    float edge = pow(1-max(dot(s.n,s.eye),0),SC_P(fresnel_curve_steepness).x);
+    float glance = max(1-max(dot(s.n,s.eye),0),0);
+    float edge = glance > 0 ? pow(glance,SC_P(fresnel_curve_steepness).x) : (SC_P(fresnel_curve_steepness).x <= 0 ? 1 : 0);
     power = lerp(SC_P(normal_specular_power).x,SC_P(glancing_specular_power).x,edge);
     tint = lerp(lerp(SC_P(normal_specular_tint).rgb,SC_P(glancing_specular_tint).rgb,edge),
                 s.pigment,SC_P(albedo_specular_tint_blend).x);
@@ -101,9 +102,10 @@ void cr_phong_parameters(CrShading s,out float power,out float3 tint)
 #if SC_STATIC && (category_material_model == 7 || category_material_model == 5)
 float3 cr_rough_sun(float cosine,float width,float3 energy)
 {
-    float c = max(cosine,0);
+    if (cosine <= 0) return (float3)0;
+    float c = cosine;
     float w2 = width*width, c2 = c*c;
-    float falloff = (1-c2)/c2;
+    float falloff = (1-c2)/max(c2,1e-12f);
 #ifdef pc
     falloff = w2 != 0 ? falloff/w2 : 0;
 #else

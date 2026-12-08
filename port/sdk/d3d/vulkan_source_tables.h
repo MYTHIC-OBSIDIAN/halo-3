@@ -44,6 +44,11 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
             return nullptr;
         if ((op == Function && n != 5) || (op == Decorate && n < 3))
             return nullptr;
+        // A single indexed image binding also contains color views. Keep
+        // depth-reference samples on their distinct reflected image binding.
+        if (op == 89 || op == 90 || op == 93 || op == 94 || op == 97 ||
+            op == 307 || op == 308 || op == 311 || op == 312 || op == 315)
+            return nullptr;
         if (op == EntryPoint) {
             if (entry || n < 4 || p[1] != (stage ? 4u : 0u))
                 return nullptr;

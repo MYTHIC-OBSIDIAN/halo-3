@@ -4965,20 +4965,6 @@ gpu_view packed_depth_view(s_texture_entry *resolved, uint32_t fetch_format, boo
     return view;
 }
 
-gpu_view resolved_view(s_texture_entry *resolved, uint32_t fetch_format, bool *out_skip_gamma = 0, bool *cacheable = 0,
-                        s_gpu_image **out_image = 0, bool source_fetch = false)
-{
-    if (out_skip_gamma != 0)
-        *out_skip_gamma = false;
-    if ((g_xenos || source_fetch) && resolved->resolved_depth != 0 && texel_layout(fetch_format) == k_xenos_format_8_8_8_8)
-        return packed_depth_view(resolved, fetch_format, cacheable, out_image);
-    s_gpu_image *image = resolved_image(resolved, fetch_format, out_skip_gamma, cacheable, source_fetch);
-    image = resolved_at_draw_scale(resolved, image, cacheable);
-    if (out_image)
-        *out_image = image;
-    return gpu_image_sampled_view(g_gpu, image);
-}
-
 // FNV-1a over a texture's source texels (HALO3_TEXTURE_RECHECK)
 uint64_t texture_source_hash(const s_port_vk_texture *texture)
 {
@@ -5031,18 +5017,65 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         *out_image = 0;
     if (out_entry_index)
         *out_entry_index = 0;
-    auto view_of = [&](s_gpu_image *img) -> gpu_view {
-        if (out_image)
-            *out_image = img;
-        if (img == 0)
+    auto view_for_dim = [&](s_gpu_image *img, bool sampled) -> gpu_view {
+        if (img == 0) {
+            if (out_image) *out_image = 0;
             return GPU_NULL_HANDLE;
-        // A source-pack Texture2D can receive a cube header left in the guest slot.
-        // Its unlayered coordinates address the first face.
-        if (g_vk && !g_xenos && image_dim == k_shader_pack_image_2d &&
-            (texture->source.desc.dimension == k_xenos_dimension_cube || texture->source.desc.dimension == k_xenos_dimension_array))
-            return gpu_fp_first_layer_view(g_vk, img);
-        return image_dim == k_shader_pack_image_2d_array ? gpu_image_array_view(g_gpu, img)
-                                                         : gpu_image_view(g_gpu, img);
+        }
+        gpu_view result = GPU_NULL_HANDLE;
+        if (image_dim == k_shader_pack_image_none) {
+            result = sampled ? gpu_image_sampled_view(g_gpu, img) : gpu_image_view(g_gpu, img);
+        } else {
+            s_gpu_image_desc idesc;
+            gpu_image_get_desc(g_gpu, img, &idesc);
+            switch (image_dim) {
+            case k_shader_pack_image_2d:
+                if (idesc.view_type == k_gpu_view_2d) {
+                    result = sampled ? gpu_image_sampled_view(g_gpu, img) : gpu_image_view(g_gpu, img);
+                } else if (g_vk && !g_xenos &&
+                           (idesc.view_type == k_gpu_view_cube || idesc.view_type == k_gpu_view_2d_array)) {
+                    // A source-pack Texture2D can receive a cube or array header left in the guest slot.
+                    // Its unlayered coordinates address the first face/layer.
+                    result = gpu_fp_first_layer_view(g_vk, img);
+                }
+                break;
+            case k_shader_pack_image_2d_array:
+                result = gpu_image_array_view(g_gpu, img);
+                break;
+            case k_shader_pack_image_cube:
+                if (idesc.view_type == k_gpu_view_cube)
+                    result = sampled ? gpu_image_sampled_view(g_gpu, img) : gpu_image_view(g_gpu, img);
+                break;
+            case k_shader_pack_image_3d:
+                if (idesc.view_type == k_gpu_view_3d)
+                    result = sampled ? gpu_image_sampled_view(g_gpu, img) : gpu_image_view(g_gpu, img);
+                break;
+            default:
+                result = sampled ? gpu_image_sampled_view(g_gpu, img) : gpu_image_view(g_gpu, img);
+                break;
+            }
+        }
+        if (out_image)
+            *out_image = result != GPU_NULL_HANDLE ? img : 0;
+        return result;
+    };
+    auto view_of = [&](s_gpu_image *img) -> gpu_view {
+        return view_for_dim(img, false);
+    };
+    auto resolved_view_for_dim = [&](s_texture_entry *r) -> gpu_view {
+        if (image_dim == k_shader_pack_image_2d_array) {
+            materialize_pending_7e3(r);
+            return view_for_dim(r->image, true);
+        }
+        if ((g_xenos || source_fetch) && r->resolved_depth != 0 &&
+            texel_layout(texture->source.desc.d3d_format) == k_xenos_format_8_8_8_8) {
+            if (image_dim == k_shader_pack_image_cube || image_dim == k_shader_pack_image_3d)
+                return GPU_NULL_HANDLE;
+            return packed_depth_view(r, texture->source.desc.d3d_format, cacheable, out_image);
+        }
+        s_gpu_image *img = resolved_image(r, texture->source.desc.d3d_format, out_skip_gamma, cacheable, source_fetch);
+        img = resolved_at_draw_scale(r, img, cacheable);
+        return view_for_dim(img, true);
     };
     // memory a texture export wrote (version 3 pack): sampled from the export's copy, where the GPU's writes are
     gpu_view exported = GPU_NULL_HANDLE;
@@ -5055,22 +5088,14 @@ gpu_view texture_view_resolved(const s_port_vk_texture *texture, uint32_t image_
         resolved->last_used_frame = g_presented;
         if (out_entry_index)
             *out_entry_index = (uint32_t)(resolved - g_textures.items) + 1u;
-        if (image_dim == k_shader_pack_image_2d_array) {
-            materialize_pending_7e3(resolved);
-            return view_of(resolved->image);
-        }
-        return resolved_view(resolved, texture->source.desc.d3d_format, out_skip_gamma, cacheable, out_image, source_fetch);
+        return resolved_view_for_dim(resolved);
     }
     s_texture_entry *entry = texture_entry(texture->key, false);
     if (entry && entry->resolved && entry->image) {
         entry->last_used_frame = g_presented;
         if (out_entry_index)
             *out_entry_index = (uint32_t)(entry - g_textures.items) + 1u;
-        if (image_dim == k_shader_pack_image_2d_array) {
-            materialize_pending_7e3(entry);
-            return view_of(entry->image);
-        }
-        return resolved_view(entry, texture->source.desc.d3d_format, out_skip_gamma, cacheable, out_image, source_fetch);
+        return resolved_view_for_dim(entry);
     }
     if (!entry || g_active_pack_slot != 0)
         entry = texture_entry(texture->key, true, g_active_pack_slot != 0);

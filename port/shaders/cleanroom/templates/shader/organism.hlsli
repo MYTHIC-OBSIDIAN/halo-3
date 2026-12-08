@@ -28,7 +28,7 @@ void cr_organism(CrShading s,CrProbe p,CrSun sun,inout float3 diffuse,out float3
     {
         float start = SC_P(rim_start).x;
         float edge = saturate((saturate(1-dot(s.eye,s.n))-start)/max(1-start,0.001));
-        float3 rim = sun.energy*pow(edge,SC_P(rim_power).x)*SC_P(rim_tint).rgb*SC_P(rim_coefficient).x;
+        float3 rim = sun.energy*(edge > 0 ? pow(edge,SC_P(rim_power).x) : (SC_P(rim_power).x <= 0 ? 1 : 0))*SC_P(rim_tint).rgb*SC_P(rim_coefficient).x;
         shine += rim*SC_P(rim_maps_transition_ratio).x*skin.rgb;
         diffuse += rim*(1-SC_P(rim_maps_transition_ratio).x);
     }

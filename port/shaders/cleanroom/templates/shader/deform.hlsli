@@ -32,10 +32,14 @@ float4 cr_project(inout CrMeshVertex v, out float3x3 basis)
         v.uv = v.uv * UV_Compression_Scale_Offset.xy + UV_Compression_Scale_Offset.zw;
         float3x4 m;
 #if CR_FORMAT == 2 || CR_FORMAT == 5
-        float4 w = v.weights / dot(v.weights, 1.0);
+        uint4 j = min(v.joints, 69u);
+        float wsum = dot(v.weights, 1.0);
+        float4 w = wsum > 0.0 ? (v.weights / wsum) : float4(1.0, 0.0, 0.0, 0.0);
         [unroll] for (int r = 0; r < 3; ++r)
-            m[r] = CR_NODE(v.joints.x,r)*w.x + CR_NODE(v.joints.y,r)*w.y
-                 + CR_NODE(v.joints.z,r)*w.z + CR_NODE(v.joints.w,r)*w.w;
+            m[r] = (w.x > 0.0 ? CR_NODE(j.x, r) * w.x : 0.0)
+                 + (w.y > 0.0 ? CR_NODE(j.y, r) * w.y : 0.0)
+                 + (w.z > 0.0 ? CR_NODE(j.z, r) * w.z : 0.0)
+                 + (w.w > 0.0 ? CR_NODE(j.w, r) * w.w : 0.0);
 #else
         m = float3x4(CR_NODE(0,0), CR_NODE(0,1), CR_NODE(0,2));
 #endif

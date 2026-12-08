@@ -8,9 +8,9 @@ float3 sc_emission(float2 uv, inout float3 diffuse)
     return 0;
 #elif category_self_illumination == 3
     float edge = 1 - abs(SC_READ(noise_map_a, uv).r - SC_READ(noise_map_b, uv).r);
-    float narrow = pow(edge, SC_P(thinness_sharp).x);
-    float middle = pow(edge, SC_P(thinness_medium).x);
-    float broad = pow(edge, SC_P(thinness_wide).x);
+    float narrow = edge > 0 ? pow(edge, SC_P(thinness_sharp).x) : (SC_P(thinness_sharp).x <= 0 ? 1 : 0);
+    float middle = edge > 0 ? pow(edge, SC_P(thinness_medium).x) : (SC_P(thinness_medium).x <= 0 ? 1 : 0);
+    float broad = edge > 0 ? pow(edge, SC_P(thinness_wide).x) : (SC_P(thinness_wide).x <= 0 ? 1 : 0);
     float4 m = SC_P(color_medium), s = SC_P(color_sharp), w = SC_P(color_wide);
     float3 glow = m.rgb * m.a * (middle - narrow) + s.rgb * s.a * narrow + w.rgb * w.a * (broad - middle);
     return glow * SC_READ(alpha_mask_map, uv).a * SC_P(self_illum_intensity).x;
