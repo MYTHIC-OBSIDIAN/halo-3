@@ -263,6 +263,21 @@ void vk_stencil_face(const s_gpu_stencil_face &in, s_vulkan_stencil_face *out)
     out->reference = in.reference;
 }
 
+void vk_blend_attachment(const s_gpu_blend_attachment &b, s_vulkan_blend_attachment *o)
+{
+    o->enable = b.enable;
+    o->src_color = (uint32_t)pick(k_vk_blend_factor, b.src_color, VK_BLEND_FACTOR_ONE);
+    o->dst_color = (uint32_t)pick(k_vk_blend_factor, b.dst_color, VK_BLEND_FACTOR_ZERO);
+    o->color_op = (uint32_t)pick(k_vk_blend_op, b.color_op, VK_BLEND_OP_ADD);
+    o->src_alpha = (uint32_t)pick(k_vk_blend_factor, b.src_alpha, VK_BLEND_FACTOR_ONE);
+    o->dst_alpha = (uint32_t)pick(k_vk_blend_factor, b.dst_alpha, VK_BLEND_FACTOR_ZERO);
+    o->alpha_op = (uint32_t)pick(k_vk_blend_op, b.alpha_op, VK_BLEND_OP_ADD);
+    o->write_mask = (b.write_mask & GPU_COLOR_WRITE_R ? (uint32_t)VK_COLOR_COMPONENT_R_BIT : 0u) |
+                    (b.write_mask & GPU_COLOR_WRITE_G ? (uint32_t)VK_COLOR_COMPONENT_G_BIT : 0u) |
+                    (b.write_mask & GPU_COLOR_WRITE_B ? (uint32_t)VK_COLOR_COMPONENT_B_BIT : 0u) |
+                    (b.write_mask & GPU_COLOR_WRITE_A ? (uint32_t)VK_COLOR_COMPONENT_A_BIT : 0u);
+}
+
 // The seam's per-draw adapter translates only the fields Vulkan will consume. Cached state is fully initialized.
 template <typename State>
 void vk_dynamic_state(const s_gpu_graphics_state &in, State *out, bool active_only = false)
@@ -284,6 +299,14 @@ void vk_dynamic_state(const s_gpu_graphics_state &in, State *out, bool active_on
         vk_stencil_face(in.stencil_front, &out->stencil_front);
         vk_stencil_face(in.stencil_back, &out->stencil_back);
     }
+    for (uint32_t i = 0; i < 4; i++)
+        out->blend_constants[i] = in.blend_constants[i];
+    out->color_attachment_count = in.color_attachment_count;
+    const uint32_t blend_n = active_only
+        ? (in.color_attachment_count <= GPU_MAX_COLOR_ATTACHMENTS ? in.color_attachment_count : GPU_MAX_COLOR_ATTACHMENTS)
+        : GPU_MAX_COLOR_ATTACHMENTS;
+    for (uint32_t i = 0; i < blend_n; i++)
+        vk_blend_attachment(in.blend[i], &out->blend[i]);
 }
 
 void vk_state(const s_gpu_graphics_state &in, s_vulkan_graphics_state *out)
@@ -295,30 +318,14 @@ void vk_state(const s_gpu_graphics_state &in, s_vulkan_graphics_state *out)
     vk_dynamic_state(in, out);
     out->sample_count = vk_sample_count(in.sample_count);
     out->alpha_to_coverage = in.alpha_to_coverage;
-    out->color_attachment_count = in.color_attachment_count;
     for (uint32_t i = 0; i < GPU_MAX_COLOR_ATTACHMENTS; i++) {
         out->color_formats[i] = vulkan_format_from_gpu(in.color_formats[i]);
-        const s_gpu_blend_attachment &b = in.blend[i];
-        s_vulkan_blend_attachment &o = out->blend[i];
-        o.enable = b.enable;
-        o.src_color = (uint32_t)pick(k_vk_blend_factor, b.src_color, VK_BLEND_FACTOR_ONE);
-        o.dst_color = (uint32_t)pick(k_vk_blend_factor, b.dst_color, VK_BLEND_FACTOR_ZERO);
-        o.color_op = (uint32_t)pick(k_vk_blend_op, b.color_op, VK_BLEND_OP_ADD);
-        o.src_alpha = (uint32_t)pick(k_vk_blend_factor, b.src_alpha, VK_BLEND_FACTOR_ONE);
-        o.dst_alpha = (uint32_t)pick(k_vk_blend_factor, b.dst_alpha, VK_BLEND_FACTOR_ZERO);
-        o.alpha_op = (uint32_t)pick(k_vk_blend_op, b.alpha_op, VK_BLEND_OP_ADD);
-        o.write_mask = (b.write_mask & GPU_COLOR_WRITE_R ? (uint32_t)VK_COLOR_COMPONENT_R_BIT : 0u) |
-                       (b.write_mask & GPU_COLOR_WRITE_G ? (uint32_t)VK_COLOR_COMPONENT_G_BIT : 0u) |
-                       (b.write_mask & GPU_COLOR_WRITE_B ? (uint32_t)VK_COLOR_COMPONENT_B_BIT : 0u) |
-                       (b.write_mask & GPU_COLOR_WRITE_A ? (uint32_t)VK_COLOR_COMPONENT_A_BIT : 0u);
         out->color_exp_bias[i] = in.color_exp_bias[i];
     }
     out->depth_format = vulkan_format_from_gpu(in.depth_format);
     out->stencil_format = vulkan_format_from_gpu(in.stencil_format);
     out->fragcoord_offset[0] = in.fragcoord_offset[0];
     out->fragcoord_offset[1] = in.fragcoord_offset[1];
-    for (uint32_t i = 0; i < 4; i++)
-        out->blend_constants[i] = in.blend_constants[i];
 }
 
 void vk_image_desc(const s_gpu_image_desc &in, s_vulkan_image_desc *out)
@@ -723,12 +730,16 @@ void op_pipeline_replace(s_gpu_backend *gpu, s_gpu_pipeline *pipeline, gpu_pipel
 {
     vulkan_pipeline_replace(vk(gpu), vulkan_gpu_native_pipeline(pipeline), handle_cast<VkPipeline>(handle));
 }
-// A library pipeline's key: its state without the dynamic run (the same fields vulkan_graphics_state_static_key clears).
-void op_graphics_state_static_key(const s_gpu_backend *, const s_gpu_graphics_state *state, s_gpu_graphics_state *out)
+// A library or Performance pipeline's static key: clears dynamic raster/depth/stencil, blend constants,
+// and (with VK_EXT_extended_dynamic_state3) per-attachment color blend state.
+void op_graphics_state_static_key(const s_gpu_backend *gpu, const s_gpu_graphics_state *state, s_gpu_graphics_state *out)
 {
     *out = *state;
     const size_t first = offsetof(s_gpu_graphics_state, cull_mode), end = offsetof(s_gpu_graphics_state, sample_count);
     memset((uint8_t *)out + first, 0, end - first);
+    memset(out->blend_constants, 0, sizeof(out->blend_constants));
+    if (vk(gpu)->dynamic_blend)
+        memset(out->blend, 0, sizeof(out->blend));
 }
 
 // bind groups

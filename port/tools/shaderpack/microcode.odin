@@ -427,6 +427,7 @@ Gather_Source :: enum u8 {
 	Int        = 2, // integer register i#: `size` bytes of int32 components (count, start, step, 0)
 	Float_Int  = 3, // float4 register c# read as int32 components (HLSL int / uint members on Xbox c registers)
 	Int_Float  = 4, // integer register i# converted to float components (the DX11 tree declares Xbox int parameters float: PARAM(float, layers_of_4), CATEGORY_PARAM)
+	Const      = 5, // immediate uint32 constant stored in register_index (4 bytes; ubershader option words)
 }
 Gather :: struct {
 	dst:    u32,
@@ -602,11 +603,29 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 		if me.vt >= 0 && int(pe.vt) != me.vt && ms.stage == .VS {stats.vertex_type_mismatch += 1}
 		// MaterialParameters: each member from the Xbox constant of its name
 		r := &pe.job.refl
+		u := pe.job.uber
 		for p in r.params {
+			if u != nil && p.name == "uber_opts" {
+				for k in 0 ..< 4 {
+					if u.opt_words[k] != 0 {
+						append(&me.gathers, Gather{dst = p.offset + u32(4 * k), size = 4, src = .Const, reg = u32(u.opt_words[k]), buffer = GATHER_MATERIAL_PARAMETERS})
+					}
+				}
+				stats.mp_members += 1
+				stats.mp_matched += 1
+				continue
+			}
+			want := p.name
+			if u != nil && u.param_map != nil {
+				if mapped, ok := u.param_map[p.name]; ok {
+					if mapped == "" {continue}
+					want = mapped
+				}
+			}
 			stats.mp_members += 1
 			found := false
 			for c in chosen.constants {
-				if c.name != p.name {continue}
+				if c.name != want {continue}
 				switch c.set {
 				case REGSET_FLOAT4:
 					n := min(u32(c.count), (p.size + 15) / 16)
@@ -623,7 +642,13 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 				}
 				break
 			}
-			if found {stats.mp_matched += 1} else {me.unmatched += 1; append(&me.unmatched_names, p.name)}
+			if found {
+				stats.mp_matched += 1
+			} else if u == nil {
+				me.unmatched += 1; append(&me.unmatched_names, p.name)
+			} else {
+				stats.mp_members -= 1 // inactive ubershader branch parameter
+			}
 		}
 		// cbuffer members this shader keeps at other registers than the global table
 		n := microcode_cbuffer_overrides(chosen.constants[:], r, tables, table_index, &me.gathers)
@@ -634,6 +659,23 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 			if b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER && b.descriptor_type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER {continue}
 			if strings.has_prefix(b.name, "MT__unused_") || strings.has_prefix(b.name, "MS__unused_") {continue}
 			base := binding_base_name(b.name)
+			if u != nil && uber_is_aliased_slot(base) {
+				retail_tex, active := u.slot_map[base]
+				if !active || retail_tex == "" {continue}
+				if b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER {stats.textures += 1}
+				found := false
+				for c in chosen.constants {
+					if c.set == REGSET_SAMPLER && c.name == retail_tex {
+						append(&me.samplers, Sampler_Map{binding = u32(bi), sampler = u32(c.reg)})
+						found = true
+						break
+					}
+				}
+				if b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER {
+					if found {stats.textures_matched += 1} else {me.unmatched += 1; append(&me.unmatched_names, retail_tex)}
+				}
+				continue
+			}
 			if b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER {stats.textures += 1}
 			found := false
 			// the MCC tree aliases some vertex textures with a stage prefix (water_registers.fx:
@@ -651,7 +693,13 @@ microcode_resolve :: proc(set: ^Microcode_Set, sh: ^Map_Shaders, entries: []Pack
 				if found {break}
 			}
 			if b.descriptor_type != VK_DESCRIPTOR_TYPE_SAMPLER {
-				if found {stats.textures_matched += 1} else {me.unmatched += 1; append(&me.unmatched_names, base)}
+				if found {
+					stats.textures_matched += 1
+				} else if u == nil {
+					me.unmatched += 1; append(&me.unmatched_names, base)
+				} else {
+					stats.textures -= 1 // inactive non-aliased ubershader texture
+				}
 			}
 		}
 		append(&out, me)

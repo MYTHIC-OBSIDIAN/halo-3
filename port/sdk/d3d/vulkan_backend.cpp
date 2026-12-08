@@ -83,8 +83,21 @@ struct s_vulkan_backend_storage {
     s_vulkan_backend backend;
     s_memexport_batch memexport;
     s_port_gpu_monitor *source_layouts;
+    s_port_gpu_monitor *pipeline_cache_lock;
 };
 static_assert(__is_standard_layout(s_vulkan_backend_storage), "backend storage must share its first member's address");
+
+static void pipeline_cache_lock(s_vulkan_backend *backend)
+{
+    auto *lock = reinterpret_cast<s_vulkan_backend_storage *>(backend)->pipeline_cache_lock;
+    if (lock) port_gpu_monitor_lock(lock);
+}
+
+static void pipeline_cache_unlock(s_vulkan_backend *backend)
+{
+    auto *lock = reinterpret_cast<s_vulkan_backend_storage *>(backend)->pipeline_cache_lock;
+    if (lock) port_gpu_monitor_unlock(lock);
+}
 
 static s_memexport_batch &memexport_batch(s_vulkan_backend *backend)
 {
@@ -755,7 +768,26 @@ static VkResult create_device(s_vulkan_backend *backend)
         backend->buffer_addresses = 1;
     }
     // Both the performance and translated packs can tessellate water.
-    enabled.features.features.tessellationShader = enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
+    // Imagination PowerVR DXT hangs inside vkCreateGraphicsPipelines on water_templates patch
+    // pipelines and fails linking fragment shaders that mix OpKill with OpDemoteToHelperInvocation.
+    const bool is_powervr =
+        backend->driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY || backend->properties.vendorID == 0x1010u;
+    backend->no_mixed_demote_kill = is_powervr;
+    // Launch-day PowerVR DXT drivers (Vulkan 1.3.288 / 0x0065a190; fixed in Vulkan 1.4.303 / 0x0067ab5a)
+    // race inside VkPipelineCache when multiple threads build pipelines concurrently, corrupting entries
+    // or crashing CopyShaderState inside vkGetPipelineCacheData.
+    if (is_powervr &&
+        (VK_API_VERSION_MAJOR(backend->properties.apiVersion) < 1u ||
+         (VK_API_VERSION_MAJOR(backend->properties.apiVersion) == 1u &&
+          VK_API_VERSION_MINOR(backend->properties.apiVersion) < 4u))) {
+        auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+        if (!storage->pipeline_cache_lock)
+            storage->pipeline_cache_lock = port_gpu_monitor_create();
+        if (storage->pipeline_cache_lock)
+            vulkan_log(backend, "vulkan: serializing VkPipelineCache access on PowerVR Vulkan 1.3 driver");
+    }
+    enabled.features.features.tessellationShader =
+        !is_powervr && enabled.features.features.shaderClipDistance && supported.features.features.tessellationShader;
     // translated Xenos shaders: vertex streams and memexport by buffer device address, rectangle lists through
     // a geometry shader (shader pack version 3, xenos_spirv_abi.h)
     if (backend->xenos_requested) {
@@ -776,7 +808,14 @@ static VkResult create_device(s_vulkan_backend *backend)
             backend->xenos_abi6_supported = true;
         }
     }
+#ifdef __ANDROID__
+    // Mobile Vulkan drivers (e.g. Qualcomm Adreno qglc, PowerVR DDK) either fail shader linking on
+    // aliased dynamic-indexed UBO arrays or bloat VkPipelineCache by 20-50x (~250 MB per 384 pipes
+    // on Adreno 740). ARM Mali already uses reflected descriptor sets cleanly; keep desktop on.
+    int32_t source_tables = 0;
+#else
     int32_t source_tables = 1;
+#endif
     environment_integer("HALO3_VULKAN_SOURCE_TABLES", &source_tables);
     if (source_tables && supported.features.features.shaderUniformBufferArrayDynamicIndexing &&
         supported.features.features.shaderSampledImageArrayDynamicIndexing &&
@@ -788,13 +827,31 @@ static VkResult create_device(s_vulkan_backend *backend)
         vk.vkGetPhysicalDeviceProperties2(backend->physical_device, &props);
         // The two stage tables can coexist with ordinary reflected sets in a mixed pipeline.
         if (!enabled.features.features.robustBufferAccess || limits.robustBufferAccessUpdateAfterBind) {
+            // Keep source_page_size identical between compile_only prewarm and live gameplay so
+            // prewarmed SPIR-V array sizes and VkDescriptorSetLayouts always hit VkPipelineCache.
+            const uint32_t max_page =
+#ifdef __ANDROID__
+                2048u;
+#else
+                k_source_page_size;
+#endif
+            const uint32_t reserve_frames =
+#ifdef __ANDROID__
+                backend->frame_count > 2u ? backend->frame_count : 2u;
+#else
+                backend->frame_count > 3u ? backend->frame_count : 3u;
+#endif
+            const uint32_t reserve_xenos =
+                (backend->xenos_abi6_supported || supports_xenos_abi6(backend, supported))
+                    ? (XE_V6_IMAGES + XE_V6_SAMPLERS) : 0u;
+            static_assert(k_source_page_size <= 65536u, "source table indices pack into 16 bits");
             const uint32_t candidates[] = { k_source_page_size, 4096u, 2048u, 1024u, 512u, 256u };
             for (uint32_t n : candidates) {
-                if (n > k_source_page_size)
+                if (n > max_page)
                     continue;
                 if (vulkan_profile::source_table_limits(props.properties.limits, limits, n,
-                        4*(k_source_vertex_indices + k_source_pixel_indices),
-                        6*n*backend->frame_count + (backend->xenos_abi6_supported ? XE_V6_IMAGES + XE_V6_SAMPLERS : 0))) {
+                        k_source_push_bytes,
+                        6*n*reserve_frames + reserve_xenos)) {
                     enabled.features.features.shaderUniformBufferArrayDynamicIndexing = VK_TRUE;
                     enabled.features.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
                     enabled.vulkan12.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
@@ -818,9 +875,12 @@ static VkResult create_device(s_vulkan_backend *backend)
     backend->storage_write_without_format = enabled.features.features.shaderStorageImageWriteWithoutFormat != 0;
     backend->occlusion_precise = enabled.features.features.occlusionQueryPrecise != 0;
 
-    const char *extensions[5];
+    const char *extensions[12];
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT pipeline_library = {};
     pipeline_library.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state3 = {};
+    dynamic_state3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
+    void **pnext_tail = &enabled.vulkan13.pNext;
     uint32_t extension_count = 0;
     int32_t checkpoint_setting = 0;
     const bool want_checkpoints =
@@ -842,6 +902,11 @@ static VkResult create_device(s_vulkan_backend *backend)
         if (has_extension(available, count, "VK_EXT_load_store_op_none")) {
             extensions[extension_count++] = "VK_EXT_load_store_op_none";
             backend->load_op_none = true;
+        }
+        if (vk.vkGetPhysicalDeviceMemoryProperties2 != 0 &&
+            has_extension(available, count, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+            extensions[extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+            backend->memory_budget = true;
         }
         if (want_checkpoints) {
             if (has_extension(available, count, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME)) {
@@ -875,9 +940,32 @@ static VkResult create_device(s_vulkan_backend *backend)
                 extensions[extension_count++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME;
                 extensions[extension_count++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME;
                 pipeline_library.graphicsPipelineLibrary = VK_TRUE;
-                enabled.vulkan13.pNext = &pipeline_library;
+                *pnext_tail = &pipeline_library;
+                pnext_tail = &pipeline_library.pNext;
                 backend->pipeline_library = 1;
                 backend->pipeline_library_fast_link = library_properties.graphicsPipelineLibraryFastLinking != 0;
+            }
+        }
+        int32_t dyn_blend_setting = 1;
+        environment_integer("HALO3_VULKAN_DYNAMIC_BLEND", &dyn_blend_setting);
+        if (dyn_blend_setting != 0 && backend->independent_blend &&
+            has_extension(available, count, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
+            VkPhysicalDeviceExtendedDynamicState3FeaturesEXT supported_eds3 = {};
+            supported_eds3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
+            VkPhysicalDeviceFeatures2 query = {};
+            query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            query.pNext = &supported_eds3;
+            vk.vkGetPhysicalDeviceFeatures2(backend->physical_device, &query);
+            if (supported_eds3.extendedDynamicState3ColorBlendEnable &&
+                supported_eds3.extendedDynamicState3ColorBlendEquation &&
+                supported_eds3.extendedDynamicState3ColorWriteMask) {
+                extensions[extension_count++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
+                dynamic_state3.extendedDynamicState3ColorBlendEnable = VK_TRUE;
+                dynamic_state3.extendedDynamicState3ColorBlendEquation = VK_TRUE;
+                dynamic_state3.extendedDynamicState3ColorWriteMask = VK_TRUE;
+                *pnext_tail = &dynamic_state3;
+                pnext_tail = &dynamic_state3.pNext;
+                backend->dynamic_blend = true;
             }
         }
         free(available);
@@ -906,6 +994,10 @@ static VkResult create_device(s_vulkan_backend *backend)
         return VK_ERROR_INITIALIZATION_FAILED;
     if (backend->checkpoints && (vk.vkCmdSetCheckpointNV == 0 || vk.vkGetQueueCheckpointDataNV == 0))
         backend->checkpoints = 0;
+    if (backend->dynamic_blend &&
+        (vk.vkCmdSetColorBlendEnableEXT == 0 || vk.vkCmdSetColorBlendEquationEXT == 0 ||
+         vk.vkCmdSetColorWriteMaskEXT == 0))
+        backend->dynamic_blend = false;
     vk.vkGetDeviceQueue(backend->device, backend->queue_family, 0, &backend->queue);
     backend->pwl_float16 = !vulkan_format_blendable_filterable(backend, VK_FORMAT_R16G16B16A16_UNORM) ||
                            !vulkan_format_storage(backend, VK_FORMAT_R16G16B16A16_UNORM);
@@ -1783,13 +1875,20 @@ static VkResult create_pipeline_cache(s_vulkan_backend *backend, const void *dat
     VkPipelineCacheCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
     if (data) {
-        VkPipelineCacheHeaderVersionOne header;
+        VkPipelineCacheHeaderVersionOne header = {};
         if (size >= sizeof(header)) memcpy(&header, data, sizeof(header));
+        const bool uuid_match = size >= sizeof(header) &&
+                                !memcmp(header.pipelineCacheUUID, backend->properties.pipelineCacheUUID, VK_UUID_SIZE);
         if (size < sizeof(header) || header.headerSize != sizeof(header) ||
             header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
             header.vendorID != backend->properties.vendorID || header.deviceID != backend->properties.deviceID ||
-            memcmp(header.pipelineCacheUUID, backend->properties.pipelineCacheUUID, VK_UUID_SIZE))
+            !uuid_match) {
+            vulkan_log(backend,
+                       "vulkan: ignoring pipeline cache (size=%u, hdr=%u/%u, dev=0x%x:0x%x vs 0x%x:0x%x, uuid=%u)",
+                       size, header.headerSize, header.headerVersion, header.vendorID, header.deviceID,
+                       backend->properties.vendorID, backend->properties.deviceID, (unsigned)uuid_match);
             data = nullptr;
+        }
     }
     create.initialDataSize = data != 0 ? size : 0;
     create.pInitialData = data;
@@ -1797,6 +1896,8 @@ static VkResult create_pipeline_cache(s_vulkan_backend *backend, const void *dat
     backend->pipeline_cache_loaded = result == VK_SUCCESS && data != nullptr;
     if (result != VK_SUCCESS && data != 0) {
         // Data from another driver or version is rejected by some drivers instead of being ignored: start empty.
+        vulkan_log(backend, "vulkan: vkCreatePipelineCache(initial=%u) failed (%s), starting empty",
+                   size, vulkan_result_string(result));
         create.initialDataSize = 0;
         create.pInitialData = 0;
         result = backend->vk.vkCreatePipelineCache(backend->device, &create, 0, &backend->pipeline_cache);
@@ -1876,9 +1977,13 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
             if (backend->memory_properties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
                 device_local_bytes += backend->memory_properties.memoryHeaps[h].size;
         }
+        backend->device_local_bytes = device_local_bytes;
+        int32_t vram_budget_setting = 0;
+        if (environment_integer("HALO3_VRAM_BUDGET_MB", &vram_budget_setting) && vram_budget_setting > 0)
+            backend->vram_budget_mb = (uint32_t)vram_budget_setting;
         if (!explicit_frames && info->frames_in_flight == 0 &&
             (backend->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
-             device_local_bytes < (4096ull << 20))) {
+             device_local_bytes < (6144ull << 20))) {
             backend->frame_count = 2u;
             backend->frame_index = backend->frame_count - 1u;
         }
@@ -1931,10 +2036,13 @@ extern "C" VkResult vulkan_backend_create(const s_vulkan_backend_create_info *in
         submit_worker_start(backend);
     }
     const VkPhysicalDeviceProperties &properties = backend->properties;
-    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u)%s%s", properties.deviceName,
-               device_type_name(properties.deviceType), VK_API_VERSION_MAJOR(properties.apiVersion),
-               VK_API_VERSION_MINOR(properties.apiVersion), VK_API_VERSION_PATCH(properties.apiVersion),
-               backend->validation ? ", validation on" : "", backend->presentation ? ", presentation" : "");
+    vulkan_log(backend, "vulkan: using %s (%s, Vulkan %u.%u.%u, vendor=0x%04x, driver=%u/0x%08x, source_tables=%u)%s%s%s",
+               properties.deviceName, device_type_name(properties.deviceType),
+               VK_API_VERSION_MAJOR(properties.apiVersion), VK_API_VERSION_MINOR(properties.apiVersion),
+               VK_API_VERSION_PATCH(properties.apiVersion), properties.vendorID, (uint32_t)backend->driver_id,
+               properties.driverVersion, backend->source_indexing ? backend->source_page_size : 0u,
+               backend->validation ? ", validation on" : "", backend->presentation ? ", presentation" : "",
+               backend->dynamic_blend ? ", dyn_blend" : "");
     *out_backend = backend;
     return VK_SUCCESS;
 }
@@ -2040,6 +2148,7 @@ extern "C" void vulkan_backend_destroy(s_vulkan_backend *backend)
     free(backend->pipeline_layout_index.slots);
     free(backend->persistent_sets);
     auto *storage = reinterpret_cast<s_vulkan_backend_storage *>(backend);
+    if (storage->pipeline_cache_lock) port_gpu_monitor_destroy(storage->pipeline_cache_lock);
     if (storage->source_layouts) port_gpu_monitor_destroy(storage->source_layouts);
     free(storage);
 }
@@ -2077,7 +2186,15 @@ extern "C" VkResult vulkan_backend_wait_idle(s_vulkan_backend *backend)
 
 extern "C" VkResult vulkan_backend_get_pipeline_cache(s_vulkan_backend *backend, void *data, size_t *size)
 {
-    return backend->vk.vkGetPipelineCacheData(backend->device, backend->pipeline_cache, size, data);
+    const size_t in_size = size ? *size : 0;
+    pipeline_cache_lock(backend);
+    const VkResult result = backend->vk.vkGetPipelineCacheData(backend->device, backend->pipeline_cache, size, data);
+    pipeline_cache_unlock(backend);
+    if (result != VK_SUCCESS) {
+        vulkan_log(backend, "vulkan: vkGetPipelineCacheData(data=%s, in=%zu, out=%zu) -> %s",
+                   data ? "buf" : "null", in_size, size ? *size : 0, vulkan_result_string(result));
+    }
+    return result;
 }
 
 extern "C" uint32_t vulkan_backend_pipelines_created(const s_vulkan_backend *backend)
@@ -2349,8 +2466,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
                                                  uint32_t memory_usage)
 {
     s_vulkan_functions &vk = backend->vk;
+    const bool pure_staging = memory_usage == k_vulkan_memory_upload && usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     usage |= memory_usage == k_vulkan_memory_gpu ? (uint32_t)VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0u;
-    if (backend->device_address)
+    if (backend->device_address && !pure_staging)
         usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     if (s_vulkan_buffer *pooled = buffer_pool_take(backend, size, usage, memory_usage))
         return pooled;
@@ -2377,8 +2495,8 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
     switch (memory_usage) {
     case k_vulkan_memory_upload:
         required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT) {
-            // Pure DMA staging ring: stay out of DEVICE_LOCAL so 256 MiB BAR0 is never exhausted on laptops.
+        if (pure_staging) {
+            // Pure DMA staging ring / upload buffer: stay out of DEVICE_LOCAL so BAR0 and VRAM stay free.
             preferred = required;
             avoid = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         } else if (backend->rebar_upload != 0) {
@@ -2401,9 +2519,9 @@ extern "C" s_vulkan_buffer *vulkan_buffer_create(s_vulkan_backend *backend, uint
     }
     uint32_t flags = 0;
 #ifdef HALO3_64BIT
-    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, 0, avoid);
+    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, !pure_staging, 0, avoid);
 #else
-    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, true, avoid);
+    buffer->memory = allocate_memory(backend, requirements, required, preferred, &flags, !pure_staging, avoid);
 #endif
     if (buffer->memory == VK_NULL_HANDLE) {
         vulkan_buffer_destroy(backend, buffer);
@@ -3588,6 +3706,165 @@ extern "C" uint32_t *vulkan_spirv_patch_fragment(const uint32_t *code, size_t si
     return result;
 }
 
+// Zero-driver-memory scan of a raw pack fragment SPIR-V module: returns the color output location mask and the
+// specialization constant bitmask (matching vulkan_spirv_patch_fragment + fragment_specializations) without
+// creating a VkShaderModule or rewriting the bytecode.
+void vulkan_spirv_fragment_info(const uint32_t *code, size_t size_bytes, uint32_t *out_output_mask,
+                                uint8_t *out_specializations)
+{
+    uint32_t output_mask = vulkan_spirv_output_mask(code, size_bytes);
+    uint8_t specs = 0;
+    enum {
+        op_decorate = 71, op_type_float = 22, op_type_vector = 23, op_type_array = 28, op_type_pointer = 32,
+        op_constant = 43, op_variable = 59, op_load = 61, op_access_chain = 65, op_in_bounds_access_chain = 66,
+        op_store = 62, op_entry_point = 15,
+        decoration_spec_id = 1, decoration_builtin = 11, decoration_location = 30, builtin_frag_coord = 15,
+        storage_input = 1, storage_output = 3, model_fragment = 4, k_unresolved = 0x100u,
+    };
+    if (code != 0 && size_bytes >= 20 && (size_bytes & 3) == 0 && code[0] == 0x07230203u) {
+        const size_t word_count = size_bytes / 4;
+        const uint32_t bound = code[3];
+        if (bound != 0 && bound <= (1u << 22)) {
+            uint32_t *location = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint32_t *components = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint32_t *pointee = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint32_t *store_type = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint32_t *constant = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint32_t *frag_coord = (uint32_t *)calloc(bound, sizeof(uint32_t));
+            uint8_t *known = (uint8_t *)calloc(bound, 1);
+            bool fragment = false, already_patched = false;
+            bool ok = location && components && pointee && store_type && constant && frag_coord && known;
+            uint32_t float_type = 0, vec4_type = 0, last_annotation = 0, float_at = 0, loads = 0, used = 0;
+            for (size_t i = 5; ok && i < word_count;) {
+                const uint32_t length = code[i] >> 16, opcode = code[i] & 0xffffu;
+                if (length == 0 || i + length > word_count) {
+                    ok = false;
+                    break;
+                }
+                const uint32_t *w = &code[i];
+                const uint32_t id1 = length >= 2 && w[1] < bound ? w[1] : 0;
+                const uint32_t id2 = length >= 3 && w[2] < bound ? w[2] : 0;
+                switch (opcode) {
+                case op_entry_point:
+                    fragment |= length >= 3 && w[1] == model_fragment;
+                    break;
+                case op_decorate:
+                    last_annotation = (uint32_t)(i + length);
+                    if (length >= 4 && w[2] == decoration_location && id1 != 0 && w[3] < 4)
+                        location[id1] = k_unresolved | w[3];
+                    if (length >= 4 && w[2] == decoration_builtin && w[3] == builtin_frag_coord && id1 != 0)
+                        frag_coord[id1] = k_unresolved;
+                    if (length == 4 && w[2] == decoration_spec_id) {
+                        const uint32_t id = w[3];
+                        if (id >= VULKAN_SPEC_COLOR_EXP_SCALE && id < VULKAN_SPEC_FRAGCOORD_OFFSET + 2u) {
+                            specs |= (uint8_t)(1u << (id - VULKAN_SPEC_COLOR_EXP_SCALE));
+                            already_patched = true;
+                        } else if (id == 0u) {
+                            specs |= (uint8_t)(1u << (VULKAN_MAX_COLOR_ATTACHMENTS + 2u));
+                        } else if (id == VULKAN_SPEC_FRAGCOORD_OFFSET + 2u) {
+                            specs |= (uint8_t)(1u << (VULKAN_MAX_COLOR_ATTACHMENTS + 3u));
+                        }
+                    }
+                    break;
+                case 72: case 73: case 74: case 75: case 332: case 5632: case 5633:
+                    last_annotation = (uint32_t)(i + length);
+                    break;
+                case op_type_float:
+                    if (length >= 3 && w[2] == 32 && id1 != 0 && float_type == 0) {
+                        float_type = id1;
+                        float_at = (uint32_t)(i + length);
+                        components[id1] = 1;
+                    }
+                    break;
+                case op_type_vector:
+                    if (length >= 4 && id1 != 0 && float_type != 0 && w[2] == float_type) {
+                        components[id1] = w[3];
+                        if (w[3] == 4 && vec4_type == 0)
+                            vec4_type = id1;
+                    }
+                    break;
+                case op_constant:
+                    if (length >= 4 && id2 != 0) {
+                        constant[id2] = w[3];
+                        known[id2] = 1;
+                    }
+                    break;
+                case op_type_array:
+                    if (length >= 4 && id1 != 0 && w[2] < bound && w[3] < bound && components[w[2]] != 0 &&
+                        components[w[2]] < 0x10000u && constant[w[3]] != 0 && constant[w[3]] <= 4)
+                        components[id1] = (constant[w[3]] << 16) | components[w[2]];
+                    break;
+                case op_type_pointer:
+                    if (length >= 4 && id1 != 0 && w[2] == storage_output && w[3] < bound)
+                        pointee[id1] = w[3];
+                    break;
+                case op_variable:
+                    if (id2 == 0)
+                        break;
+                    if (length >= 4 && w[3] == storage_output && id1 != 0 && pointee[id1] != 0 &&
+                        (location[id2] & k_unresolved) != 0 && components[pointee[id1]] != 0) {
+                        location[id2] = 1u + (location[id2] & 3u);
+                        store_type[id2] = pointee[id1];
+                    } else {
+                        location[id2] = 0;
+                    }
+                    frag_coord[id2] = length >= 4 && w[3] == storage_input && frag_coord[id2] == k_unresolved ? 5u : 0u;
+                    break;
+                case op_access_chain:
+                case op_in_bounds_access_chain:
+                    if (length >= 4 && id2 != 0 && w[3] < bound && frag_coord[w[3]] == 5u) {
+                        if (length >= 5 && w[4] < bound && known[w[4]] && constant[w[4]] < 2u)
+                            frag_coord[id2] = 1u + constant[w[4]];
+                        break;
+                    }
+                    if (length >= 4 && id1 != 0 && id2 != 0 && w[3] < bound && location[w[3]] != 0 &&
+                        (location[w[3]] & k_unresolved) == 0 && pointee[id1] != 0 && components[pointee[id1]] != 0) {
+                        uint32_t at = location[w[3]];
+                        if (components[store_type[w[3]]] >= 0x10000u) {
+                            if (length < 5 || w[4] >= bound || at + constant[w[4]] > 4u) {
+                                ok = false;
+                                break;
+                            }
+                            at += constant[w[4]];
+                        }
+                        location[id2] = at;
+                        store_type[id2] = pointee[id1];
+                    }
+                    break;
+                case op_load:
+                    if (length >= 4 && w[3] < bound && frag_coord[w[3]] != 0 && frag_coord[w[3]] != k_unresolved)
+                        loads++;
+                    break;
+                case op_store:
+                    if (length >= 3 && id1 != 0 && location[id1] != 0 && (location[id1] & k_unresolved) == 0) {
+                        const uint32_t count = components[store_type[id1]] >= 0x10000u ? (components[store_type[id1]] >> 16) : 1u;
+                        for (uint32_t k = 0; k < count && location[id1] - 1u + k < 4u; k++)
+                            used |= 1u << (location[id1] - 1u + k);
+                    }
+                    break;
+                default:
+                    break;
+                }
+                i += length;
+            }
+            if (ok && !already_patched && fragment && float_type != 0 && last_annotation != 0 && float_at != 0) {
+                specs |= (uint8_t)(used & 0xfu);
+                if (loads != 0 && vec4_type != 0)
+                    specs |= (uint8_t)(3u << VULKAN_MAX_COLOR_ATTACHMENTS);
+            }
+            free(location);
+            free(components);
+            free(pointee);
+            free(store_type);
+            free(constant);
+            free(frag_coord);
+            free(known);
+        }
+    }
+    if (out_output_mask) *out_output_mask = output_mask;
+    if (out_specializations) *out_specializations = specs;
+}
+
 // The shader pack's module cache is filled by vulkan_pack.cpp; releasing it needs no pack, so it lives here, where
 // vulkan_backend_destroy uses it.
 extern "C" void vulkan_pack_release(s_vulkan_backend *backend)
@@ -3605,6 +3882,7 @@ extern "C" void vulkan_pack_release(s_vulkan_backend *backend)
                 backend->vk.vkDestroyShaderModule(backend->device, cache.indexed[i].module, nullptr);
         free(cache.indexed);
         free(cache.specializations);
+        free(cache.info_scanned);
         cache = {};
     }
 }
@@ -3970,22 +4248,41 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,  // D3D sets the stride per stream at bind time (core 1.3)
     };
-    // Performance handles restored from the disk cache use the same dynamic raster and
-    // depth/stencil state as the fast-linked libraries. Vertex stride stays last (optional).
-    static const VkDynamicState source_states[] = {
-        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
-        VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
-        VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
-        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,
-    };
+    const bool has_dyn_blend_const = source || shader_libraries != nullptr;
+    const bool has_dyn_blend = has_dyn_blend_const && backend->dynamic_blend && state->color_attachment_count > 0;
+    // Performance handles restored from the disk cache use the same dynamic raster,
+    // depth/stencil, blend constant, and (with EDS3) color blend state as fast-linked libraries.
+    VkDynamicState source_states[24];
+    uint32_t source_state_count = 0;
+    if (source) {
+        static const VkDynamicState base_source[] = {
+            VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE,
+            VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS,
+            VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+            VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+            VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        };
+        memcpy(source_states, base_source, sizeof(base_source));
+        source_state_count = sizeof(base_source) / sizeof(base_source[0]);
+        if (has_dyn_blend) {
+            source_states[source_state_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+            source_states[source_state_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+            source_states[source_state_count++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+        }
+        if (input.vertexBindingDescriptionCount != 0)
+            source_states[source_state_count++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE;
+    }
     VkPipelineDynamicStateCreateInfo dynamic = {};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = source ? sizeof(source_states) / sizeof(source_states[0]) :
-                                         sizeof(dynamic_states) / sizeof(dynamic_states[0]);
-    if (!input.vertexBindingDescriptionCount)
-        --dynamic.dynamicStateCount;
-    dynamic.pDynamicStates = source ? source_states : dynamic_states;
+    if (source) {
+        dynamic.dynamicStateCount = source_state_count;
+        dynamic.pDynamicStates = source_states;
+    } else {
+        dynamic.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
+        if (!input.vertexBindingDescriptionCount)
+            --dynamic.dynamicStateCount;
+        dynamic.pDynamicStates = dynamic_states;
+    }
     VkFormat color_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
     for (uint32_t i = 0; i < state->color_attachment_count; i++)
         color_formats[i] = (VkFormat)state->color_formats[i];
@@ -4019,16 +4316,26 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     VkPipeline fixed_library = VK_NULL_HANDLE;
     VkResult result = VK_SUCCESS;
     if (shader_libraries) {
-        // The shader libraries supply all raster/depth state. Keep vertex stride dynamic as in the full pipeline.
-        dynamic.dynamicStateCount = input.vertexBindingDescriptionCount != 0 ? 1u : 0u;
-        dynamic.pDynamicStates = &dynamic_states[2];
+        // The shader libraries supply all raster/depth state. Keep blend constants, (EDS3) blend, and vertex stride dynamic.
+        VkDynamicState fixed_dyn[8];
+        uint32_t fixed_dyn_count = 0;
+        fixed_dyn[fixed_dyn_count++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
+        if (has_dyn_blend) {
+            fixed_dyn[fixed_dyn_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+            fixed_dyn[fixed_dyn_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+            fixed_dyn[fixed_dyn_count++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+        }
+        if (input.vertexBindingDescriptionCount != 0)
+            fixed_dyn[fixed_dyn_count++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE;
+        dynamic.dynamicStateCount = fixed_dyn_count;
+        dynamic.pDynamicStates = fixed_dyn;
         VkGraphicsPipelineCreateInfo fixed = {};
         fixed.pNext = &rendering;
         fixed.pVertexInputState = &input;
         fixed.pInputAssemblyState = &assembly;
         fixed.pMultisampleState = &multisample;
         fixed.pColorBlendState = &blend;
-        fixed.pDynamicState = dynamic.dynamicStateCount != 0 ? &dynamic : nullptr;
+        fixed.pDynamicState = &dynamic;
         fixed_library = create_library(backend, &fixed, VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
                                                         VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
                                        "vertex input and fragment output");
@@ -4039,7 +4346,9 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
             return nullptr;
         }
     } else {
+        pipeline_cache_lock(backend);
         result = backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+        pipeline_cache_unlock(backend);
         if (result == VK_SUCCESS)
             __atomic_fetch_add(&backend->pipelines_created, 1u, __ATOMIC_RELAXED);
     }
@@ -4054,6 +4363,10 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
                                                 vertex_input != 0 ? vertex_input->null_binding : 0xffffffffu);
     if (pipeline != 0) {
         set_attachment_state(pipeline, *state);
+        pipeline->color_attachment_count = (uint8_t)state->color_attachment_count;
+        pipeline->color_output_mask = 0xfu;
+        pipeline->dynamic_blend_constants = has_dyn_blend_const;
+        pipeline->dynamic_blend = has_dyn_blend;
         pipeline->dynamic_viewport_scissor = true;
         pipeline->dynamic_vertex_stride = input.vertexBindingDescriptionCount != 0;
         pipeline->dynamic = source;
@@ -4212,8 +4525,10 @@ static VkPipeline create_library(s_vulkan_backend *backend, VkGraphicsPipelineCr
     create->flags |= VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT;
     create->basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     const VkResult result =
         backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: pipeline library (%s) failed: %s", what, vulkan_result_string(result));
         return VK_NULL_HANDLE;
@@ -4365,10 +4680,23 @@ extern "C" VkPipeline vulkan_pipeline_library_fragment_output(s_vulkan_backend *
     rendering.pColorAttachmentFormats = color_formats;
     rendering.depthAttachmentFormat = (VkFormat)state->depth_format;
     rendering.stencilAttachmentFormat = (VkFormat)state->stencil_format;
+    VkDynamicState output_dyn[4];
+    uint32_t output_dyn_count = 0;
+    output_dyn[output_dyn_count++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
+    if (backend->dynamic_blend && state->color_attachment_count > 0) {
+        output_dyn[output_dyn_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+        output_dyn[output_dyn_count++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+        output_dyn[output_dyn_count++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+    }
+    VkPipelineDynamicStateCreateInfo dynamic = {};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = output_dyn_count;
+    dynamic.pDynamicStates = output_dyn;
     VkGraphicsPipelineCreateInfo create = {};
     create.pNext = &rendering;
     create.pMultisampleState = &multisample;
     create.pColorBlendState = &blend;
+    create.pDynamicState = &dynamic;
     return create_library(backend, &create, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
                           "fragment output");
 }
@@ -4396,8 +4724,10 @@ static VkPipeline link_libraries(s_vulkan_backend *backend, const VkPipeline *li
     create.layout = layout;
     create.basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     const VkResult result =
         backend->vk.vkCreateGraphicsPipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: linking a pipeline from libraries%s failed: %s", optimize ? " (optimized)" : "",
                    vulkan_result_string(result));
@@ -4416,9 +4746,14 @@ extern "C" VkPipeline vulkan_pipeline_link_handle(s_vulkan_backend *backend, con
 
 static s_vulkan_dynamic_state pipeline_dynamic_state(const s_vulkan_graphics_state &state)
 {
-    return { state.cull_mode, (VkFrontFace)state.front_face, state.depth_test, state.depth_write,
-             (VkCompareOp)state.depth_compare, state.depth_bias_enable, state.depth_bias_constant,
-             state.depth_bias_slope, state.stencil_test, state.stencil_front, state.stencil_back };
+    s_vulkan_dynamic_state dyn = { state.cull_mode, (VkFrontFace)state.front_face, state.depth_test, state.depth_write,
+                                   (VkCompareOp)state.depth_compare, state.depth_bias_enable, state.depth_bias_constant,
+                                   state.depth_bias_slope, state.stencil_test, state.stencil_front, state.stencil_back,
+                                   { state.blend_constants[0], state.blend_constants[1], state.blend_constants[2],
+                                     state.blend_constants[3] },
+                                   state.color_attachment_count, {} };
+    memcpy(dyn.blend, state.blend, sizeof(dyn.blend));
+    return dyn;
 }
 
 extern "C" s_vulkan_pipeline *vulkan_pipeline_link(s_vulkan_backend *backend, const VkPipeline libraries[4],
@@ -4432,6 +4767,10 @@ extern "C" s_vulkan_pipeline *vulkan_pipeline_link(s_vulkan_backend *backend, co
     if (pipeline != 0) {
         pipeline->dynamic = 1;
         set_attachment_state(pipeline, *state);
+        pipeline->color_attachment_count = (uint8_t)state->color_attachment_count;
+        pipeline->color_output_mask = 0xfu;
+        pipeline->dynamic_blend_constants = true;
+        pipeline->dynamic_blend = backend->dynamic_blend && state->color_attachment_count > 0;
         pipeline->dynamic_viewport_scissor = true;
     }
     return pipeline;
@@ -4469,6 +4808,7 @@ extern "C" void vulkan_graphics_state_static_key(const s_vulkan_graphics_state *
 {
     *out = *state;
     memset((uint8_t *)out + k_dynamic_state_first, 0, k_dynamic_state_end - k_dynamic_state_first);
+    memset(out->blend_constants, 0, sizeof(out->blend_constants));
 }
 
 static_assert(offsetof(s_vulkan_dynamic_state, stencil_front) + sizeof(s_vulkan_stencil_face) ==
@@ -4503,7 +4843,8 @@ static void set_stencil_value(s_vulkan_backend *backend, VkCommandBuffer command
     }
 }
 
-static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command_buffer, const s_vulkan_dynamic_state &s)
+static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command_buffer,
+                              const s_vulkan_pipeline *pipeline, const s_vulkan_dynamic_state &s)
 {
     using vulkan_recording::same_float;
     s_vulkan_functions &vk = backend->vk;
@@ -4540,8 +4881,42 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
     const bool seed_depth = all && !depth;
     const bool seed_stencil = all && !stencil;
 
+    const bool set_blend_const =
+        pipeline->dynamic_blend_constants &&
+        ((valid & k_dynamic_blend_constants) == 0 ||
+         !same_float(last.blend_constants[0], s.blend_constants[0]) ||
+         !same_float(last.blend_constants[1], s.blend_constants[1]) ||
+         !same_float(last.blend_constants[2], s.blend_constants[2]) ||
+         !same_float(last.blend_constants[3], s.blend_constants[3]));
+
+    const uint32_t blend_count = pipeline->dynamic_blend ? pipeline->color_attachment_count : 0u;
+    const bool blend_seed = blend_count != 0 &&
+                            ((valid & k_dynamic_blend) == 0 || backend->dynamic_blend_count < blend_count);
+    VkBool32 blend_enables[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkColorBlendEquationEXT blend_eqs[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkColorComponentFlags blend_masks[VULKAN_MAX_COLOR_ATTACHMENTS];
+    bool set_blend_enable = blend_seed, set_blend_eq = blend_seed, set_blend_mask = blend_seed;
+    for (uint32_t i = 0; i < blend_count; ++i) {
+        const s_vulkan_blend_attachment &b = s.blend[backend->independent_blend ? i : 0];
+        blend_enables[i] = b.enable ? VK_TRUE : VK_FALSE;
+        blend_masks[i] = (pipeline->color_output_mask & (1u << i)) ? b.write_mask : 0u;
+        blend_eqs[i] = {
+            (VkBlendFactor)b.src_color, (VkBlendFactor)b.dst_color, (VkBlendOp)b.color_op,
+            (VkBlendFactor)b.src_alpha, (VkBlendFactor)b.dst_alpha, (VkBlendOp)b.alpha_op,
+        };
+        if (!blend_seed) {
+            if (backend->last_blend_enable[i] != blend_enables[i])
+                set_blend_enable = true;
+            if (backend->last_blend_write_mask[i] != blend_masks[i])
+                set_blend_mask = true;
+            if (blend_enables[i] && memcmp(&backend->last_blend_eq[i], &blend_eqs[i], sizeof(blend_eqs[i])) != 0)
+                set_blend_eq = true;
+        }
+    }
+
     if (!(set_cull || set_front || set_bias_enable || set_depth_enable || set_stencil_enable ||
-          set_bias || set_depth_write || set_depth_compare || set_stencil || seed_depth || seed_stencil))
+          set_bias || set_depth_write || set_depth_compare || set_stencil || seed_depth || seed_stencil ||
+          set_blend_const || set_blend_enable || set_blend_eq || set_blend_mask))
         return;
     backend->bind_counters.dynamic_states++;
     if (set_cull) {
@@ -4614,6 +4989,32 @@ static void set_dynamic_state(s_vulkan_backend *backend, VkCommandBuffer command
         set_stencil_ops(backend, command_buffer, vk.vkCmdSetStencilOp, VK_STENCIL_FACE_FRONT_AND_BACK,
                         k_default_stencil_ops);
     }
+    if (set_blend_const) {
+        backend->commands.emit(vk.vkCmdSetBlendConstants, command_buffer, command_array(s.blend_constants, 4u));
+        memcpy(last.blend_constants, s.blend_constants, sizeof(last.blend_constants));
+        valid |= k_dynamic_blend_constants;
+    }
+    if (blend_count != 0) {
+        if (set_blend_enable) {
+            backend->commands.emit(vk.vkCmdSetColorBlendEnableEXT, command_buffer, 0u, blend_count,
+                                   command_array(blend_enables, blend_count));
+            memcpy(backend->last_blend_enable, blend_enables, blend_count * sizeof(VkBool32));
+        }
+        if (set_blend_eq) {
+            backend->commands.emit(vk.vkCmdSetColorBlendEquationEXT, command_buffer, 0u, blend_count,
+                                   command_array(blend_eqs, blend_count));
+            memcpy(backend->last_blend_eq, blend_eqs, blend_count * sizeof(VkColorBlendEquationEXT));
+        }
+        if (set_blend_mask) {
+            backend->commands.emit(vk.vkCmdSetColorWriteMaskEXT, command_buffer, 0u, blend_count,
+                                   command_array(blend_masks, blend_count));
+            memcpy(backend->last_blend_write_mask, blend_masks, blend_count * sizeof(VkColorComponentFlags));
+        }
+        if (blend_seed) {
+            backend->dynamic_blend_count = blend_count;
+            valid |= k_dynamic_blend;
+        }
+    }
     backend->dynamic_valid = valid | k_dynamic_common;
 }
 
@@ -4629,8 +5030,10 @@ extern "C" VkPipeline vulkan_compute_pipeline_create_handle(s_vulkan_backend *ba
     create.layout = layout;
     create.basePipelineIndex = -1;
     VkPipeline handle = VK_NULL_HANDLE;
+    pipeline_cache_lock(backend);
     VkResult result =
         backend->vk.vkCreateComputePipelines(backend->device, backend->pipeline_cache, 1, &create, 0, &handle);
+    pipeline_cache_unlock(backend);
     if (result != VK_SUCCESS) {
         vulkan_log(backend, "vulkan: vkCreateComputePipelines (%s) failed: %s", create.stage.pName,
                    vulkan_result_string(result));
@@ -5941,8 +6344,17 @@ static void cmd_bind_pipeline(s_vulkan_backend *backend, VkCommandBuffer command
     backend->bound_pipeline_layouts[point] = pipeline->layout;
     if (point == 0) {
         // A pipeline bind invalidates the dynamic values that the new pipeline specifies statically.
-        if (!pipeline->dynamic)
+        if (!pipeline->dynamic) {
             backend->dynamic_valid = 0;
+            backend->dynamic_blend_count = 0;
+        } else {
+            if (!pipeline->dynamic_blend_constants)
+                backend->dynamic_valid &= ~k_dynamic_blend_constants;
+            if (!pipeline->dynamic_blend) {
+                backend->dynamic_valid &= ~k_dynamic_blend;
+                backend->dynamic_blend_count = 0;
+            }
+        }
         if (!pipeline->dynamic_vertex_stride)
             backend->bound_vertex_mask = 0;
         if (!pipeline->dynamic_viewport_scissor)
@@ -5963,7 +6375,16 @@ void vulkan_recording::bind_pipeline_with_state(s_vulkan_backend *backend, VkCom
                 return face.write_mask && (face.fail_op != VK_STENCIL_OP_KEEP || face.pass_op != VK_STENCIL_OP_KEEP ||
                                            face.depth_fail_op != VK_STENCIL_OP_KEEP);
             };
-            backend->draw_writes = pipeline->color_writes;
+            if (pipeline->dynamic_blend) {
+                uint32_t color_writes = 0;
+                for (uint32_t i = 0; i < pipeline->color_attachment_count; ++i)
+                    if ((pipeline->color_output_mask & (1u << i)) != 0 &&
+                        s.blend[backend->independent_blend ? i : 0].write_mask != 0)
+                        color_writes |= 1u << i;
+                backend->draw_writes = color_writes;
+            } else {
+                backend->draw_writes = pipeline->color_writes;
+            }
             backend->draw_tests = (s.depth_test ? depth_write_bit : 0u) | (s.stencil_test ? stencil_write_bit : 0u);
             if (s.depth_test && s.depth_write) backend->draw_writes |= depth_write_bit;
             if (s.stencil_test && (stencil_writes(s.stencil_front) || stencil_writes(s.stencil_back)))
@@ -5971,7 +6392,7 @@ void vulkan_recording::bind_pipeline_with_state(s_vulkan_backend *backend, VkCom
         }
     }
     if (pipeline->dynamic)
-        set_dynamic_state(backend, command_buffer, state != 0 ? *state : pipeline->dynamic_state);
+        set_dynamic_state(backend, command_buffer, pipeline, state != 0 ? *state : pipeline->dynamic_state);
     if (pipeline->null_binding != 0xffffffffu) {
         if (backend->null_vertex_buffer == 0) {
             backend->null_vertex_buffer = vulkan_buffer_create(backend, XENOS_VERTEX_NULL_BUFFER_SIZE,

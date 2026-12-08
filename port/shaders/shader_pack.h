@@ -208,6 +208,7 @@ enum e_shader_pack_gather_source {
     k_shader_pack_gather_float_as_int = 3, /* float4 register c# converted to int32 components (truncation) */
     k_shader_pack_gather_int_as_float = 4, /* integer register i# converted to float components (a DX11 float member the Xbox
                                              keeps in an integer register: PARAM(float, layers_of_4), CATEGORY_PARAM) */
+    k_shader_pack_gather_const = 5,        /* immediate uint32 constant stored in register_index (4 bytes; ubershader options) */
 };
 
 #define SHADER_PACK_GATHER_MATERIAL_PARAMETERS 0xffffu

@@ -3,9 +3,9 @@
 #pragma once
 
 struct s_source_binding {
-    uint32_t binding, table;
+    uint32_t binding, table, index;
     uint32_t variable, pointer, pointee, storage;
-    uint32_t array_variable, slot_constant, kind;
+    uint32_t array_variable, kind;
 };
 
 static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t stage, s_source_binding *bindings,
@@ -26,13 +26,17 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
         AccessChain = 65,
         Decorate = 71,
         MemberDecorate = 72,
+        ShiftRightLogical = 194,
+        BitwiseAnd = 199,
         Label = 248
     };
     const size_t words = size / 4;
+    const uint32_t max_count = stage ? k_source_pixel_indices : k_source_vertex_indices;
     if (words < 5 || words > (1u << 24) || !code[3] || code[3] > (1u << 22) || code[0] != 0x07230203 ||
-        code[1] < 0x00010400 || !count)
+        code[1] < 0x00010400 || !count || count > max_count || page_size > 65536u)
         return nullptr;
-    const uint32_t set = stage, first = stage ? k_source_vertex_indices : 0;
+    const uint32_t set = stage, first_word = stage ? (k_source_vertex_indices / 2u) : 0u;
+    const uint32_t word_count = (count + 1u) / 2u;
     uint32_t uint_type = 0, entry = 0, bound = code[3];
     size_t types = 0, functions = 0, prologue = 0;
     // DXC emits one entry point. Other functions in the module (e.g. the alpha
@@ -109,8 +113,8 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
             return nullptr;
         if (!b.pointee || b.storage != (b.table == 0 ? 2u : 0u))
             return nullptr;
+        b.index = j;
         b.array_variable = bound++;
-        b.slot_constant = bound++;
     }
     size_t helper_uses = 0;
     uint32_t fn = 0;
@@ -146,9 +150,9 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
     if (!prologue)
         return nullptr;
 
-    // Fixed additions per binding: two globals' types, a variable, a constant,
-    // one member decoration and three instructions selecting the descriptor.
-    auto *out = (uint32_t *)malloc((words + 96 + 40 * count + 14 * helper_uses) * sizeof(uint32_t));
+    // Fixed additions: push-constant struct of packed uint16 pairs, mask/shift constants,
+    // per-binding array/pointer/variable, and prologue/helper descriptor selection instructions.
+    auto *out = (uint32_t *)malloc((words + 128 + 48 * count + 20 * helper_uses) * sizeof(uint32_t));
     if (!out)
         return nullptr;
     uint32_t *dst = out;
@@ -158,10 +162,18 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
         dst += n;
     };
     const uint32_t block = bound++, push_ptr = bound++, push = bound++, word_ptr = bound++, length = bound++;
+    const uint32_t const_mask = bound++, const_16 = bound++;
+    uint32_t word_constants[32] = {};
+    for (uint32_t w = 0; w < word_count; ++w)
+        word_constants[w] = bound++;
     auto select = [&](const s_source_binding &b, uint32_t selected) {
-        uint32_t ptr = bound++, slot = bound++;
-        emit(5u << 16 | AccessChain, word_ptr, ptr, push, b.slot_constant);
-        emit(4u << 16 | Load, uint_type, slot, ptr);
+        const uint32_t ptr = bound++, packed = bound++, slot = bound++;
+        emit(5u << 16 | AccessChain, word_ptr, ptr, push, word_constants[b.index >> 1]);
+        emit(4u << 16 | Load, uint_type, packed, ptr);
+        if (b.index & 1u)
+            emit(5u << 16 | ShiftRightLogical, uint_type, slot, packed, const_16);
+        else
+            emit(5u << 16 | BitwiseAnd, uint_type, slot, packed, const_mask);
         emit(5u << 16 | AccessChain, b.pointer, selected, b.array_variable, slot);
     };
     copy(code, 5);
@@ -172,8 +184,8 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
         uint32_t n = *p >> 16, op = *p & 65535;
         if (i == types) {
             emit(3u << 16 | Decorate, block, 2); // Block
-            for (uint32_t j = 0; j < count; ++j)
-                emit(5u << 16 | MemberDecorate, block, j, 35, 4 * (j + first)); // Offset
+            for (uint32_t w = 0; w < word_count; ++w)
+                emit(5u << 16 | MemberDecorate, block, w, 35, 4 * (w + first_word)); // Offset
         }
         if (i == functions) {
             if (!uint_type) {
@@ -181,8 +193,12 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
                 emit(4u << 16 | TypeInt, uint_type, 32, 0);
             }
             emit(4u << 16 | Constant, uint_type, length, page_size);
-            emit((2 + count) << 16 | TypeStruct, block);
-            for (uint32_t j = 0; j < count; ++j)
+            emit(4u << 16 | Constant, uint_type, const_mask, 0xffffu);
+            emit(4u << 16 | Constant, uint_type, const_16, 16u);
+            for (uint32_t w = 0; w < word_count; ++w)
+                emit(4u << 16 | Constant, uint_type, word_constants[w], w);
+            emit((2 + word_count) << 16 | TypeStruct, block);
+            for (uint32_t w = 0; w < word_count; ++w)
                 emit(uint_type);
             emit(4u << 16 | TypePointer, push_ptr, 9, block);
             emit(4u << 16 | TypePointer, word_ptr, 9, uint_type);
@@ -193,12 +209,24 @@ static uint32_t *source_table_shader(const uint32_t *code, size_t size, uint32_t
                 emit(4u << 16 | TypeArray, array, b.pointee, length);
                 emit(4u << 16 | TypePointer, ptr, b.storage, array);
                 emit(4u << 16 | Variable, ptr, b.array_variable, b.storage);
-                emit(4u << 16 | Constant, uint_type, b.slot_constant, j);
             }
         }
-        if (i == prologue)
-            for (uint32_t j = 0; j < count; ++j)
-                select(bindings[j], bindings[j].variable);
+        if (i == prologue) {
+            for (uint32_t w = 0; w < word_count; ++w) {
+                const uint32_t ptr = bound++, packed = bound++, slot0 = bound++;
+                const auto &b0 = bindings[2u * w];
+                emit(5u << 16 | AccessChain, word_ptr, ptr, push, word_constants[w]);
+                emit(4u << 16 | Load, uint_type, packed, ptr);
+                emit(5u << 16 | BitwiseAnd, uint_type, slot0, packed, const_mask);
+                emit(5u << 16 | AccessChain, b0.pointer, b0.variable, b0.array_variable, slot0);
+                if (2u * w + 1u < count) {
+                    const uint32_t slot1 = bound++;
+                    const auto &b1 = bindings[2u * w + 1u];
+                    emit(5u << 16 | ShiftRightLogical, uint_type, slot1, packed, const_16);
+                    emit(5u << 16 | AccessChain, b1.pointer, b1.variable, b1.array_variable, slot1);
+                }
+            }
+        }
         if (op == Function)
             fn = p[2];
         if (op == FunctionEnd)

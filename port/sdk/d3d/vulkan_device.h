@@ -113,6 +113,9 @@ uint32_t PORT_MS_ABI port_vk_config_revision(void);
 /* index 0..3; NULL unbinds. */
 void PORT_MS_ABI port_vk_set_render_target(uint32_t index, const struct s_port_vk_surface *surface);
 void PORT_MS_ABI port_vk_set_depth_stencil(const struct s_port_vk_surface *surface);
+/* Releases GPU resources associated with a destroyed D3D surface or texture header. */
+void PORT_MS_ABI port_vk_release_surface(const void *key);
+void PORT_MS_ABI port_vk_release_texture(const void *key);
 
 /* ---- textures and samplers ---- */
 

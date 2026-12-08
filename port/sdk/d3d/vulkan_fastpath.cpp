@@ -39,6 +39,11 @@ bool gpu_fp_supports_xenos_abi6(s_gpu_fastpath *fp)
     return fp != 0 && vulkan_backend_supports_xenos_abi6(vk_of(fp));
 }
 
+bool gpu_fp_dynamic_blend(const s_gpu_fastpath *fp)
+{
+    return fp != 0 && vk_of(fp)->dynamic_blend;
+}
+
 uint32_t gpu_fp_frame_count(const s_gpu_fastpath *fp)
 {
     return vk_of(fp)->frame_count;
@@ -325,7 +330,7 @@ gpu_bind_group gpu_fp_source_table(s_gpu_fastpath *fp, uint32_t stage, const s_g
 }
 
 gpu_bind_group gpu_fp_source_table_masked(s_gpu_fastpath *fp, uint32_t stage, const s_gpu_fp_descriptor *resources,
-                                          uint32_t dirty_mask, uint32_t fresh_ubo_mask, uint32_t *indices)
+                                          uint64_t dirty_mask, uint64_t fresh_ubo_mask, uint32_t *indices)
 {
     auto *vk = vk_of(fp);
     auto &frame = vk->frames[vk->frame_index];
@@ -335,7 +340,7 @@ gpu_bind_group gpu_fp_source_table_masked(s_gpu_fastpath *fp, uint32_t stage, co
         return vulkan_gpu_detail::handle_cast<gpu_bind_group>(dst_set);
     if (!ensure_source_write_buffers(&frame))
         return GPU_NULL_HANDLE;
-    const uint32_t dirty_count = (uint32_t)__builtin_popcount(dirty_mask);
+    const uint32_t dirty_count = (uint32_t)__builtin_popcountll(dirty_mask);
     if (__builtin_expect(frame.source_write_count + dirty_count > k_source_write_batch ||
                          frame.source_buf_count[stage] + dirty_count > k_source_buf_info_batch ||
                          frame.source_img_count + dirty_count > k_source_img_info_batch, 0))
@@ -348,8 +353,8 @@ gpu_bind_group gpu_fp_source_table_masked(s_gpu_fastpath *fp, uint32_t stage, co
         frame.source_buf_count[stage] = base_bi + dirty_count;
         VkDescriptorBufferInfo *dst_bi = &frame.source_buf_infos[stage][base_bi];
         uint32_t k = 0;
-        for (uint32_t m = dirty_mask; m; m &= m - 1u) {
-            const uint32_t i = (uint32_t)__builtin_ctz(m);
+        for (uint64_t m = dirty_mask; m; m &= m - 1u) {
+            const uint32_t i = (uint32_t)__builtin_ctzll(m);
             const auto &d = resources[i];
             dst_bi[k] = {
                 reinterpret_cast<s_vulkan_buffer *>(uintptr_t(d.handle))->buffer,
@@ -381,10 +386,10 @@ gpu_bind_group gpu_fp_source_table_masked(s_gpu_fastpath *fp, uint32_t stage, co
         frame.source_last_ubo_write[stage] = (int32_t)wi;
         return vulkan_gpu_detail::handle_cast<gpu_bind_group>(dst_set);
     }
-    for (uint32_t m = dirty_mask; m; m &= m - 1u) {
-        const uint32_t i = (uint32_t)__builtin_ctz(m);
+    for (uint64_t m = dirty_mask; m; m &= m - 1u) {
+        const uint32_t i = (uint32_t)__builtin_ctzll(m);
         const auto &d = resources[i];
-        if (fresh_ubo_mask & (1u << i)) {
+        if (fresh_ubo_mask & (UINT64_C(1) << i)) {
             const uint32_t idx = pages.used[0]++;
             append_source_ubo_write(&frame, stage, dst_set, idx, d);
             indices[i] = idx;
@@ -423,8 +428,15 @@ void gpu_fp_push_source_indices(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeli
                                 uint32_t first, uint32_t count)
 {
     auto *native = vulkan_gpu_native_pipeline(const_cast<s_gpu_pipeline *>(pipeline));
+    const uint32_t first_word = first >> 1;
+    const uint32_t words_count = (count + 1u) >> 1;
+    uint32_t packed[32];
+    for (uint32_t w = 0; w < words_count; ++w) {
+        const uint32_t hi = (2u * w + 1u < count) ? (indices[2u * w + 1u] & 0xffffu) : 0u;
+        packed[w] = (indices[2u * w] & 0xffffu) | (hi << 16);
+    }
     vulkan_cmd_push_constants_inline(vk_of(fp), native->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                     first*4, count*4, indices);
+                                     first_word * 4u, words_count * 4u, packed);
 }
 
 void gpu_fp_push_source_indices_split(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const uint32_t *indices,
@@ -434,73 +446,46 @@ void gpu_fp_push_source_indices_split(s_gpu_fastpath *fp, const s_gpu_pipeline *
     auto *native = vulkan_gpu_native_pipeline(const_cast<s_gpu_pipeline *>(pipeline));
     const VkPipelineLayout layout = native->layout;
     constexpr VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    constexpr uint32_t k_ps_word_base = k_source_vertex_indices >> 1;
+    const uint32_t vs_words = (vs_count + 1u) >> 1;
+    const uint32_t ps_words = (ps_count + 1u) >> 1;
     const bool same_ctx = vulkan_recording::command_state_known(vk) &&
                           vk->pushed_layout == layout && vk->pushed_stages == stages;
     uint32_t *cached = reinterpret_cast<uint32_t *>(vk->pushed_bytes);
     uint32_t valid = same_ctx ? vk->pushed_valid_mask : 0u;
-    const uint32_t vs_mask = vs_count ? ((1u << vs_count) - 1u) : 0u;
-    const uint32_t ps_mask = ps_count ? (((1u << ps_count) - 1u) << k_source_vertex_indices) : 0u;
+    const uint32_t vs_mask = vs_words ? ((1u << vs_words) - 1u) : 0u;
+    const uint32_t ps_mask = ps_words ? (((1u << ps_words) - 1u) << k_ps_word_base) : 0u;
     const uint32_t active_mask = vs_mask | ps_mask;
     uint32_t diff = 0u;
     if (!same_ctx) {
-        if (vs_count) memcpy(cached, indices, vs_count * 4u);
-        if (ps_count) memcpy(cached + k_source_vertex_indices, indices + k_source_vertex_indices, ps_count * 4u);
+        for (uint32_t w = 0; w < vs_words; ++w) {
+            const uint32_t hi = (2u * w + 1u < vs_count) ? (indices[2u * w + 1u] & 0xffffu) : 0u;
+            cached[w] = (indices[2u * w] & 0xffffu) | (hi << 16);
+        }
+        for (uint32_t w = 0; w < ps_words; ++w) {
+            const uint32_t base = k_source_vertex_indices + 2u * w;
+            const uint32_t hi = (2u * w + 1u < ps_count) ? (indices[base + 1u] & 0xffffu) : 0u;
+            cached[k_ps_word_base + w] = (indices[base] & 0xffffu) | (hi << 16);
+        }
         valid = active_mask;
         diff = active_mask;
     } else {
-#if !defined(__aarch64__) && (defined(__SSE2__) || defined(__x86_64__))
-        alignas(16) static constexpr int32_t k_lane_mask[16][4] = {
-            {0,0,0,0}, {-1,0,0,0}, {0,-1,0,0}, {-1,-1,0,0},
-            {0,0,-1,0}, {-1,0,-1,0}, {0,-1,-1,0}, {-1,-1,-1,0},
-            {0,0,0,-1}, {-1,0,0,-1}, {0,-1,0,-1}, {-1,-1,0,-1},
-            {0,0,-1,-1}, {-1,0,-1,-1}, {0,-1,-1,-1}, {-1,-1,-1,-1},
-        };
-        using t_i32 = int32_t __attribute__((vector_size(16)));
-        using t_i16 = int16_t __attribute__((vector_size(16)));
-        using t_i8  = char __attribute__((vector_size(16)));
-        auto diff4 = [&](uint32_t base) __attribute__((always_inline)) -> t_i32 {
-            t_i32 a, b, m;
-            __builtin_memcpy(&a, cached + base, 16);
-            __builtin_memcpy(&b, indices + base, 16);
-            __builtin_memcpy(&m, k_lane_mask[(active_mask >> base) & 15u], 16);
-            const t_i32 merged = (b & m) | (a & ~m);
-            __builtin_memcpy(cached + base, &merged, 16);
-            return (a != b) & m;
-        };
-        const t_i32 d0 = diff4(0);
-        const t_i32 d1 = diff4(4);
-        const t_i32 d2 = diff4(8);
-        const t_i32 d3 = diff4(12);
-        const t_i16 lo0 = __builtin_ia32_packssdw128(d0, d1);
-        const t_i16 hi0 = __builtin_ia32_packssdw128(d2, d3);
-        const uint32_t m0 = (uint32_t)__builtin_ia32_pmovmskb128((t_i8)__builtin_ia32_packsswb128(lo0, hi0));
-        uint32_t m1 = 0u;
-        if (ps_count > 8u) {
-            const t_i32 d4 = diff4(16);
-            const t_i32 d5 = diff4(20);
-            const t_i32 d6 = diff4(24);
-            const t_i32 d7 = diff4(28);
-            const t_i16 lo1 = __builtin_ia32_packssdw128(d4, d5);
-            const t_i16 hi1 = __builtin_ia32_packssdw128(d6, d7);
-            m1 = (uint32_t)__builtin_ia32_pmovmskb128((t_i8)__builtin_ia32_packsswb128(lo1, hi1));
+        for (uint32_t w = 0; w < vs_words; ++w) {
+            const uint32_t hi = (2u * w + 1u < vs_count) ? (indices[2u * w + 1u] & 0xffffu) : 0u;
+            const uint32_t v = (indices[2u * w] & 0xffffu) | (hi << 16);
+            diff |= uint32_t(cached[w] != v) << w;
+            cached[w] = v;
         }
-        diff = (m0 | (m1 << 16)) | (active_mask & ~valid);
-        valid |= active_mask;
-#else
-        for (uint32_t i = 0; i < vs_count; ++i) {
-            const uint32_t v = indices[i];
-            diff |= uint32_t(cached[i] != v) << i;
-            cached[i] = v;
-        }
-        const uint32_t ps_end = k_source_vertex_indices + ps_count;
-        for (uint32_t i = k_source_vertex_indices; i < ps_end; ++i) {
-            const uint32_t v = indices[i];
-            diff |= uint32_t(cached[i] != v) << i;
-            cached[i] = v;
+        for (uint32_t w = 0; w < ps_words; ++w) {
+            const uint32_t base = k_source_vertex_indices + 2u * w;
+            const uint32_t hi = (2u * w + 1u < ps_count) ? (indices[base + 1u] & 0xffffu) : 0u;
+            const uint32_t v = (indices[base] & 0xffffu) | (hi << 16);
+            const uint32_t wi = k_ps_word_base + w;
+            diff |= uint32_t(cached[wi] != v) << wi;
+            cached[wi] = v;
         }
         diff |= active_mask & ~valid;
         valid |= active_mask;
-#endif
     }
     if (!diff)
         return;
@@ -1302,4 +1287,52 @@ bool gpu_fp_smaa(s_gpu_fastpath *fp, s_gpu_image *source, s_gpu_image *edges, s_
                            reinterpret_cast<s_vulkan_image *>(edges), reinterpret_cast<s_vulkan_image *>(weights),
                            reinterpret_cast<s_vulkan_image *>(destination),
                            reinterpret_cast<s_vulkan_buffer *>(parameters), parameters_offset, width, height) != 0;
+}
+
+uint64_t gpu_fp_device_local_bytes(const s_gpu_fastpath *fp)
+{
+    return fp ? vk_of(fp)->device_local_bytes : 0ull;
+}
+
+uint32_t gpu_fp_vram_pressure(s_gpu_fastpath *fp)
+{
+    if (!fp)
+        return 0u;
+    const s_vulkan_backend *vk = vk_of(fp);
+    if (!vk->memory_budget || !vk->vk.vkGetPhysicalDeviceMemoryProperties2)
+        return 0u;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = {};
+    budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    VkPhysicalDeviceMemoryProperties2 props = {};
+    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    props.pNext = &budget;
+    vk->vk.vkGetPhysicalDeviceMemoryProperties2(vk->physical_device, &props);
+    uint64_t total_usage = 0, total_budget = 0;
+    uint64_t fallback_usage = 0, fallback_budget = 0;
+    const uint32_t heaps = props.memoryProperties.memoryHeapCount;
+    for (uint32_t h = 0; h < heaps && h < VK_MAX_MEMORY_HEAPS; ++h) {
+        const VkMemoryHeap &heap = props.memoryProperties.memoryHeaps[h];
+        if (!(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+            continue;
+        fallback_usage += budget.heapUsage[h];
+        fallback_budget += budget.heapBudget[h];
+        // Ignore small (e.g., 256 MiB) BAR0 sub-heaps when a primary VRAM heap exists.
+        if (heap.size >= (512ull << 20)) {
+            total_usage += budget.heapUsage[h];
+            total_budget += budget.heapBudget[h];
+        }
+    }
+    if (total_budget == 0) {
+        total_usage = fallback_usage;
+        total_budget = fallback_budget;
+    }
+    if (vk->vram_budget_mb != 0) {
+        const uint64_t cap = (uint64_t)vk->vram_budget_mb << 20;
+        if (total_budget == 0 || cap < total_budget)
+            total_budget = cap;
+    }
+    if (total_budget == 0)
+        return 0u;
+    const uint64_t pct = (total_usage * 100ull) / total_budget;
+    return pct > 1000u ? 1000u : (uint32_t)pct;
 }

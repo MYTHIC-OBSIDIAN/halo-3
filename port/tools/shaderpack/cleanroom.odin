@@ -52,6 +52,7 @@ cleanroom_mesh_vertex :: proc(j: ^Job) -> bool {
 
 packed_material :: proc(j: ^Job) -> bool {
 	if !opts.cleanroom {return true}
+	if j.uber != nil {return false}
 	if j.stage != .PS {return false}
 	if strings.has_prefix(j.fx, "templates/small/") {return true}
 	return j.ty == "shader" && (j.ep >= 3 && j.ep <= 9 || j.ep == 11 || j.ep == 17)

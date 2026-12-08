@@ -17,7 +17,7 @@ struct s_gpu_fp_bindless_token {
 };
 
 struct alignas(4) s_gpu_fp_dynamic_state {
-    uint8_t opaque[128];
+    uint8_t opaque[256];
 };
 
 struct s_gpu_fp_descriptor {
@@ -30,8 +30,12 @@ struct s_gpu_fp_descriptor {
     }
 };
 
-constexpr uint32_t k_gpu_fp_descriptor_batch = 32;
-constexpr uint32_t k_source_vertex_indices = 8, k_source_pixel_indices = 24;
+constexpr uint32_t k_gpu_fp_descriptor_batch = 64;
+constexpr uint32_t k_source_vertex_indices = 12, k_source_pixel_indices = 52;
+constexpr uint32_t k_source_push_bytes = 2u * (k_source_vertex_indices + k_source_pixel_indices);
+static_assert((k_source_vertex_indices & 1u) == 0 && (k_source_pixel_indices & 1u) == 0 &&
+              k_source_push_bytes == 128u && k_source_pixel_indices <= k_gpu_fp_descriptor_batch,
+              "source table push constants pack two 16-bit indices per dword into 128 bytes");
 bool gpu_fp_reserve_source_tables(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline);
 bool gpu_fp_reserve_source_tables_masked(s_gpu_fastpath *fp, uint32_t stage_mask, gpu_bind_group out_sets[2],
                                          uint32_t *out_view_epoch);
@@ -41,7 +45,7 @@ uint32_t gpu_fp_source_stage_sets(s_gpu_fastpath *fp, gpu_bind_group out_sets[2]
 gpu_bind_group gpu_fp_source_table(s_gpu_fastpath *fp, uint32_t stage, const s_gpu_fp_descriptor *resources,
                                    uint32_t count, uint32_t *indices);
 gpu_bind_group gpu_fp_source_table_masked(s_gpu_fastpath *fp, uint32_t stage, const s_gpu_fp_descriptor *resources,
-                                          uint32_t dirty_mask, uint32_t fresh_ubo_mask, uint32_t *indices);
+                                          uint64_t dirty_mask, uint64_t fresh_ubo_mask, uint32_t *indices);
 gpu_bind_group gpu_fp_source_table_current(s_gpu_fastpath *fp, uint32_t stage);
 void gpu_fp_push_source_indices(s_gpu_fastpath *fp, const s_gpu_pipeline *pipeline, const uint32_t *indices,
                                 uint32_t first, uint32_t count);
@@ -63,6 +67,7 @@ struct s_gpu_fp_memexport_range {
 
 s_gpu_fastpath *gpu_fp_from_device(s_gpu_backend *device);
 bool gpu_fp_supports_xenos_abi6(s_gpu_fastpath *fp);
+bool gpu_fp_dynamic_blend(const s_gpu_fastpath *fp);
 
 enum e_gpu_fp_pack_specialization {
     k_gpu_fp_spec_fragcoord_x = 1u << GPU_MAX_COLOR_ATTACHMENTS,
@@ -79,6 +84,8 @@ struct s_gpu_fp_pack_library {
 };
 
 uint32_t gpu_fp_pack_color_outputs(s_gpu_fastpath *fp, s_shader_pack *pack, uint32_t shader);
+bool gpu_fp_pack_fragment_info(s_gpu_fastpath *fp, s_shader_pack *pack, uint32_t shader,
+                               uint8_t *out_specializations, uint32_t *out_output_mask);
 bool gpu_fp_pack_library_prepare(s_gpu_fastpath *fp, s_shader_pack *pack, uint32_t shader, bool fragment,
                                  s_gpu_fp_pack_library *out);
 gpu_pipeline_handle gpu_fp_pack_library_build(s_gpu_fastpath *fp, const s_gpu_fp_pack_library &shader, bool fragment,
@@ -90,6 +97,8 @@ s_gpu_pipeline *gpu_fp_pack_graphics_pipeline(s_gpu_fastpath *fp, s_shader_pack 
 uint32_t gpu_fp_frame_count(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_frame_index(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_view_epoch(const s_gpu_fastpath *fp);
+uint64_t gpu_fp_device_local_bytes(const s_gpu_fastpath *fp);
+uint32_t gpu_fp_vram_pressure(s_gpu_fastpath *fp);
 bool gpu_fp_is_rendering(const s_gpu_fastpath *fp);
 uint64_t gpu_fp_bindless_serial(const s_gpu_fastpath *fp);
 uint32_t gpu_fp_bindless_revision(const s_gpu_fastpath *fp);
@@ -130,7 +139,7 @@ bool gpu_fp_wait_readback_prefix(s_gpu_fastpath *fp, uint32_t slot);
 // The 38-map packs with verified particle/contrail pool bindings and index gathers.
 inline bool gpu_fp_has_particle_row_layout(uint32_t pack_crc)
 {
-    return pack_crc == 0xde9c20efu || pack_crc == 0x052ec1c5u;
+    return pack_crc == 0xde9c20efu || pack_crc == 0x052ec1c5u || pack_crc == 0xab5cd9c6u;
 }
 uint32_t gpu_fp_compute_linear_stride(struct s_shader_pack *pack, uint32_t shader_index);
 

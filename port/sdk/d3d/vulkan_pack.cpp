@@ -9,12 +9,75 @@
 #include "vulkan_clip_distance.h"
 #include "particle_rows_spirv.h"
 
+// PowerVR DXT rejects fragment shaders that mix OpKill with OpDemoteToHelperInvocation when
+// the injected end-of-shader alpha-test helper is specialized on. Replace the helper's
+// `OpDemoteToHelperInvocation; OpBranch %merge` with `OpKill` and drop the extension/capability.
+static uint32_t *unify_mixed_kill_demote(const uint32_t *code, size_t size, size_t *out_size)
+{
+    enum {
+        OpExtension = 10, OpCapability = 17, OpBranch = 249, OpKill = 252,
+        CapDemote = 5379, OpDemote = 5380
+    };
+    const size_t words = size / sizeof(*code);
+    if (words < 5) return nullptr;
+    bool has_kill = false, has_demote = false, all_rewritable = true;
+    for (size_t i = 5; i < words;) {
+        const uint32_t n = code[i] >> 16, op = code[i] & 65535;
+        if (!n || n > words - i) return nullptr;
+        if (op == OpKill) has_kill = true;
+        else if (op == OpDemote) {
+            has_demote = true;
+            if (n != 1 || i + 1 >= words || (code[i + 1] & 65535) != OpBranch)
+                all_rewritable = false;
+        }
+        i += n;
+    }
+    if (!has_kill || !has_demote || !all_rewritable)
+        return nullptr;
+    auto *out = static_cast<uint32_t *>(malloc(size));
+    if (!out) return nullptr;
+    memcpy(out, code, 5 * sizeof(uint32_t));
+    size_t dst = 5;
+    for (size_t i = 5; i < words;) {
+        const uint32_t n = code[i] >> 16, op = code[i] & 65535;
+        if (op == OpCapability && n == 2 && code[i + 1] == CapDemote) {
+            i += n;
+            continue;
+        }
+        if (op == OpExtension && n == 10 &&
+            memcmp(&code[i + 1], "SPV_EXT_demote_to_helper_invocation", 36) == 0) {
+            i += n;
+            continue;
+        }
+        if (op == OpDemote && n == 1) {
+            out[dst++] = (1u << 16) | OpKill;
+            i += 1u + (code[i + 1] >> 16); // skip OpDemote + OpBranch
+            continue;
+        }
+        memcpy(out + dst, code + i, n * sizeof(uint32_t));
+        dst += n;
+        i += n;
+    }
+    *out_size = dst * sizeof(uint32_t);
+    return out;
+}
+
 // DXC declares ImageGatherExtended for ordinary samples with a constant offset.
 // Those samples only require Shader. Preserve the declaration on capable devices.
 static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *code, size_t size, uint32_t stage)
 {
-    if (backend->image_gather_extended && (backend->clip_distance || stage > k_shader_pack_stage_pixel))
+    const bool need_kill_fix = backend->no_mixed_demote_kill && stage == k_shader_pack_stage_pixel;
+    if (!need_kill_fix && backend->image_gather_extended && (backend->clip_distance || stage > k_shader_pack_stage_pixel))
         return vulkan_shader_module_create(backend, code, size);
+    uint32_t *unified = nullptr;
+    if (need_kill_fix) {
+        size_t unified_size = 0;
+        unified = unify_mixed_kill_demote(code, size, &unified_size);
+        if (unified) {
+            code = unified;
+            size = unified_size;
+        }
+    }
     uint32_t *filtered = nullptr;
     if (!backend->image_gather_extended) {
         enum { Capability = 17, ImageGather = 96, ImageDrefGather = 97, SparseGather = 314, SparseDrefGather = 315 };
@@ -23,17 +86,19 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
         const size_t words = size / sizeof(*code);
         for (size_t i = 5; i < words;) {
             const uint32_t n = code[i] >> 16, op = code[i] & 65535;
-            if (!n || n > words - i) return VK_NULL_HANDLE;
+            if (!n || n > words - i) { free(unified); return VK_NULL_HANDLE; }
             if (op == Capability && n == 2 && code[i + 1] == 25) declaration = i;
             // A custom pack may actually gather with an extended offset. Refuse that module.
             if ((op == ImageGather || op == ImageDrefGather || op == SparseGather || op == SparseDrefGather) &&
-                n > 6 && (code[i + 6] & extended_offsets))
+                n > 6 && (code[i + 6] & extended_offsets)) {
+                free(unified);
                 return VK_NULL_HANDLE;
+            }
             i += n;
         }
         if (declaration) {
             filtered = static_cast<uint32_t *>(malloc(size - 8));
-            if (!filtered) return VK_NULL_HANDLE;
+            if (!filtered) { free(unified); return VK_NULL_HANDLE; }
             memcpy(filtered, code, declaration * 4);
             memcpy(filtered + declaration, code + declaration + 2, (words - declaration - 2) * 4);
             code = filtered;
@@ -45,6 +110,7 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
         emulated = vulkan_clip::emulate(code, size, &size);
         if (!emulated) {
             free(filtered);
+            free(unified);
             vulkan_log(backend, "vulkan: could not translate user clip planes for this shader");
             return VK_NULL_HANDLE;
         }
@@ -53,6 +119,7 @@ static VkShaderModule source_module(s_vulkan_backend *backend, const uint32_t *c
     VkShaderModule module = vulkan_shader_module_create(backend, code, size);
     free(emulated);
     free(filtered);
+    free(unified);
     return module;
 }
 
@@ -82,15 +149,17 @@ static s_vulkan_pack_cache *attach_pack(s_vulkan_backend *backend, s_shader_pack
         cache.entry_points = (const char **)calloc(count + 1, sizeof(*cache.entry_points));
         cache.output_masks = (uint32_t *)calloc(count + 1, sizeof(*cache.output_masks));
         cache.specializations = (uint8_t *)calloc(count + 1, sizeof(*cache.specializations));
+        cache.info_scanned = (uint8_t *)calloc(count + 1, sizeof(*cache.info_scanned));
         if (!backend->clip_distance)
             cache.clip_fragment = source_module(backend, depth_fragment, sizeof(depth_fragment), k_shader_pack_stage_pixel);
         if ((!backend->clip_distance && !cache.clip_fragment) || !cache.modules || !cache.entry_points ||
-            !cache.output_masks || !cache.specializations) {
+            !cache.output_masks || !cache.specializations || !cache.info_scanned) {
             if (cache.clip_fragment) vulkan_shader_module_destroy(backend, cache.clip_fragment);
             free(cache.modules);
             free(cache.entry_points);
             free(cache.output_masks);
             free(cache.specializations);
+            free(cache.info_scanned);
             cache = {};
             return nullptr;
         }
@@ -159,15 +228,17 @@ extern "C" VkShaderModule vulkan_pack_shader_module(s_vulkan_backend *backend, s
         size_t patched_size = 0;
         uint32_t *patched = vulkan_spirv_patch_fragment(code, size, &patched_size);
         VkShaderModule module = source_module(backend, patched ? patched : code, patched ? patched_size : size, stage);
-        if (backend->pipeline_library_fast_link)
+        if (stage == k_shader_pack_stage_pixel) {
             cache->specializations[module_index] =
                 fragment_specializations(patched ? patched : code, patched ? patched_size : size);
+        }
         free(patched);
         if (module == VK_NULL_HANDLE)
             return VK_NULL_HANDLE;
         cache->modules[module_index] = module;
         cache->entry_points[module_index] = entry;  // in the pack's cached code, valid until shader_pack_close
         cache->output_masks[module_index] = vulkan_spirv_output_mask(code, size);
+        __atomic_store_n(&cache->info_scanned[module_index], 1u, __ATOMIC_RELEASE);
     }
     if (out_entry_point != 0)
         *out_entry_point = cache->entry_points[module_index];
@@ -338,7 +409,7 @@ static VkPipelineLayout pack_pipeline_layout(s_vulkan_backend *backend, s_shader
     const VkPipelineLayoutCreateFlags flags = independent ? VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT : 0;
     VkPushConstantRange push = {};
     if (tables && backend->source_indexing)
-        push = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4*(k_source_vertex_indices+k_source_pixel_indices)};
+        push = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, k_source_push_bytes};
     return ok ? vulkan_pipeline_layout_with_push(backend, set_layouts, set_count, push, flags) : VK_NULL_HANDLE;
 }
 
@@ -362,12 +433,43 @@ static uint32_t entry_point_transfer_type(uint32_t entry_point)
 
 uint32_t gpu_fp_pack_color_outputs(s_gpu_fastpath *fp, s_shader_pack *pack, uint32_t shader)
 {
+    uint32_t outputs = 0;
+    if (gpu_fp_pack_fragment_info(fp, pack, shader, nullptr, &outputs))
+        return outputs;
+    return 0;
+}
+
+bool gpu_fp_pack_fragment_info(s_gpu_fastpath *fp, s_shader_pack *pack, uint32_t shader,
+                               uint8_t *out_specializations, uint32_t *out_output_mask)
+{
+    static_assert(k_gpu_fp_spec_fragcoord_x == (1u << VULKAN_MAX_COLOR_ATTACHMENTS) &&
+                  k_gpu_fp_spec_fragcoord_y == (1u << (VULKAN_MAX_COLOR_ATTACHMENTS + 1u)) &&
+                  k_gpu_fp_spec_alpha_enable == (1u << (VULKAN_MAX_COLOR_ATTACHMENTS + 2u)) &&
+                  k_gpu_fp_spec_alpha_control == (1u << (VULKAN_MAX_COLOR_ATTACHMENTS + 3u)),
+                  "specialization bit layout matches vulkan_spirv_fragment_info");
     auto *backend = reinterpret_cast<s_vulkan_backend *>(fp);
     s_shader_pack_shader_info info;
-    if (!shader_pack_get_shader(pack, shader, &info) ||
-        !vulkan_pack_shader_module(backend, pack, info.module_index, nullptr))
-        return 0;
-    return attach_pack(backend, pack)->output_masks[info.module_index];
+    if (!backend || !pack || !shader_pack_get_shader(pack, shader, &info) ||
+        info.stage != k_shader_pack_stage_pixel)
+        return false;
+    s_vulkan_pack_cache *cache = attach_pack(backend, pack);
+    if (!cache || info.module_index >= cache->module_count)
+        return false;
+    if (!__atomic_load_n(&cache->info_scanned[info.module_index], __ATOMIC_ACQUIRE)) {
+        size_t size = 0;
+        const uint32_t *code = shader_pack_module_code(pack, info.module_index, &size);
+        if (!code)
+            return false;
+        uint32_t mask = 0;
+        uint8_t specs = 0;
+        vulkan_spirv_fragment_info(code, size, &mask, &specs);
+        cache->output_masks[info.module_index] = mask;
+        cache->specializations[info.module_index] = specs;
+        __atomic_store_n(&cache->info_scanned[info.module_index], 1u, __ATOMIC_RELEASE);
+    }
+    if (out_specializations) *out_specializations = cache->specializations[info.module_index];
+    if (out_output_mask) *out_output_mask = cache->output_masks[info.module_index];
+    return true;
 }
 
 // Each reflected graphics stage owns one set. Fall back for packs that share a set between stages.
@@ -479,15 +581,16 @@ static s_vulkan_pipeline *pack_graphics_pipeline(s_vulkan_backend *backend, s_sh
     // export keeps its contents (decorators.hlsl writes only the LDR target while the HDR target is bound too).
     s_vulkan_graphics_state masked_state;
     const uint32_t outputs = depth_only ? 0u : attach_pack(backend, pack)->output_masks[ps.module_index];
+    const uint8_t effective_output_mask = depth_only ? 0u : (outputs != 0 ? (uint8_t)(outputs & 0xfu) : 0xfu);
     // (a fragment shader in which no color output was found is used as it is)
     bool masked = depth_only;
     for (uint32_t i = 0; outputs != 0 && i < VULKAN_MAX_COLOR_ATTACHMENTS && !masked; i++)
-        masked = (outputs & (1u << i)) == 0 && state->blend[i].write_mask != 0;
+        masked = (outputs & (1u << i)) == 0 && (state->blend[i].write_mask != 0 || state->blend[i].enable != 0);
     if (masked) {
         masked_state = *state;
         for (uint32_t i = 0; i < VULKAN_MAX_COLOR_ATTACHMENTS; i++)
-            if ((outputs & (1u << i)) == 0)
-                masked_state.blend[i].write_mask = 0;
+            if (depth_only || (outputs & (1u << i)) == 0)
+                masked_state.blend[i] = {};
         state = &masked_state;
     }
 
@@ -526,8 +629,10 @@ static s_vulkan_pipeline *pack_graphics_pipeline(s_vulkan_backend *backend, s_sh
     if (libraries && !water_patch) {
         VkPipelineLayout link_layout = pack_pipeline_layout(backend, pack, shaders, stage_count, true, tables);
         if (link_layout != VK_NULL_HANDLE) {
-            if (auto *pipeline = vulkan_pack_link_pipeline(backend, libraries, link_layout, &vertex_input, state))
+            if (auto *pipeline = vulkan_pack_link_pipeline(backend, libraries, link_layout, &vertex_input, state)) {
+                pipeline->color_output_mask = effective_output_mask;
                 return pipeline;
+            }
         }
     }
     VkPipelineLayout layout = pack_pipeline_layout(backend, pack, shaders, stage_count, false, tables);
@@ -536,8 +641,10 @@ static s_vulkan_pipeline *pack_graphics_pipeline(s_vulkan_backend *backend, s_sh
     if (depth_only && !backend->clip_distance)
         stages[stage_count++] = {VK_SHADER_STAGE_FRAGMENT_BIT, attach_pack(backend, pack)->clip_fragment, "main"};
     if (auto *pipeline = vulkan_graphics_pipeline_create(backend, stages, stage_count, layout, &vertex_input, state,
-                                                         water_patch ? 1u : 0u))
+                                                         water_patch ? 1u : 0u)) {
+        pipeline->color_output_mask = effective_output_mask;
         return pipeline;
+    }
     if (tables && backend->source_indexing)
         return pack_graphics_pipeline(backend, pack, vertex_shader, pixel_shader, declaration, state, nullptr, false);
     return nullptr;

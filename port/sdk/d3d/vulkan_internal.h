@@ -272,7 +272,7 @@ struct s_vulkan_render_target {
     uint32_t readback_row_pitch;
 };
 
-/* Draw state emitted by pipelines linked from graphics pipeline libraries. */
+/* Draw state emitted by pipelines linked from graphics pipeline libraries or Performance source pipelines. */
 struct s_vulkan_dynamic_state {
     VkCullModeFlags cull_mode;
     VkFrontFace front_face;
@@ -285,6 +285,9 @@ struct s_vulkan_dynamic_state {
     VkBool32 stencil_test;
     s_vulkan_stencil_face stencil_front;
     s_vulkan_stencil_face stencil_back;
+    float blend_constants[4];
+    uint32_t color_attachment_count;
+    s_vulkan_blend_attachment blend[VULKAN_MAX_COLOR_ATTACHMENTS];
 };
 
 struct s_vulkan_pipeline {
@@ -300,6 +303,10 @@ struct s_vulkan_pipeline {
     uint32_t dynamic;        /* linked from pipeline libraries: dynamic_state is set when it is bound */
     bool attachment_state_known;
     uint32_t color_writes;
+    uint8_t color_attachment_count;
+    uint8_t color_output_mask;
+    bool dynamic_blend_constants;
+    bool dynamic_blend;
     bool dynamic_viewport_scissor;
     bool dynamic_vertex_stride;
     s_vulkan_dynamic_state dynamic_state;
@@ -383,6 +390,7 @@ struct s_vulkan_pack_cache {
     const char **entry_points;
     uint32_t *output_masks;
     uint8_t *specializations;
+    uint8_t *info_scanned;
     struct s_indexed_module {
         VkShaderModule module;
         bool tried;
@@ -420,6 +428,7 @@ struct s_vulkan_backend {
     uint32_t pass_trace_period;       /* HALO3_GPU_PASS_TRACE: 0 off, >0 dump every N frames (default 120 when =1) */
     uint32_t pass_trace_active_span;  /* index + 1 of currently open rendering pass span, 0 none */
     uint32_t dynamic_valid;           /* which parts of dynamic_state have been set on the command buffer */
+    uint32_t dynamic_blend_count;     /* attachment count whose dynamic blend state is currently set */
     uint32_t bound_vertex_mask;       /* which vertex bindings have a known buffer, offset, and dynamic stride */
     uint32_t viewport_valid;
     uint32_t scissor_valid;
@@ -448,6 +457,9 @@ struct s_vulkan_backend {
     struct s_vulkan_bind_counters bind_counters;
     struct s_vulkan_bound_sets bound_sets[2]; /* by bind point: graphics, compute */
     s_vulkan_dynamic_state dynamic_state;
+    VkBool32 last_blend_enable[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkColorBlendEquationEXT last_blend_eq[VULKAN_MAX_COLOR_ATTACHMENTS];
+    VkColorComponentFlags last_blend_write_mask[VULKAN_MAX_COLOR_ATTACHMENTS];
     struct s_vulkan_bound_vertex_buffer bound_vertices[XENOS_VERTEX_MAX_STREAMS];
     s_vulkan_image *rendering_colors[VULKAN_MAX_COLOR_ATTACHMENTS];
     s_vulkan_image *rendering_depth;
@@ -469,6 +481,7 @@ struct s_vulkan_backend {
     uint32_t presentation;
     uint32_t validation;
     bool image_gather_extended;
+    bool no_mixed_demote_kill;
     bool has_bc;
     bool pwl_float16;
     bool fill_mode_non_solid;
@@ -524,9 +537,13 @@ struct s_vulkan_backend {
     uint32_t full_draw_index;  /* fullDrawIndexUint32 is on (32-bit index values above 2^24 - 1) */
     uint32_t pipeline_library; /* VK_EXT_graphics_pipeline_library is on (vulkan_pipeline_library_*) */
     uint32_t pipeline_library_fast_link; /* graphicsPipelineLibraryFastLinking */
+    bool dynamic_blend; /* VK_EXT_extended_dynamic_state3 dynamic color blend enable/equation/write_mask */
     struct s_vulkan_descriptor_pools texture_set_pools; /* vulkan_texture_set_allocate */
     struct s_vulkan_descriptor_pools free_texture_pools; /* reset and reused instead of vkDestroyDescriptorPool */
-    uint32_t rebar_upload;                        /* nonzero when a >=1 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */
+    uint32_t rebar_upload;                        /* nonzero when a >=6 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */
+    uint64_t device_local_bytes;
+    uint32_t vram_budget_mb;                      /* optional HALO3_VRAM_BUDGET_MB clamp for testing / manual budget */
+    bool memory_budget;                           /* VK_EXT_memory_budget is enabled */
     bool load_op_none;
     uint32_t color_load_mask;
     struct {
@@ -611,6 +628,8 @@ VkPipeline vulkan_pack_fragment_library(s_vulkan_backend *backend, const s_vulka
 s_vulkan_pipeline *vulkan_pack_link_pipeline(s_vulkan_backend *backend, const VkPipeline libraries[2],
                                              VkPipelineLayout layout, const s_xenos_vertex_input *vertex_input,
                                              const s_vulkan_graphics_state *state);
+void vulkan_spirv_fragment_info(const uint32_t *code, size_t size_bytes, uint32_t *out_output_mask,
+                                uint8_t *out_specializations);
 VkImageView vulkan_image_first_layer_view(s_vulkan_backend *backend, s_vulkan_image *image);
 bool vulkan_cmd_transfer_clear_depth(s_vulkan_backend *backend, s_vulkan_image *image,
                                      uint32_t flags, float depth, uint32_t stencil);
@@ -701,6 +720,8 @@ enum e_dynamic_state_valid {
     k_dynamic_depth_bias = 1u << 1,
     k_dynamic_depth_test = 1u << 2,
     k_dynamic_stencil = 1u << 3,
+    k_dynamic_blend_constants = 1u << 4,
+    k_dynamic_blend = 1u << 5,
 };
 
 namespace vulkan_recording {
@@ -723,6 +744,7 @@ inline bool command_state_known(const s_vulkan_backend *backend)
 inline void invalidate_command_state(s_vulkan_backend *backend, bool preserve_sets = false)
 {
     backend->dynamic_valid = 0;
+    backend->dynamic_blend_count = 0;
     backend->bound_vertex_mask = 0;
     backend->viewport_valid = backend->scissor_valid = 0;
     backend->bound_pipelines[0] = backend->bound_pipelines[1] = VK_NULL_HANDLE;
@@ -740,7 +762,8 @@ inline bool same_float(float a, float b)
     return __builtin_bit_cast(uint32_t, a) == __builtin_bit_cast(uint32_t, b);
 }
 
-inline bool dynamic_state_matches(const s_vulkan_backend *backend, const s_vulkan_dynamic_state &s)
+inline bool dynamic_state_matches(const s_vulkan_backend *backend, const s_vulkan_pipeline *pipeline,
+                                  const s_vulkan_dynamic_state &s)
 {
     const uint32_t valid = backend->dynamic_valid;
     if ((valid & k_dynamic_common) == 0)
@@ -764,6 +787,36 @@ inline bool dynamic_state_matches(const s_vulkan_backend *backend, const s_vulka
     if (stencil && ((valid & k_dynamic_stencil) == 0 ||
                     memcmp(&last.stencil_front, &s.stencil_front, 2 * sizeof(s_vulkan_stencil_face)) != 0))
         return false;
+    if (pipeline->dynamic_blend_constants) {
+        if ((valid & k_dynamic_blend_constants) == 0 ||
+            !same_float(last.blend_constants[0], s.blend_constants[0]) ||
+            !same_float(last.blend_constants[1], s.blend_constants[1]) ||
+            !same_float(last.blend_constants[2], s.blend_constants[2]) ||
+            !same_float(last.blend_constants[3], s.blend_constants[3]))
+            return false;
+    }
+    if (pipeline->dynamic_blend) {
+        const uint32_t count = pipeline->color_attachment_count;
+        if ((valid & k_dynamic_blend) == 0 || backend->dynamic_blend_count < count)
+            return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const s_vulkan_blend_attachment &b = s.blend[backend->independent_blend ? i : 0];
+            const VkBool32 en = b.enable ? VK_TRUE : VK_FALSE;
+            const VkColorComponentFlags wm = (pipeline->color_output_mask & (1u << i)) ? b.write_mask : 0u;
+            if (backend->last_blend_enable[i] != en || backend->last_blend_write_mask[i] != wm)
+                return false;
+            if (en) {
+                const VkColorBlendEquationEXT &eq = backend->last_blend_eq[i];
+                if (eq.srcColorBlendFactor != (VkBlendFactor)b.src_color ||
+                    eq.dstColorBlendFactor != (VkBlendFactor)b.dst_color ||
+                    eq.colorBlendOp != (VkBlendOp)b.color_op ||
+                    eq.srcAlphaBlendFactor != (VkBlendFactor)b.src_alpha ||
+                    eq.dstAlphaBlendFactor != (VkBlendFactor)b.dst_alpha ||
+                    eq.alphaBlendOp != (VkBlendOp)b.alpha_op)
+                    return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -908,7 +961,7 @@ inline void vulkan_cmd_bind_pipeline_native(s_vulkan_backend *backend, const s_v
     const uint32_t point = bind_point_index(pipeline->bind_point);
     const s_vulkan_dynamic_state &desired = state != 0 ? *state : pipeline->dynamic_state;
     if (pipeline->null_binding == 0xffffffffu && pipeline_is_bound(backend, pipeline, point) &&
-        (!pipeline->dynamic || dynamic_state_matches(backend, desired))) {
+        (!pipeline->dynamic || dynamic_state_matches(backend, pipeline, desired))) {
         backend->bind_counters.pipelines_skipped++;
         return;
     }

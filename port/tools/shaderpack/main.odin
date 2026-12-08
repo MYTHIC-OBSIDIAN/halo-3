@@ -4,7 +4,8 @@
 //   shaderpack [--maps mainmenu,010_jungle | --all] [options]
 //     --maps-dir DIR   retail maps (default local/h3disc/maps)
 //     --hlsl DIR       the staged, patched DX11 HLSL tree (default tmp/shaders-work/hlsl; port/tools/shaderpack/stage.sh)
-//     --cleanroom      compile the checked-in cleanroom HLSL tree directly (version 2 SPIR-V)
+//     --cleanroom      compile the checked-in cleanroom HLSL tree directly (version 2 SPIR-V, ubershaders on by default)
+//     --no-uber        with --cleanroom, emit per-template modules instead of collapsing template families into ubershaders
 //     --allow-incomplete  with --cleanroom, write a diagnostic pack even when retail references have gaps
 //     --work DIR       per-shader work directories and the compile cache (default tmp/shaders-work/build)
 //     --out FILE       the pack (default tmp/shaders-work/halo3_shaders.pack); FILE.tsv is a readable manifest
@@ -123,6 +124,8 @@ Job :: struct {
 	// a template vertex shader whose retail render method shares one vertex shader across its templates (glvs): the
 	// category_<name> constants that microcode reads, left to the HLSL's CATEGORY_PARAM (job_wrapper)
 	runtime_categories: map[string]bool,
+	// cleanroom ubershader assignment (--cleanroom --uber)
+	uber:           ^Uber_Spec,
 	// result
 	status:         Status,
 	cached:         bool,
@@ -132,7 +135,7 @@ Job :: struct {
 }
 
 Options :: struct {
-	cleanroom, allow_incomplete: bool,
+	cleanroom, allow_incomplete, uber, no_uber: bool,
 	maps:      [dynamic]string,
 	all:       bool,
 	maps_dir:  string,
@@ -185,6 +188,8 @@ main :: proc() {
 		case "--maps-dir": opts.maps_dir = value(args, &i)
 		case "--dlc-dir": opts.dlc_dir = value(args, &i)
 		case "--cleanroom": opts.cleanroom = true
+		case "--uber": opts.uber = true; opts.no_uber = false
+		case "--no-uber": opts.no_uber = true; opts.uber = false
 		case "--allow-incomplete": opts.allow_incomplete = true
 		case "--hlsl": opts.hlsl = value(args, &i)
 		case "--work": opts.work = value(args, &i)
@@ -227,6 +232,8 @@ main :: proc() {
 
 	if opts.cleanroom && (opts.xenos || opts.dxil) {fail("--cleanroom is a source SPIR-V build")}
 	if opts.allow_incomplete && !opts.cleanroom {fail("--allow-incomplete requires --cleanroom")}
+	if (opts.uber || opts.no_uber) && !opts.cleanroom {fail("--uber/--no-uber requires --cleanroom")}
+	if opts.cleanroom && !opts.no_uber {opts.uber = true}
 	root := opts.cleanroom ? "tmp/work/cleanroom-shaders" : "tmp/shaders-work"
 	if opts.hlsl == "" {opts.hlsl = opts.cleanroom ? "port/shaders/cleanroom" : "tmp/shaders-work/hlsl"}
 	if opts.work == "" {opts.work = fmt.aprintf("%s/build", root)}
@@ -498,7 +505,13 @@ make_jobs :: proc(sh: ^Map_Shaders, mc: ^Microcode_Set) -> [dynamic]Job {
 			// one pixel shader per entry point (compiled for the first vertex type, as pgen.sh did), one vertex
 			// shader per entry point and vertex type
 			v0 := int(r.vertex_types[0])
-			append(&jobs, Job{kind = 1, stage = .PS, ep = int(ep), vt = v0, name = name, ty = ty, fx = fx, rmdf = r, dir = fmt.aprintf("%s/%s/%s/%s.ps.%s", opts.work, ty, key, entry_names[ep], vertex_names[v0])})
+			ps_job := Job{kind = 1, stage = .PS, ep = int(ep), vt = v0, name = name, ty = ty, fx = fx, rmdf = r, dir = fmt.aprintf("%s/%s/%s/%s.ps.%s", opts.work, ty, key, entry_names[ep], vertex_names[v0])}
+			if u := uber_spec(&ps_job); u != nil {
+				ps_job.uber = u
+				ps_job.fx = u.fx
+				ps_job.dir = uber_work_dir(u.key)
+			}
+			append(&jobs, ps_job)
 			for v in r.vertex_types {
 				vertex := Job{kind = 1, stage = .VS, ep = int(ep), vt = int(v), name = name, ty = ty, fx = vs_fx, rmdf = r, runtime_categories = runtime_categories[r.name], dir = fmt.aprintf("%s/%s/%s/%s.vs.%s", opts.work, ty, key, entry_names[ep], vertex_names[v])}
 				append(&jobs, vertex)
@@ -589,14 +602,20 @@ Pool :: struct {
 
 run_jobs :: proc(jobs: []Job) {
 	// The cleanroom mesh vertex entry only depends on the pass and vertex format.
+	// Cleanroom ubershaders only depend on their bucket key.
 	// Keep a pack record per template while compiling each identical input once.
 	pending: [dynamic]^Job
 	shared: map[[2]int]^Job
+	shared_uber: map[string]^Job
+	defer delete(shared_uber)
 	for &j in jobs {
 		if cleanroom_mesh_vertex(&j) {
 			key := [2]int{j.ep, j.vt}
 			if key in shared {continue}
 			shared[key] = &j
+		} else if j.uber != nil {
+			if j.uber.key in shared_uber {continue}
+			shared_uber[j.uber.key] = &j
 		}
 		append(&pending, &j)
 	}
@@ -610,9 +629,13 @@ run_jobs :: proc(jobs: []Job) {
 		thread.destroy(t)
 	}
 	for &j in jobs {
-		if !cleanroom_mesh_vertex(&j) {continue}
-		first := shared[[2]int{j.ep, j.vt}]
-		j.status, j.spirv, j.refl, j.message = first.status, first.spirv, first.refl, first.message
+		if cleanroom_mesh_vertex(&j) {
+			first := shared[[2]int{j.ep, j.vt}]
+			j.status, j.spirv, j.refl, j.message = first.status, first.spirv, first.refl, first.message
+		} else if j.uber != nil {
+			first := shared_uber[j.uber.key]
+			j.status, j.spirv, j.refl, j.message = first.status, first.spirv, first.refl, first.message
+		}
 	}
 	fmt.println()
 }
@@ -661,6 +684,7 @@ job_defines :: proc(j: ^Job) -> [dynamic]string {
 	if vertex_names[j.vt] == "beam" {append(&defs, "-DVERTEX_TYPE_s_beam_vertex=21")} // the struct exists, the number does not (rmdf: 21)
 	if opts.cleanroom {append(&defs, "-DSC_PORT_RETAIL")}
 	if opts.cleanroom && packed_material(j) {append(&defs, "-DSHADERPACK_MATERIAL")}
+	if j.uber != nil {append(&defs, ..j.uber.defines)}
 	if j.kind == WATER_PATCH_KIND {append(&defs, "-DWT_WATER_PATCH")}
 	switch j.stage {
 	case .PS: append(&defs, "-DPIXEL_SHADER")
@@ -682,6 +706,11 @@ job_function :: proc(j: ^Job) -> string {
 // the option wrapper (pgen.sh step 1) or the explicit shader include (pexp.sh)
 job_wrapper :: proc(j: ^Job) -> string {
 	b := strings.builder_make(context.temp_allocator)
+	if j.uber != nil {
+		fmt.sbprintfln(&b, "// uber: %s", j.uber.key)
+		fmt.sbprintfln(&b, "#include \"%s\"", j.fx)
+		return strings.to_string(b)
+	}
 	fmt.sbprintfln(&b, "// generated: %s", j.name)
 	if (j.kind == 1 && !cleanroom_mesh_vertex(j)) || (j.kind == WATER_PATCH_KIND && j.stage == .DS) {
 		r := j.rmdf
@@ -1061,6 +1090,7 @@ tree_fingerprint :: proc(dir: string) -> u64 {
 		seed ~= hash.fnv64a(transmute([]u8)FETCH_SOURCE)
 		seed ~= hash.fnv64a(transmute([]u8)#load("cleanroom.odin", string))
 		seed ~= hash.fnv64a(transmute([]u8)#load("alpha_test.odin", string))
+		seed ~= hash.fnv64a(transmute([]u8)#load("uber.odin", string))
 	}
 	return directory_fingerprint(dir, seed)
 }

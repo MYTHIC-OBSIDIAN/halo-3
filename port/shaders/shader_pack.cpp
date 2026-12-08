@@ -1053,6 +1053,11 @@ void shader_pack_apply_gathers(const s_shader_pack_file_gather *gathers, uint32_
                 memcpy(out + g.dst_offset, v, g.size);
             }
             break;
+        case k_shader_pack_gather_const: {
+            const uint32_t v = g.register_index;
+            memcpy(out + g.dst_offset, &v, 4);
+            break;
+        }
         }
     }
 }

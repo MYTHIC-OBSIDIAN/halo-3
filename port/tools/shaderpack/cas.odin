@@ -107,6 +107,7 @@ cas_init :: proc(dir, hlsl: string) {
 	if opts.cleanroom {
 		add(&b, #load("cleanroom.odin", string))
 		add(&b, #load("alpha_test.odin", string))
+		add(&b, #load("uber.odin", string))
 		add(&b, FETCH_SOURCE)
 	}
 	add(&b, cas_tool_version(opts.dxc))
@@ -141,7 +142,7 @@ cas_job_key :: proc(j: ^Job, wrapper: string, defs: []string) -> string {
 		append(b, ..transmute([]u8)s)
 	}
 	add(&b, fmt.tprintf("%d %d %d %d %x", j.kind, j.stage, j.ep, j.vt, j.function_hash))
-	add(&b, j.name)
+	add(&b, j.uber != nil ? j.uber.key : j.name)
 	add(&b, job_function(j))
 	for d in defs {add(&b, d)}
 	add(&b, wrapper)

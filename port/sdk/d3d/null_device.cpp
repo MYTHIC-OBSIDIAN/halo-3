@@ -2947,6 +2947,37 @@ ULONG WINAPI D3DResource_Release(D3DResource *pThis)
                 bound = true;
         }
         if (!bound) {
+            if (gpu())
+                port_vk_release_surface(pThis);
+            pThis->Common &= ~D3DCOMMON_D3DCREATED;
+            RtlFreeHeap(GetProcessHeap(), 0, pThis);
+        }
+    } else if ((pThis->Common & D3DCOMMON_TYPE_MASK) == D3DCOMMON_TYPE_TEXTURE &&
+               (pThis->Common & D3DCOMMON_D3DCREATED) != 0) {
+        bool bound = false;
+        for (DWORD i = 0; i < PORT_VK_SAMPLER_COUNT; i++) {
+            if (g_hal.state.textures[i] == (D3DBaseTexture *)pThis) {
+                bound = true;
+                break;
+            }
+        }
+        if (!bound) {
+            if (gpu())
+                port_vk_release_texture(pThis);
+            for (DWORD i = 0; i < PORT_VK_SAMPLER_COUNT; i++) {
+                if (g_texture_headers[i].texture == (const D3DBaseTexture *)pThis)
+                    g_texture_headers[i].texture = 0;
+            }
+            const uint64_t th = (uintptr_t)pThis * 11400714819323198485ull;
+            auto &tc = g_texture_info_cache[(uint32_t)(th >> 55) & (k_texture_info_cache_size - 1u)];
+            if (tc.texture == (const D3DBaseTexture *)pThis)
+                tc.texture = 0;
+            D3DBaseTexture *tex = (D3DBaseTexture *)pThis;
+            if (tex->Format.BaseAddress != 0) {
+                void *mem = (void *)port_tag_decode((DWORD)tex->Format.BaseAddress << 12);
+                if (mem)
+                    XPhysicalFree(mem);
+            }
             pThis->Common &= ~D3DCOMMON_D3DCREATED;
             RtlFreeHeap(GetProcessHeap(), 0, pThis);
         }
