@@ -626,6 +626,11 @@ static s_vulkan_pipeline *pack_graphics_pipeline(s_vulkan_backend *backend, s_sh
                                                                      : "too many inputs");
         return 0;
     }
+    if (!backend->vertex_a2b10g10r10_snorm) {
+        for (uint32_t i = 0; i < vertex_input.attribute_count; ++i)
+            if (vertex_input.attributes[i].format == k_gpu_format_a2b10g10r10_snorm)
+                vertex_input.attributes[i].format = k_gpu_format_r8g8b8a8_snorm;
+    }
     if (libraries && !water_patch) {
         VkPipelineLayout link_layout = pack_pipeline_layout(backend, pack, shaders, stage_count, true, tables);
         if (link_layout != VK_NULL_HANDLE) {

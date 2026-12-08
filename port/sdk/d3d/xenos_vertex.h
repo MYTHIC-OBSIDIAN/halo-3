@@ -322,6 +322,11 @@ uint32_t xenos_vertex_input_build(const struct s_xenos_vertex_declaration *decla
 void xenos_vertex_convert_stream(const struct s_xenos_vertex_declaration *declaration, uint32_t stream,
                                   const void *src, void *dst, uint32_t vertex_count, uint32_t stride,
                                   uint32_t big_endian);
+/* As xenos_vertex_convert_stream, also repacking 10-bit SNORM (DHEN3N/DEC3N/HEND3N) into R8G8B8A8_SNORM
+ * in-place when unpack_snorm10 is nonzero (for GPUs lacking A2B10G10R10_SNORM_PACK32 vertex buffer support). */
+void xenos_vertex_convert_stream_ex(const struct s_xenos_vertex_declaration *declaration, uint32_t stream,
+                                     const void *src, void *dst, uint32_t vertex_count, uint32_t stride,
+                                     uint32_t big_endian, uint32_t unpack_snorm10);
 
 /* PRT ambient (transfer declaration 1: stream 2 is one UBYTE4N BLENDWEIGHT1): the Xbox packs four vertices into each
  * dword, and its static_prt_ambient vertex shaders fetch dword v / 4 and take component 3 - (v & 3) (entry_points.fx,

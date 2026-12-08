@@ -347,6 +347,7 @@ struct s_gpu_caps {
     uint32_t pipeline_cache_loaded;   /* compatible initial Vulkan cache accepted by the driver */
     uint8_t filter_to_half[k_gpu_format_count]; /* sampled formats that need float16 for linear filtering */
     uint32_t pwl_float16;             /* gamma targets use float16 when RGBA16 UNORM cannot be filtered */
+    uint32_t vertex_snorm10_unpack;   /* 1 when 10/11-bit SNORM vertex attributes must unpack to R8G8B8A8_SNORM */
 };
 
 /* Counters since the backend was made (HALO3_FRAME_STATS, HALO3_FRAME_TRACE). */

@@ -112,6 +112,7 @@ struct s_vulkan_device_info {
     uint32_t pipeline_library; /* 1 when VK_EXT_graphics_pipeline_library is on (vulkan_pipeline_library_*): with Xenos
                                   features, when the device has it, unless $HALO3_PIPELINE_LIBRARY is 0 */
     uint32_t pipeline_library_fast_link; /* graphicsPipelineLibraryFastLinking: linking without optimization is cheap */
+    uint32_t vertex_a2b10g10r10_snorm;   /* 1 when VK_FORMAT_A2B10G10R10_SNORM_PACK32 has VERTEX_BUFFER_BIT */
 };
 
 VkResult vulkan_backend_create(const struct s_vulkan_backend_create_info *info, s_vulkan_backend **out_backend);

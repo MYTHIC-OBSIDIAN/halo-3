@@ -614,7 +614,10 @@ float2 sc_displace_uber(float2 uv, float3 eyeTS, uint parallax, bool rotating)
         float nextHeight = (U_SAMPLE(TEX_PAR0, probe).g - 0.5f) * MP_height_scale.x;
         float residual = nextHeight - rayHeight;
         if (sign(residual) != sign(displacement - rayHeight))
-            probe = origin + (displacement / (rayHeight - nextHeight + displacement)) * travel;
+        {
+            float denom = rayHeight - nextHeight + displacement;
+            probe = origin + (abs(denom) > 1e-6 ? (displacement / denom) : 0.0f) * travel;
+        }
         else
             probe += residual * eyeTS.xy;
     }
@@ -642,8 +645,8 @@ float3 sc_emission_uber(float2 uv, inout float3 diffuse, uint si, bool rotating)
         return 0;
     if (si == 3)
     {
-        float edge = 1 - abs(U_SAMPLE(TEX_SI1, sc_uv_uber(uv, MP_noise_map_a_xform, rotating)).r
-                           - U_SAMPLE(TEX_SI2, sc_uv_uber(uv, MP_noise_map_b_xform, rotating)).r);
+        float edge = max(1 - abs(U_SAMPLE(TEX_SI1, sc_uv_uber(uv, MP_noise_map_a_xform, rotating)).r
+                               - U_SAMPLE(TEX_SI2, sc_uv_uber(uv, MP_noise_map_b_xform, rotating)).r), 1e-6f);
         float narrow = pow(edge, MP_thinness_sharp.x);
         float middle = pow(edge, MP_thinness_medium.x);
         float broad = pow(edge, MP_thinness_wide.x);
@@ -712,8 +715,8 @@ float3 sc_environment_uber(float3 reflection, float4 specular, float3 incident, 
     }
     float2 axes = float2(dot(reflection, MP_flat_envmap_matrix_x.xyz), dot(reflection, MP_flat_envmap_matrix_y.xyz));
     float depth = dot(reflection, MP_flat_envmap_matrix_z.xyz);
-    float radius = sqrt((depth + 1) / MP_hemisphere_percentage.x);
-    float2 uv = (1 + axes * radius / sqrt(dot(axes, axes))) * 0.5f;
+    float radius = sqrt(max((depth + 1) / max(MP_hemisphere_percentage.x, 1e-6f), 0.0f));
+    float2 uv = (1 + axes * radius / sqrt(max(dot(axes, axes), 1e-12f))) * 0.5f;
     float3 radiance = U_SAMPLE(TEX_FENV, uv).rgb;
     float luminance = dot(radiance, float3(0.299f, 0.587f, 0.114f));
     float4 threshold = MP_env_bloom_override;
@@ -1012,7 +1015,8 @@ float3 cr_integrated_specular_uber(CrShading s, CrProbe p, CrSun sun, float3 f0,
 #if UBER_HAS_STD
 void cr_phong_parameters_uber(CrShading s, out float power, out float3 tint)
 {
-    float edge = pow(1 - max(dot(s.n, s.eye), 0), MP_fresnel_curve_steepness.x);
+    float base = max(1 - max(dot(s.n, s.eye), 0), 0.0f);
+    float edge = base > 0 ? pow(base, MP_fresnel_curve_steepness.x) : (MP_fresnel_curve_steepness.x <= 0 ? 1 : 0);
     power = lerp(MP_normal_specular_power.x, MP_glancing_specular_power.x, edge);
     tint = lerp(lerp(MP_normal_specular_tint.rgb, MP_glancing_specular_tint.rgb, edge),
                 s.pigment, MP_albedo_specular_tint_blend.x);
@@ -1021,9 +1025,10 @@ void cr_phong_parameters_uber(CrShading s, out float power, out float3 tint)
 #if SC_STATIC
 float3 cr_rough_sun(float cosine, float width, float3 energy)
 {
-    float c = max(cosine, 0);
+    if (cosine <= 0) return 0;
+    float c = cosine;
     float w2 = width * width, c2 = c * c;
-    float falloff = (1 - c2) / c2;
+    float falloff = (1 - c2) / max(c2, 1e-12f);
     falloff = w2 != 0 ? falloff / w2 : 0;
     return 3.1415926 * w2 * c * c2 * exp(-falloff) * energy;
 }
@@ -1070,7 +1075,7 @@ void cr_organism_uber(CrShading s, CrProbe p, CrSun sun, inout float3 diffuse, o
     {
         float start = MP_rim_start.x;
         float edge = saturate((saturate(1 - dot(s.eye, s.n)) - start) / max(1 - start, 0.001));
-        float3 rim = sun.energy * pow(edge, MP_rim_power.x) * MP_rim_tint.rgb * MP_rim_coefficient.x;
+        float3 rim = sun.energy * (edge > 0 ? pow(edge, MP_rim_power.x) : (MP_rim_power.x <= 0 ? 1 : 0)) * MP_rim_tint.rgb * MP_rim_coefficient.x;
         shine += rim * MP_rim_maps_transition_ratio.x * skin.rgb;
         diffuse += rim * (1 - MP_rim_maps_transition_ratio.x);
     }
@@ -1201,7 +1206,7 @@ CrMaterialLight cr_material_uber(CrShading s, CrProbe p, CrSun sun, float3 baked
     float3 direct = cr_beckmann(s, sun, f0, coat.a);
     float power = cr_shininess(MP_roughness.x);
     if (MP_analytical_anti_shadow_control.x > 0)
-        direct *= pow(1 - cr_ambient_fraction(p, sun), 100 * MP_analytical_anti_shadow_control.x);
+        direct *= pow(max(1 - cr_ambient_fraction(p, sun), 1e-6f), 100 * MP_analytical_anti_shadow_control.x);
     CrLobes local = (CrLobes)0;
     if (!MP_no_dynamic_lights.x)
         local = cr_point_lights(s.world, s.n, s.reflected, power, false);
@@ -1283,8 +1288,9 @@ CrMaterialLight cr_material_uber(CrShading s, CrProbe p, CrSun sun, float3 baked
         if (mm == 5)
         {
             float base = MP_fresnel_coefficient.x;
-            float edge = base + (1 - base) * pow(1 - max(dot(s.n, s.eye), 0), MP_fresnel_curve_steepness.x)
-                       + MP_fresnel_curve_bias.x;
+            float fv = max(1 - max(dot(s.n, s.eye), 0), 0.0f);
+            float fp = fv > 0 ? pow(fv, MP_fresnel_curve_steepness.x) : (MP_fresnel_curve_steepness.x <= 0 ? 1 : 0);
+            float edge = base + (1 - base) * fp + MP_fresnel_curve_bias.x;
             light.specular.a = edge;
             light.env = float4((mask * edge).xxx, width);
             light.incident = p.dc;
@@ -1340,7 +1346,7 @@ CrAccumOut CR_PIXEL_ENTRY(CrLightingVaryings input)
 #if CR_PASS == 3 || CR_PASS == 4
     if (n2 < 0.99) s.mask = 0;
 #endif
-    s.n /= sqrt(n2);
+    s.n /= sqrt(max(n2, 1e-12f));
     s.reflected = (dot(s.eye, s.n) * s.n - s.eye) * 2 + s.eye;
 #if CR_PASS >= 6 && CR_PASS <= 8
     s.transfer = input.transfer;

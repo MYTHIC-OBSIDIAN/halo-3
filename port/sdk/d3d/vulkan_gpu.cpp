@@ -1267,6 +1267,7 @@ extern "C" gpu_result vulkan_gpu_backend_create(const s_gpu_backend_create_info 
                                         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
     }
     caps.pwl_float16 = self->vk->pwl_float16;
+    caps.vertex_snorm10_unpack = !device.vertex_a2b10g10r10_snorm;
     caps.depth_stencil_format = gpu_format_from_vulkan(device.depth_format);
     caps.pipeline_cache_loaded = self->vk->pipeline_cache_loaded;
     caps.validation = device.validation;

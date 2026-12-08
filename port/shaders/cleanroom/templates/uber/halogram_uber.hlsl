@@ -278,7 +278,7 @@ float3 hgEmissionUber(float2 uv, inout float3 diffuse, float3 tangentEye, uint s
         float mask = MT_u2d_5.Sample(MS_u2d_5, hgCoordsUber(uv, MP_alpha_mask_map_xform, rotating)).a;
         float noiseA = MT_u2d_6.Sample(MS_u2d_6, hgCoordsUber(uv, MP_noise_map_a_xform, rotating)).r;
         float noiseB = MT_u2d_7.Sample(MS_u2d_7, hgCoordsUber(uv, MP_noise_map_b_xform, rotating)).r;
-        float field = 1 - abs(noiseA - noiseB);
+        float field = max(1 - abs(noiseA - noiseB), 1e-6f);
         float middle = pow(field, MP_thinness_medium.x);
         float core = pow(field, MP_thinness_sharp.x);
         float rim = pow(field, MP_thinness_wide.x);
@@ -319,7 +319,7 @@ float3 hgEmissionUber(float2 uv, inout float3 diffuse, float3 tangentEye, uint s
             integral += transmission * MT_u2d_5.Sample(MS_u2d_5, cursor).rgb; cursor -= stride; transmission *= MP_depth_darken.x;
             integral += transmission * MT_u2d_5.Sample(MS_u2d_5, cursor).rgb; cursor -= stride; transmission *= MP_depth_darken.x;
         }
-        float3 mean = integral / (layers * 4);
+        float3 mean = max(integral / max(layers * 4, 1.0f), 1e-6f);
         glow = pow(mean, MP_layer_contrast.x) * MP_self_illum_color.rgb;
     }
     else if (si == 9)
@@ -367,7 +367,8 @@ float3 hgEdgeFadeUber(float3 color, float cosine, bool edgeFade)
 {
     if (edgeFade)
     {
-        float center = pow(abs(cosine), MP_edge_fade_power.x);
+        float a = abs(cosine);
+        float center = a > 0 ? pow(a, MP_edge_fade_power.x) : (MP_edge_fade_power.x <= 0 ? 1 : 0);
         color *= lerp(MP_edge_fade_edge_tint.rgb, MP_edge_fade_center_tint.rgb, center);
     }
     return color;
@@ -413,7 +414,7 @@ HgTargets HG_ENTRY(HgPixel input)
     float incidence = 0;
     if (edgeFade)
     {
-        float3 unitNormal = normal / sqrt(dot(normal, normal));
+        float3 unitNormal = normal / sqrt(max(dot(normal, normal), 1e-12f));
         incidence = dot(eye, unitNormal);
     }
     float3 light = hgEmissionUber(uv, paint.rgb, tangentEye, si, rotating) * g_alt_exposure.x;

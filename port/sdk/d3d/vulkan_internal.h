@@ -538,6 +538,7 @@ struct s_vulkan_backend {
     uint32_t pipeline_library; /* VK_EXT_graphics_pipeline_library is on (vulkan_pipeline_library_*) */
     uint32_t pipeline_library_fast_link; /* graphicsPipelineLibraryFastLinking */
     bool dynamic_blend; /* VK_EXT_extended_dynamic_state3 dynamic color blend enable/equation/write_mask */
+    bool vertex_a2b10g10r10_snorm; /* VK_FORMAT_A2B10G10R10_SNORM_PACK32 supports VERTEX_BUFFER_BIT */
     struct s_vulkan_descriptor_pools texture_set_pools; /* vulkan_texture_set_allocate */
     struct s_vulkan_descriptor_pools free_texture_pools; /* reset and reused instead of vkDestroyDescriptorPool */
     uint32_t rebar_upload;                        /* nonzero when a >=6 GiB DEVICE_LOCAL|HOST_VISIBLE|COHERENT heap exists */

@@ -772,6 +772,8 @@ static VkResult create_device(s_vulkan_backend *backend)
     // pipelines and fails linking fragment shaders that mix OpKill with OpDemoteToHelperInvocation.
     const bool is_powervr =
         backend->driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY || backend->properties.vendorID == 0x1010u;
+    const bool is_qualcomm =
+        backend->driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || backend->properties.vendorID == 0x5143u;
     backend->no_mixed_demote_kill = is_powervr;
     // Launch-day PowerVR DXT drivers (Vulkan 1.3.288 / 0x0065a190; fixed in Vulkan 1.4.303 / 0x0067ab5a)
     // race inside VkPipelineCache when multiple threads build pipelines concurrently, corrupting entries
@@ -946,7 +948,14 @@ static VkResult create_device(s_vulkan_backend *backend)
                 backend->pipeline_library_fast_link = library_properties.graphicsPipelineLibraryFastLinking != 0;
             }
         }
-        int32_t dyn_blend_setting = 1;
+        // Proprietary mobile Vulkan drivers (notably Qualcomm Adreno 740 0676.42 on Galaxy S23 Ultra
+        // and PowerVR) have buggy VK_EXT_extended_dynamic_state3 color-blend/write-mask tracking in
+        // tiled binning; keeping static blend costs <1 MB of pipeline cache. Desktop drivers keep it on.
+#ifdef __ANDROID__
+        int32_t dyn_blend_setting = 0;
+#else
+        int32_t dyn_blend_setting = (is_qualcomm || is_powervr) ? 0 : 1;
+#endif
         environment_integer("HALO3_VULKAN_DYNAMIC_BLEND", &dyn_blend_setting);
         if (dyn_blend_setting != 0 && backend->independent_blend &&
             has_extension(available, count, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)) {
@@ -968,6 +977,14 @@ static VkResult create_device(s_vulkan_backend *backend)
                 backend->dynamic_blend = true;
             }
         }
+        VkFormatProperties snorm10_props = {};
+        vk.vkGetPhysicalDeviceFormatProperties(backend->physical_device, VK_FORMAT_A2B10G10R10_SNORM_PACK32, &snorm10_props);
+        int32_t no_snorm10 = 0;
+        environment_integer("HALO3_VULKAN_NO_10BIT_SNORM", &no_snorm10);
+        backend->vertex_a2b10g10r10_snorm =
+            !no_snorm10 && (snorm10_props.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != 0;
+        if (!backend->vertex_a2b10g10r10_snorm)
+            vulkan_log(backend, "vulkan: unpacking 10-bit SNORM vertex attributes to R8G8B8A8_SNORM");
         free(available);
     }
 
@@ -2176,6 +2193,7 @@ extern "C" void vulkan_backend_get_device_info(const s_vulkan_backend *backend, 
     out->full_draw_index = backend->full_draw_index;
     out->pipeline_library = backend->pipeline_library;
     out->pipeline_library_fast_link = backend->pipeline_library_fast_link;
+    out->vertex_a2b10g10r10_snorm = backend->vertex_a2b10g10r10_snorm;
 }
 
 extern "C" VkResult vulkan_backend_wait_idle(s_vulkan_backend *backend)
@@ -4226,8 +4244,24 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
     depth.front = stencil_state(state->stencil_front);
     depth.back = stencil_state(state->stencil_back);
     depth.maxDepthBounds = 1.0f;
+    const bool has_dyn_blend_const = source || shader_libraries != nullptr;
+    const bool has_dyn_blend = has_dyn_blend_const && backend->dynamic_blend && state->color_attachment_count > 0;
     VkPipelineColorBlendAttachmentState attachments[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
     for (uint32_t i = 0; i < state->color_attachment_count; i++) {
+        if (has_dyn_blend) {
+            // Static attachment blend fields are ignored when EDS3 blend states are dynamic, but keep valid
+            // full-write defaults so drivers never prune fragment outputs when key.state.blend was zeroed.
+            attachments[i].blendEnable = VK_FALSE;
+            attachments[i].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            attachments[i].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            attachments[i].colorBlendOp = VK_BLEND_OP_ADD;
+            attachments[i].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            attachments[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            attachments[i].alphaBlendOp = VK_BLEND_OP_ADD;
+            attachments[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            continue;
+        }
         const s_vulkan_blend_attachment &blend = state->blend[backend->independent_blend ? i : 0];
         attachments[i].blendEnable = blend.enable ? VK_TRUE : VK_FALSE;
         attachments[i].srcColorBlendFactor = (VkBlendFactor)blend.src_color;
@@ -4248,8 +4282,6 @@ static s_vulkan_pipeline *create_graphics_pipeline(s_vulkan_backend *backend, co
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE,  // D3D sets the stride per stream at bind time (core 1.3)
     };
-    const bool has_dyn_blend_const = source || shader_libraries != nullptr;
-    const bool has_dyn_blend = has_dyn_blend_const && backend->dynamic_blend && state->color_attachment_count > 0;
     // Performance handles restored from the disk cache use the same dynamic raster,
     // depth/stencil, blend constant, and (with EDS3) color blend state as fast-linked libraries.
     VkDynamicState source_states[24];
@@ -4654,8 +4686,21 @@ extern "C" VkPipeline vulkan_pipeline_library_fragment_output(s_vulkan_backend *
     multisample.rasterizationSamples =
         state->sample_count != 0 ? (VkSampleCountFlagBits)state->sample_count : VK_SAMPLE_COUNT_1_BIT;
     multisample.alphaToCoverageEnable = state->alpha_to_coverage ? VK_TRUE : VK_FALSE;
+    const bool output_dyn_blend = backend->dynamic_blend && state->color_attachment_count > 0;
     VkPipelineColorBlendAttachmentState attachments[VULKAN_MAX_COLOR_ATTACHMENTS] = {};
     for (uint32_t i = 0; i < state->color_attachment_count; i++) {
+        if (output_dyn_blend) {
+            attachments[i].blendEnable = VK_FALSE;
+            attachments[i].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            attachments[i].dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            attachments[i].colorBlendOp = VK_BLEND_OP_ADD;
+            attachments[i].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            attachments[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            attachments[i].alphaBlendOp = VK_BLEND_OP_ADD;
+            attachments[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            continue;
+        }
         const s_vulkan_blend_attachment &blend = state->blend[backend->independent_blend ? i : 0];
         attachments[i].blendEnable = blend.enable ? VK_TRUE : VK_FALSE;
         attachments[i].srcColorBlendFactor = (VkBlendFactor)blend.src_color;

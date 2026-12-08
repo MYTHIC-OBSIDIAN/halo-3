@@ -659,6 +659,48 @@ static uint32_t requantize_11_to_10(uint32_t value, bool is_signed, bool is_inte
     return (uint32_t)rounded & 0x3ffu;
 }
 
+static int32_t sign_extend_bits(uint32_t v, unsigned bits)
+{
+    const uint32_t mask = 1u << (bits - 1u);
+    return (int32_t)(((v & ((1u << bits) - 1u)) ^ mask) - mask);
+}
+
+static uint8_t snorm_bits_to_i8(int32_t v, unsigned bits)
+{
+    if (bits == 10u) {
+        if (v < -511) v = -511;
+        return (uint8_t)(int8_t)((v * 127 + (v >= 0 ? 255 : -255)) / 511);
+    }
+    if (bits == 11u) {
+        if (v < -1023) v = -1023;
+        return (uint8_t)(int8_t)((v * 127 + (v >= 0 ? 511 : -511)) / 1023);
+    }
+    return (uint8_t)(int8_t)(v > 0 ? 127 : v < 0 ? -127 : 0);
+}
+
+// Repacks a signed normalized 10/11-bit packed Xenos attribute into mandatory 4-byte R8G8B8A8_SNORM.
+static uint32_t pack_snorm10_to_rgba8_snorm(uint32_t word, uint32_t vertex_format, bool w_one)
+{
+    uint8_t rx, ry, rz, rw;
+    if (vertex_format == k_xenos_vertex_format_11_11_10) {
+        rx = snorm_bits_to_i8(sign_extend_bits(word, 10u), 10u);
+        ry = snorm_bits_to_i8(sign_extend_bits(word >> 10u, 11u), 11u);
+        rz = snorm_bits_to_i8(sign_extend_bits(word >> 21u, 11u), 11u);
+        rw = 127u;
+    } else if (vertex_format == k_xenos_vertex_format_10_11_11) {
+        rx = snorm_bits_to_i8(sign_extend_bits(word, 11u), 11u);
+        ry = snorm_bits_to_i8(sign_extend_bits(word >> 11u, 11u), 11u);
+        rz = snorm_bits_to_i8(sign_extend_bits(word >> 22u, 10u), 10u);
+        rw = 127u;
+    } else {
+        rx = snorm_bits_to_i8(sign_extend_bits(word, 10u), 10u);
+        ry = snorm_bits_to_i8(sign_extend_bits(word >> 10u, 10u), 10u);
+        rz = snorm_bits_to_i8(sign_extend_bits(word >> 20u, 10u), 10u);
+        rw = w_one ? 127u : snorm_bits_to_i8(sign_extend_bits(word >> 30u, 2u), 2u);
+    }
+    return (uint32_t)rx | ((uint32_t)ry << 8u) | ((uint32_t)rz << 16u) | ((uint32_t)rw << 24u);
+}
+
 static uint32_t convert_packed_word(uint32_t word, uint32_t conversion, bool is_signed, bool is_integer)
 {
     const uint32_t w_one = (is_signed || is_integer ? 1u : 3u) << 30;
@@ -730,7 +772,8 @@ static void swap_words(uint8_t *out, const uint8_t *in, size_t count, uint32_t e
 // vertex is a run of words, each swapped by its element's GPUENDIAN (or copied), then the few packed formats are
 // requantized. Returns false for a layout it does not cover (the element-by-element loop below converts those).
 static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaration, uint32_t stream, const uint8_t *in,
-                                    uint8_t *out, uint32_t vertex_count, uint32_t stride, uint32_t big_endian)
+                                    uint8_t *out, uint32_t vertex_count, uint32_t stride, uint32_t big_endian,
+                                    uint32_t unpack_snorm10)
 {
     enum { k_max_words = 64 };
     if (stride == 0 || (stride & 3u) != 0 || stride > 4u * k_max_words)
@@ -738,8 +781,8 @@ static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaratio
     const uint32_t words = stride / 4u;
     uint8_t endian[k_max_words] = {};
     struct s_requantize {
-        uint32_t offset, conversion;
-        bool is_signed, is_integer;
+        uint32_t offset, conversion, vertex_format;
+        bool is_signed, is_integer, to_rgba8_snorm;
     } requantize[XENOS_VERTEX_MAX_ELEMENTS];
     uint32_t requantize_count = 0;
     for (uint32_t e = 0; e < declaration->element_count; e++) {
@@ -759,11 +802,14 @@ static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaratio
         if (big_endian && size != 0)
             for (uint32_t w = element.offset / 4u; w < (element.offset + size) / 4u; w++)
                 endian[w] = (uint8_t)((element.type >> 6) & 3u);
-        if (format.conversion != k_xenos_vertex_convert_none && format.conversion != k_xenos_vertex_convert_int32_to_float) {
+        const bool to_rgba8_snorm = unpack_snorm10 != 0 && format.format == k_gpu_format_a2b10g10r10_snorm;
+        if (to_rgba8_snorm ||
+            (format.conversion != k_xenos_vertex_convert_none && format.conversion != k_xenos_vertex_convert_int32_to_float)) {
             if (requantize_count == XENOS_VERTEX_MAX_ELEMENTS)
                 return false;
-            requantize[requantize_count++] = { element.offset, format.conversion, ((element.type >> 8) & 1u) != 0,
-                                               ((element.type >> 9) & 1u) != 0 };
+            requantize[requantize_count++] = { element.offset, format.conversion, element.type & 0x3fu,
+                                               ((element.type >> 8) & 1u) != 0, ((element.type >> 9) & 1u) != 0,
+                                               to_rgba8_snorm };
         }
     }
     if (!big_endian && !requantize_count) {
@@ -805,7 +851,9 @@ static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaratio
             const s_requantize &q = requantize[r];
             uint32_t w;
             __builtin_memcpy(&w, vertex + q.offset, 4);
-            w = convert_packed_word(w, q.conversion, q.is_signed, q.is_integer);
+            w = q.to_rgba8_snorm
+                    ? pack_snorm10_to_rgba8_snorm(w, q.vertex_format, q.conversion == k_xenos_vertex_convert_2_10_10_10_w_one)
+                    : convert_packed_word(w, q.conversion, q.is_signed, q.is_integer);
             __builtin_memcpy(vertex + q.offset, &w, 4);
         }
         memcpy(out + (size_t)v * stride, vertex, stride);
@@ -813,15 +861,15 @@ static bool convert_stream_by_words(const s_xenos_vertex_declaration *declaratio
     return true;
 }
 
-extern "C" void xenos_vertex_convert_stream(const s_xenos_vertex_declaration *declaration, uint32_t stream,
-                                             const void *src, void *dst, uint32_t vertex_count, uint32_t stride,
-                                             uint32_t big_endian)
+extern "C" void xenos_vertex_convert_stream_ex(const s_xenos_vertex_declaration *declaration, uint32_t stream,
+                                                const void *src, void *dst, uint32_t vertex_count, uint32_t stride,
+                                                uint32_t big_endian, uint32_t unpack_snorm10)
 {
     if (vertex_count == 0 || stride == 0)
         return;
     const uint8_t *in = (const uint8_t *)src;
     uint8_t *const destination = (uint8_t *)dst;
-    if (convert_stream_by_words(declaration, stream, in, destination, vertex_count, stride, big_endian))
+    if (convert_stream_by_words(declaration, stream, in, destination, vertex_count, stride, big_endian, unpack_snorm10))
         return;
     // the layouts the word plan does not cover are converted in place, in scratch memory: `dst` is usually the
     // write-combined frame ring, which is written once and not read back
@@ -845,7 +893,19 @@ extern "C" void xenos_vertex_convert_stream(const s_xenos_vertex_declaration *de
         if (big_endian && format.endian != 0)
             for (uint32_t v = 0; v < vertex_count; v++)
                 port_geometry_swap_element(element.type, first + (size_t)v * stride);
-        if (format.conversion != k_xenos_vertex_convert_none && format.conversion != k_xenos_vertex_convert_int32_to_float) {
+        const bool to_rgba8_snorm = unpack_snorm10 != 0 && format.format == k_gpu_format_a2b10g10r10_snorm;
+        if (to_rgba8_snorm) {
+            const uint32_t vf = element.type & 0x3fu;
+            const bool w_one = format.conversion == k_xenos_vertex_convert_2_10_10_10_w_one;
+            for (uint32_t v = 0; v < vertex_count; v++) {
+                uint8_t *p = first + (size_t)v * stride;
+                uint32_t w;
+                __builtin_memcpy(&w, p, 4);
+                w = pack_snorm10_to_rgba8_snorm(w, vf, w_one);
+                __builtin_memcpy(p, &w, 4);
+            }
+        } else if (format.conversion != k_xenos_vertex_convert_none &&
+                   format.conversion != k_xenos_vertex_convert_int32_to_float) {
             const bool is_signed = ((element.type >> 8) & 1u) != 0;
             const bool is_integer = ((element.type >> 9) & 1u) != 0;
             for (uint32_t v = 0; v < vertex_count; v++) {
@@ -861,6 +921,13 @@ extern "C" void xenos_vertex_convert_stream(const s_xenos_vertex_declaration *de
         memcpy(destination, scratch, bytes);
         free(scratch);
     }
+}
+
+extern "C" void xenos_vertex_convert_stream(const s_xenos_vertex_declaration *declaration, uint32_t stream,
+                                             const void *src, void *dst, uint32_t vertex_count, uint32_t stride,
+                                             uint32_t big_endian)
+{
+    xenos_vertex_convert_stream_ex(declaration, stream, src, dst, vertex_count, stride, big_endian, 0u);
 }
 
 extern "C" int xenos_vertex_stream_is_packed_prt(const s_xenos_vertex_declaration *declaration, uint32_t stream,

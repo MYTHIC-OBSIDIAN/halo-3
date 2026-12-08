@@ -5874,7 +5874,8 @@ void convert_vertices(const s_xenos_vertex_declaration *declaration, uint32_t s,
     if (packed_prt)
         xenos_vertex_expand_packed_prt(source, dst, vertices, stream.big_endian);
     else
-        xenos_vertex_convert_stream(declaration, s, source, dst, vertices, stream.stride, stream.big_endian);
+        xenos_vertex_convert_stream_ex(declaration, s, source, dst, vertices, stream.stride, stream.big_endian,
+                                       g_gpu && g_gpu->caps.vertex_snorm10_unpack ? 1u : 0u);
 }
 
 // The vertices a draw reads, [first, end), in its streams' numbering (the vertex index after base_vertex). Indexed
@@ -6133,10 +6134,12 @@ bool upload_vertices(const s_port_vk_stream &stream, const s_xenos_vertex_declar
         out->offset = 0;
         return true;
     }
-    if (entry != 0 && entry->buffer != 0 && entry->signature == signature && entry->data == source && entry->size == used) {
+    if (entry != 0 && (entry->buffer != 0 || entry->dynamic) && entry->signature == signature && entry->data == source &&
+        entry->size == used) {
         // rewritten since it was uploaded: retire the stale static copy so VRAM is reclaimed
         // (frames in flight still hold it until their fence), then stream through the ring
-        release_cached_buffer(*entry);
+        if (entry->buffer != 0)
+            release_cached_buffer(*entry);
         entry->dynamic = 1;
         entry->generation = generation;
         return upload_vertices_to_ring(stream, declaration, s, packed_prt, vertices, range, out);
@@ -6612,13 +6615,14 @@ void canonical_shaders_release()
 bool same_pipeline_shader(const s_shader_pack *pack, uint32_t a_idx, const s_shader_pack_shader_info &a,
                           uint32_t b_idx, const s_shader_pack_shader_info &b)
 {
-    if (a.stage != b.stage || a.binding_count != b.binding_count || a.input_count != b.input_count)
+    if (a.stage != b.stage || a.entry_point != b.entry_point || a.binding_count != b.binding_count ||
+        a.input_count != b.input_count)
         return false;
     for (uint32_t i = 0; i < a.binding_count; ++i) {
         s_shader_pack_binding ba, bb;
         if (!shader_pack_get_binding(pack, a_idx, i, &ba) || !shader_pack_get_binding(pack, b_idx, i, &bb) ||
             ba.set != bb.set || ba.binding != bb.binding || ba.descriptor_type != bb.descriptor_type ||
-            ba.count != bb.count)
+            ba.count != bb.count || ba.image_dim != bb.image_dim)
             return false;
     }
     for (uint32_t i = 0; i < a.input_count; ++i) {
@@ -10236,7 +10240,7 @@ void PORT_MS_ABI port_vk_set_render_target(uint32_t index, const s_port_vk_surfa
 void PORT_MS_ABI port_vk_release_surface(const void *key)
 {
     if (record_remote()) {
-        return record_dispatch([=] { port_vk_release_surface(key); });
+        return record_sync([&] { port_vk_release_surface(key); });
     }
     if (g_started <= 0 || key == 0)
         return;
@@ -10298,7 +10302,7 @@ void PORT_MS_ABI port_vk_release_surface(const void *key)
 void PORT_MS_ABI port_vk_release_texture(const void *key)
 {
     if (record_remote()) {
-        return record_dispatch([=] { port_vk_release_texture(key); });
+        return record_sync([&] { port_vk_release_texture(key); });
     }
     if (g_started <= 0 || key == 0)
         return;
@@ -11084,8 +11088,8 @@ bool expand_rectangles(s_draw_geometry draw, const s_xenos_vertex_declaration *d
             continue;
         const s_port_vk_stream &stream = draw.stream(s);
         const uint8_t *source = vertex_bytes(stream, s, stream.offset + size_t(first) * stream.stride);
-        xenos_vertex_convert_stream(declaration, s, source, scratch + scratch_offset[s], 3u * rects, stream.stride,
-                                    stream.big_endian);
+        xenos_vertex_convert_stream_ex(declaration, s, source, scratch + scratch_offset[s], 3u * rects, stream.stride,
+                                       stream.big_endian, g_gpu && g_gpu->caps.vertex_snorm10_unpack ? 1u : 0u);
         g_converted_bytes[k_converted_rectangles] += (uint64_t)3u * rects * stream.stride;
     }
     // the position element: its stream, offset and whether it can be read as floats
@@ -17608,8 +17612,9 @@ bool xe_stream(const s_port_vk_stream &stream, unsigned slot, s_vertex_range *ra
             }
         }
         const uint32_t touch_epoch = __atomic_load_n(&g_port_vk_resource_touch_epoch, __ATOMIC_ACQUIRE);
-        if (entry != 0 && entry->buffer != 0 && entry->data == stream.data && entry->size == stream.size) {
-            if (!entry->dynamic) {
+        if (entry != 0 && (entry->buffer != 0 || entry->dynamic) && entry->data == stream.data &&
+            entry->size == stream.size) {
+            if (!entry->dynamic && entry->buffer != 0) {
                 if (entry->touch_epoch == touch_epoch || entry->generation == touch_generation(stream.key)) {
                     entry->touch_epoch = touch_epoch;
                     entry->last_used_frame = g_presented;

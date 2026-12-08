@@ -139,7 +139,8 @@ bool gpu_fp_wait_readback_prefix(s_gpu_fastpath *fp, uint32_t slot);
 // The 38-map packs with verified particle/contrail pool bindings and index gathers.
 inline bool gpu_fp_has_particle_row_layout(uint32_t pack_crc)
 {
-    return pack_crc == 0xde9c20efu || pack_crc == 0x052ec1c5u || pack_crc == 0xab5cd9c6u;
+    return pack_crc == 0xde9c20efu || pack_crc == 0x052ec1c5u || pack_crc == 0xab5cd9c6u ||
+           pack_crc == 0x50bdd342u;
 }
 uint32_t gpu_fp_compute_linear_stride(struct s_shader_pack *pack, uint32_t shader_index);
 
