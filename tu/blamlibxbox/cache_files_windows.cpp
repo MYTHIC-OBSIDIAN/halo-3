@@ -961,9 +961,6 @@ static void cache_files_windows_drop_stale_copy(const char *path);
 extern "C" bool cache_files_windows_set_active_map(const char *path, s_cache_file_header *header)
 {
     bool result = false;
-#if !defined(_XBOX) || defined(__clang__)
-    cache_files_windows_drop_stale_copy(path);
-#endif
     long file_index = game_state_xenon_find_file_by_path(path);
     if (cache_files_windows_is_external_map_path(path))
         content_catalogue_make_ready_for_path(path, true);
@@ -1054,9 +1051,10 @@ static __forceinline bool cache_files_windows_read_header(const char *path, s_ca
 // PC: a cached multiplayer map is a copy of its source as it was when copied, and only the level files' copies are
 // checked against their sources (above): on the 360 a map never changed. A converted map replaced by a newer version
 // (a fix to Sky Bridge's containers, Diamondback's crash) kept playing as the old copy. The first time in a session
-// that a cached map is wanted, its source's content checksum (s_cache_file_header.cached_map_checksum, which the copy
-// is verified against) is compared with the copy's; a copy of another version is dropped, so the map is copied again
-// (or played from its source meanwhile). A source that cannot be read leaves the copy as it is.
+// that a cached map is the lobby's next map (cache_files_windows_process_loading_requests), its source's content
+// checksum (s_cache_file_header.cached_map_checksum, which the copy is verified against) is compared with the copy's;
+// a copy of another version is dropped, so the map is copied again before it is played. A source that cannot be read
+// leaves the copy as it is.
 static void cache_files_windows_drop_stale_copy(const char *path)
 {
     static unsigned long s_checked_files;
@@ -1805,6 +1803,13 @@ extern "C" void cache_files_windows_process_loading_requests(void)
         return;
     }
 
+#if !defined(_XBOX) || defined(__clang__)
+    // the next map (the lobby's) checked against its source before it is asked for: a copy of another version is
+    // dropped, so the map is copied again before it is played, as a map not yet cached is. (Dropped when the map
+    // started instead, the game read the map's source as if it were the slot and crashed.)
+    if (next.has_path)
+        cache_files_windows_drop_stale_copy(next.path);
+#endif
     if (next.has_path)
     {
         long type = next.type;
@@ -1846,9 +1851,6 @@ extern "C" void cache_files_windows_idle(void)
     s_cache_files_windows_cached_map *request = &g_cache_files_windows_pending_load.m_cached_maps[1];
     if (request->name.m_string[0] == 0)
         return;
-#if !defined(_XBOX) || defined(__clang__)
-    cache_files_windows_drop_stale_copy(request->name.m_string);
-#endif
 
     s_failed_map *failed_map = find_failed_map(request->name.m_string);
     bool failed_too_often = failed_map && failed_map->failure_count >= 3;
