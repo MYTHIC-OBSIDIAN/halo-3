@@ -172,7 +172,7 @@ static bool gui_map_category_is_anvil(long map_id)
     return false;
 }
 
-// Digsite's prerelease maps (dlc/digsite: Blam Mountain 800, Farm 801, Pump Haus 802, Shaft 803, E3 2006 804, Flood
+// Digsite's prerelease maps (dlc/digsite: Monkey Mountain 800, Farm 801, Pump Haus 802, Shaft 803, E3 2006 804, Flood
 // Tunnels 805, Playground 806, Anxiety 807, Beaver Creek 808, ...; port/tools/mcc-convert/maps/maps.json), the Digsite
 // tab's: map ids 800-899 are kept for them
 static bool gui_map_category_is_digsite(long map_id)
