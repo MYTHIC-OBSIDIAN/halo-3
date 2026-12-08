@@ -53,6 +53,8 @@ STRING_RENAMES += [(m, r) for m in ('farm.map', 'blam_mountain.map', 'pump_haus.
 FLOOD_TUNNELS_EXPOSURE = 6.5
 _FT = 'levels\\temp\\flood_tunnels\\'
 _RUBBER = ('bitm', _FT + 'bitmaps\\rubber_mat_a_dif')
+_BH_BSP = ('sbsp', 'levels\\dlc2\\beachhead\\beachhead')
+_BH_ROCK = ('rmsh', 'levels\\dlc2\\beachhead\\shaders\\nature\\rock_sandstone_big')
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -69,6 +71,12 @@ TAG_PATCHES = [
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
+    # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
+    # faces; given the map's sandstone rock (asked for, 2026-12-08)
+    ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
+    ('beachhead.map', _BH_BSP, ('Materials', 18, 'RenderMethod'), _BH_ROCK),
+    ('beachhead.map', _BH_BSP, ('CollisionMaterials', 2, 'RenderMethod'), _BH_ROCK),
+    ('beachhead.map', _BH_BSP, ('CollisionMaterials', 2, 'RuntimeGlobalMaterialIndex'), 103),
 ]
 # The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
 # Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
@@ -96,6 +104,16 @@ AA_WRAITH_PATCHES = [
     (_AA_GUNNER, ('Seats', 0, 'UnitHudInterface'), [{'UnitHudInterface': ('chdt', 'ui\\chud\\v_wraithturret')}]),
 ]
 TAG_PATCHES += [(m, r, path, value) for m in HO_MAP_FILES for r, path, value in AA_WRAITH_PATCHES]
+# {(map file, render model): [(nodes, axis, low, high, to)]}: skinned vertices moved (geometry.nudge_vertices). Damn's
+# drawbridge (damn_bridge_post): its two leaves (nodes 2, 3), folded into the post, had faces in the post's own side
+# planes (y = +-2, x = +-1), so the closed bridge z-fought (asked for, 2026-12-08); they are moved 0.006 (2 cm) into
+# the post.
+VERTEX_NUDGES = {
+    ('damn.map', ('mode', 'objects\\levels\\dlc2\\damn\\damn_bridge_post\\damn_bridge_post')):
+        [({2, 3}, 1, 1.99, 2.01, 1.994), ({2, 3}, 0, 0.99, 1.01, 0.994)],
+}
+
+
 # BSPs whose Halo Online version names cube map 0 for every instanced-geometry instance (ElDewrito's tags)
 HALO_ONLINE_INSTANCE_CUBEMAP_0 = {'s3d_sky_bridgenew'}
 
@@ -1332,12 +1350,52 @@ class Converter:
             geo['Resource']['Gen3ResourceID'] = (0xffffffff,)
             return
         req, _ = self.mr.segments(d)
+        if (os.path.basename(self.mcc_path), ref) in VERTEX_NUDGES:
+            req = self.nudge_vertices(ref, geo, d, req, VERTEX_NUDGES[os.path.basename(self.mcc_path), ref])
         if rain is not None:
             req = self.rain_upright(ref, geo, d, req, *rain)
         dd, seg, fx, io, root = build360.convert_geometry(self.mr.definition(d), e, req, self.decorator_strips(ref, geo),
                                                           water=water)
         geo['Resource']['Gen3ResourceID'] = (self.add_converted(ref, 'render_geometry_api_resource_definition', dd, fx, io,
                                                                 root, seg),)
+
+    def nudge_vertices(self, ref, geo, d, req, nudges):
+        """MCC geometry data `req` (a copy) with the positions of skinned vertices moved as VERTEX_NUDGES says: each
+        (nodes, axis, low, high, to) moves the vertices of those nodes whose |coordinate| on the axis is within
+        [low, high] to |to| (the sign kept). Packed (u16x4) positions, in the mesh's compression bounds."""
+        import geomdef, geomconv
+        req = bytearray(req)
+        p = geomdef.parse(self.mr.definition(d), self.mr.entry(d), '<')
+        comp = (geo.get('Compression') or [None])[0]
+        moved = 0
+        for me in geo['Meshes']:
+            vbi = me['VertexBufferIndices'][0]
+            if vbi < 0 or comp is None: continue
+            vb = p['vertex'][vbi]
+            kinds = geomconv.MCC.get(vb['format'])
+            if not kinds or kinds[0] != 'u16x4' or 'u8x4' not in kinds: continue
+            stride = sum(geomconv.SIZE[k] for k in kinds)
+            node_off = sum(geomconv.SIZE[k] for k in kinds[:kinds.index('u8x4')])
+            o = vb['addr'] & 0x1fffffff
+            bounds = [comp['X'], comp['Y'], comp['Z']]
+            for i in range(vb['count']):
+                v = o + i * stride
+                q = list(struct.unpack_from('<4H', req, v))
+                node = req[v + node_off]
+                changed = False
+                for nodes, axis, low, high, to in nudges:
+                    if node not in nodes: continue
+                    lo, hi = bounds[axis]
+                    x = lo + q[axis] / 65535.0 * (hi - lo)
+                    if low <= abs(x) <= high:
+                        x = math.copysign(to, x)
+                        q[axis] = max(0, min(65535, round((x - lo) / (hi - lo) * 65535.0)))
+                        changed = True
+                if changed:
+                    struct.pack_into('<4H', req, v, *q)
+                    moved += 1
+        note('vertices moved off faces they fought (z-fighting)', (ref[1], moved))
+        return bytes(req)
 
     # Running rain on glass: shaders whose rain (a bump map) scrolls along the texture's V (an animated translation_y).
     # Sky Bridge's BSP has faces of these laid the other way from the rest, so the rain ran up them, in Halo Online too:
