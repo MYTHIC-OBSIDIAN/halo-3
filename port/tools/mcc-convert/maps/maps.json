@@ -191,5 +191,25 @@
   "picture": "/home/claude/mcc/maps/pictures/wave2/fortress.png",
   "min_players": 2,
   "max_players": 16
+ },
+ {
+  "scenario": "landslide",
+  "name": "Landslide",
+  "map_id": 813,
+  "folder": "digsite",
+  "description": "A pine valley between Forerunner bases, crossed by a dam. Cut from Halo 3.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/landslide.png",
+  "min_players": 2,
+  "max_players": 16
+ },
+ {
+  "scenario": "midship",
+  "name": "Midship",
+  "map_id": 814,
+  "folder": "digsite",
+  "description": "The Halo 2 classic aboard a Covenant ship, remade for Halo 3 before it became Heretic.",
+  "picture": "/home/claude/mcc/maps/pictures/wave2/midship.png",
+  "min_players": 2,
+  "max_players": 16
  }
 ]

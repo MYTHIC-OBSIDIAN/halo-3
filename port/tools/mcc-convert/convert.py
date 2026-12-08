@@ -57,6 +57,8 @@ _BH_BSP = ('sbsp', 'levels\\dlc2\\beachhead\\beachhead')
 _BH_ROCK = ('rmsh', 'levels\\dlc2\\beachhead\\shaders\\nature\\rock_sandstone_big')
 _FO_BSP = ('sbsp', 'levels\\dlc2\\fortress\\fortress')
 _FO_METAL = ('rmsh', 'levels\\solo\\070_waste\\shaders\\waste_metal_b')
+_LS_BSP = ('sbsp', 'levels\\dlc2\\landslide\\landslide')
+_LS_PANEL = ('rmsh', 'levels\\multi\\riverworld\\shaders\\forerunner\\panel_generic_simple')
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -83,6 +85,12 @@ TAG_PATCHES = [
     ('fortress.map', _FO_BSP, ('Materials', 49, 'RenderMethod'), _FO_METAL),
     ('fortress.map', _FO_BSP, ('CollisionMaterials', 30, 'RenderMethod'), _FO_METAL),
     ('fortress.map', _FO_BSP, ('CollisionMaterials', 30, 'RuntimeGlobalMaterialIndex'), 99),
+    # Landslide's (its Forerunner bases' spire, door frames and walls): given their Forerunner panel
+    ('landslide.map', _LS_BSP, ('Materials', 7, 'RenderMethod'), _LS_PANEL),
+    ('landslide.map', _LS_BSP, ('Materials', 8, 'RenderMethod'), _LS_PANEL),
+    ('landslide.map', _LS_BSP, ('Materials', 10, 'RenderMethod'), _LS_PANEL),
+    ('landslide.map', _LS_BSP, ('CollisionMaterials', 3, 'RenderMethod'), _LS_PANEL),
+    ('landslide.map', _LS_BSP, ('CollisionMaterials', 3, 'RuntimeGlobalMaterialIndex'), 99),
 ]
 # The Anti-Air Wraith on the Halo Online maps (asked for, 2026-12-07): its own name in its prompts, each made from the
 # Wraith's in every language with the Wraith's name replaced (as Farm's Kodiak's), and the reticle of its gunner
