@@ -708,8 +708,16 @@ static void rasterizer_render_targets_surface_description(const s_surface_group_
     }
     if (flags & 1)
     {
-        const float screen_width = (float)c_rasterizer::render_globals.width;
-        const float screen_height = (float)c_rasterizer::render_globals.height;
+        float screen_width = (float)c_rasterizer::render_globals.width;
+        float screen_height = (float)c_rasterizer::render_globals.height;
+        if (surface >= 30 && surface <= 41 && screen_height > 640.0f)
+        {
+            // Keep the bloom and auto-exposure pyramid (30..41) at retail 640p vertical resolution
+            // (aspect-scaled) so bloom spread and exposure_downsample metering stay resolution-independent.
+            // Surfaces 26..29 remain at full W/4 x H/4 for anti-aliased bloom extraction.
+            screen_width = screen_width * (640.0f / screen_height);
+            screen_height = 640.0f;
+        }
         description->resolve_width = rasterizer_render_targets_scaled_size(group_description->resolve_width, screen_width);
         description->resolve_height = rasterizer_render_targets_scaled_size(group_description->resolve_height, screen_height);
         description->width = rasterizer_render_targets_scaled_size(group_description->width, screen_width);

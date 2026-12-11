@@ -5823,7 +5823,8 @@ void write_pc_members(s_shader_entry *entry, uint32_t binding, const s_port_vk_d
     write_pc_member(entry, k_pc_member_render_resolution, binding, data, size, resolution, 8);
     write_pc_member(entry, k_pc_member_render_pixel_size, binding, data, size, pixel_size, 8);
     if (entry->pc_binding[k_pc_member_point_size_params] == binding) {
-        float params[3] = {0, 0, (float)bound_res_scale()};
+        const float custom_scale = g_back_buffer_height > 640u ? (float)g_back_buffer_height / 640.0f : 1.0f;
+        float params[3] = {0, 0, (float)bound_res_scale() * custom_scale};
         point_size_limits(draw, params[2], params);
         write_pc_member(entry, k_pc_member_point_size_params, binding, data, size, params, sizeof(params));
     }
@@ -15588,6 +15589,7 @@ uint32_t g_xe_fetch_linear_known;
 struct {
     xe_fetch data;
     uint32_t gen, constant_slots, derived_slots, linear_mask;
+    bool depth_edge_scaled;
 } g_xe_fetch_shadow;
 
 const s_shader_pack_xenos *xe_meta_ptr(s_shader_entry *entry)
@@ -15930,6 +15932,7 @@ void xe_invalidate_draw_caches()
     g_xe_fetch_buf_gen = 0;
     g_xe_fetch_linear_known = 0;
     g_xe_fetch_shadow.gen = 0;
+    g_xe_fetch_shadow.depth_edge_scaled = false;
     g_vp_cache.frame = 0;
     if (g_xe_blocks != 0)
         memset(g_xe_blocks, 0, k_xe_block_count * sizeof(*g_xe_blocks));
@@ -16682,8 +16685,32 @@ const void *xe_bool_loop_data(const s_port_vk_draw *draw, uint32_t gen)
 // (xe_fetch_derive: the degamma mask and the exp_adjust scale), for the fetch constants whose rows the pipeline reads
 // (`rows`, xe_pipeline_rows); the others keep what they held (xe_block copies only rows read, and any it carries hold
 // what its copy says).
+static bool xe_starts_with(const char *s, const char *prefix)
+{
+    while (*prefix) {
+        if (*s++ != *prefix++)
+            return false;
+    }
+    return true;
+}
+
+// Retail depth-edge explicit shaders (sniper_scope, hud_camera*) sample sampler 0 with +-1 texel offsets
+// divided by fetch_constant[0][2]'s (width, height). At custom resolutions taller than 640p,
+// scaling that reported size down by height/640 preserves 640p screen-space outline thickness
+// while keeping full-resolution silhouette precision.
+static bool xe_is_depth_edge_shader(const s_shader_pack_xenos *ps)
+{
+    if (!ps || !ps->name || ps->name[0] != 'r')
+        return false;
+    static const char k_prefix[] = "rasterizer\\shaders\\";
+    if (!xe_starts_with(ps->name, k_prefix))
+        return false;
+    const char *s = ps->name + (sizeof(k_prefix) - 1);
+    return xe_starts_with(s, "hud_camera") || strcmp(s, "sniper_scope") == 0;
+}
+
 void xe_fetch_constants(const s_port_vk_draw *draw, const s_xe_rows &rows,
-                        uint32_t linear_gamma_mask, uint32_t slots)
+                        uint32_t linear_gamma_mask, uint32_t slots, bool scale_depth_edge)
 {
     static_assert(PORT_VK_SAMPLER_COUNT <= 32, "one Xenos fetch constant per sampler slot");
     static_assert(offsetof(xe_fetch, derived) == 48u * 16u, "xe_fetch: 48 rows of constants, then one derived row each");
@@ -16696,6 +16723,10 @@ void xe_fetch_constants(const s_port_vk_draw *draw, const s_xe_rows &rows,
         shadow.gen = gen;
         shadow.constant_slots &= ~dirty;
         shadow.derived_slots &= ~dirty;
+    }
+    if (shadow.depth_edge_scaled != scale_depth_edge) {
+        shadow.constant_slots &= ~1u;
+        shadow.depth_edge_scaled = scale_depth_edge;
     }
     const uint32_t derived = (rows.bits[1] >> 16) | (rows.bits[2] << 16);
     uint32_t derive = derived & (~shadow.derived_slots | (shadow.linear_mask ^ linear_gamma_mask));
@@ -16718,6 +16749,16 @@ void xe_fetch_constants(const s_port_vk_draw *draw, const s_xe_rows &rows,
             // values address_w holds are the GPUCLAMP ones) and VolMagFilter / VolMinFilter (dword 4 bits 0, 1)
             c[0] = (c[0] & ~(7u << 16)) | (slot.state.address_w & 7u) << 16;
             c[4] = (c[4] & ~3u) | (slot.state.mag_filter_z & 1u) | (slot.state.min_filter_z & 1u) << 1;
+            if (scale_depth_edge && n == 0 && g_back_buffer_height > 640u) {
+                const float inv_scale = 640.0f / (float)g_back_buffer_height;
+                const uint32_t w = (c[2] & 0x1fffu) + 1u;
+                const uint32_t h = ((c[2] >> 13) & 0x1fffu) + 1u;
+                uint32_t eff_w = (uint32_t)((float)w * inv_scale + 0.5f);
+                uint32_t eff_h = (uint32_t)((float)h * inv_scale + 0.5f);
+                if (eff_w < 1u) eff_w = 1u;
+                if (eff_h < 1u) eff_h = 1u;
+                c[2] = (c[2] & ~0x3ffffffu) | ((eff_w - 1u) & 0x1fffu) | (((eff_h - 1u) & 0x1fffu) << 13);
+            }
         } else {
             memset(c, 0, 24);
         }
@@ -18683,7 +18724,7 @@ const xe_system *xe_system_fill_cached(const s_port_vk_draw *draw, uint32_t *out
 
 uint32_t xe_prepare_fetch_block(const s_port_vk_draw *draw, const s_xe_rows &rows,
                                 uint32_t samp_gen, uint32_t resolve_epoch, uint32_t linear_gamma_mask,
-                                uint32_t slots)
+                                uint32_t slots, bool scale_depth_edge)
 {
     const uint32_t derived_slots = (rows.bits[1] >> 16) | (rows.bits[2] << 16);
     if (g_xe_fetch_buf_gen != 0 &&
@@ -18695,7 +18736,7 @@ uint32_t xe_prepare_fetch_block(const s_port_vk_draw *draw, const s_xe_rows &row
         g_xe_fetch_linear_known = 0;
     }
     bool fetch_hit = false;
-    if (samp_gen != 0 && g_xe_fetch_buf_gen == samp_gen && (g_xe_fetch_linear_known & derived_slots) == derived_slots) {
+    if (!scale_depth_edge && samp_gen != 0 && g_xe_fetch_buf_gen == samp_gen && (g_xe_fetch_linear_known & derived_slots) == derived_slots) {
         const s_xe_block_cache &fc = g_xe_blocks[k_xe_block_fetch];
         if (fc.frame == g_frame_serial && fc.last_gen == samp_gen) {
             const uint32_t words = (k_xe_block_size[k_xe_block_fetch] / 16u + 31u) / 32u;
@@ -18709,9 +18750,9 @@ uint32_t xe_prepare_fetch_block(const s_port_vk_draw *draw, const s_xe_rows &row
     if (fetch_hit) {
         fetch_gen = samp_gen;
     } else {
-        xe_fetch_constants(draw, rows, linear_gamma_mask, slots);
+        xe_fetch_constants(draw, rows, linear_gamma_mask, slots, scale_depth_edge);
         // Only tag `fetch` with samp_gen when no stale rows from another gen can be carried from `fetch`.
-        if (samp_gen != 0 && (g_xe_fetch_buf_gen == samp_gen || g_xe_blocks[k_xe_block_fetch].last_gen != samp_gen)) {
+        if (!scale_depth_edge && samp_gen != 0 && (g_xe_fetch_buf_gen == samp_gen || g_xe_blocks[k_xe_block_fetch].last_gen != samp_gen)) {
             if (g_xe_fetch_buf_gen != samp_gen) {
                 g_xe_fetch_linear_known = derived_slots;
                 g_xe_fetch_linear_mask = linear_gamma_mask & derived_slots;
@@ -18818,7 +18859,7 @@ inline bool xe_v6_bind_small_block(const s_xe_rows &rows, uint32_t gen, Fn &&get
 
 bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, const xe_system *sys,
                        const xe_vertex_fetch *vertex_fetch, uint32_t sys_gen, uint32_t vf_gen,
-                       uint32_t linear_gamma_mask, uint32_t offsets[4])
+                       uint32_t linear_gamma_mask, bool scale_depth_edge, uint32_t offsets[4])
 {
     static const xe_vertex_fetch zero_vf = {};
     static uint32_t fetch_gamma, fetch_slots;
@@ -18843,7 +18884,7 @@ bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, c
     offsets[2] = 0;
     if (fetch_rows.chunk_mask) {
         auto &cache = g_xe_blocks[k_xe_block_fetch];
-        const uint32_t gen = draw->samplers_any_gen;
+        const uint32_t gen = scale_depth_edge ? 0u : draw->samplers_any_gen;
         const uint32_t derived = (fetch_rows.bits[1] >> 16) | (fetch_rows.bits[2] << 16);
         const uint32_t cached_derived = (cache.valid.bits[1] >> 16) | (cache.valid.bits[2] << 16);
         if (gen && cache.last_gen && cache.last_gen != gen && changes &&
@@ -18854,9 +18895,9 @@ bool xe_v6_bind_blocks(const s_xe_rows_memo &live, const s_port_vk_draw *draw, c
             cache.last_gen = 0; // a fresh upload may only carry rows from the same fetch state
             cache.data_valid = 0;
         }
-        if (!xe_v6_block_hit<k_xe_block_fetch>(fetch_rows, gen, offsets[2])) {
+        if (scale_depth_edge || !xe_v6_block_hit<k_xe_block_fetch>(fetch_rows, gen, offsets[2])) {
             const bool carry = gen && cache.frame == g_frame_serial && cache.last_gen == gen;
-            xe_fetch_constants(draw, fetch_rows, linear_gamma_mask, live.fetch_slots);
+            xe_fetch_constants(draw, fetch_rows, linear_gamma_mask, live.fetch_slots, scale_depth_edge);
             if (!xe_block(k_xe_block_fetch, &g_xe_fetch_shadow.data, live, &offsets[2], 0, gen))
                 return false;
             fetch_slots = (carry ? fetch_slots : 0u) | live.fetch_slots;
@@ -18934,10 +18975,11 @@ bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const x
         sys_gen = 0;
         has_memexport = true;
     }
+    const bool scale_depth_edge = g_back_buffer_height > 640u && xe_is_depth_edge_shader(ps);
     if (g_xe_abi6) {
         uint32_t offsets[4];
         if (!xe_v6_bind_blocks(live, draw, sys, vertex_fetch, sys_gen, vertex_fetch ? vf_gen : 0u,
-                               linear_gamma_mask, offsets))
+                               linear_gamma_mask, scale_depth_edge, offsets))
             return false;
         s_xe_v6_arena *arena = xe_v6_prepare_arena();
         if (!arena) {
@@ -18952,7 +18994,9 @@ bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const x
     }
     const uint32_t gens[k_xe_block_count] = {
         sys_gen, draw ? draw->vs_float_gen : 0u, draw ? draw->ps_float_gen : 0u,
-        draw ? draw->bool_loop_gen : 0u, draw ? draw->samplers_any_gen : 0u, vertex_fetch ? vf_gen : 0u,
+        draw ? draw->bool_loop_gen : 0u,
+        scale_depth_edge ? 0u : (draw ? draw->samplers_any_gen : 0u),
+        vertex_fetch ? vf_gen : 0u,
     };
     const uint32_t resolve_epoch = __atomic_load_n(&g_resolve_epoch, __ATOMIC_ACQUIRE);
     const s_xe_rows *rows = live.rows;
@@ -19009,7 +19053,7 @@ bool xe_bind(const s_gpu_pipeline *pipeline, const s_port_vk_draw *draw, const x
                 break;
             case k_xe_block_fetch:
                 gen = xe_prepare_fetch_block(draw, rows[b], gen, resolve_epoch, linear_gamma_mask,
-                                             live.fetch_slots);
+                                             live.fetch_slots, scale_depth_edge);
                 data = &g_xe_fetch_shadow.data;
                 break;
             case k_xe_block_vertex_fetch:
@@ -21083,7 +21127,7 @@ void xenos_memexport_draw(s_draw_geometry draw, uint64_t dirty_mask, const s_sha
         sys.vertex[1] = 0u;
         sys.vertex[2] = 0u;
         uint32_t offsets[4];
-        if (!xe_v6_bind_blocks(*live, draw.packet, &sys, vf_ptr, 0u, vf_ptr ? vf_gen : 0u, linear_gamma_mask, offsets))
+        if (!xe_v6_bind_blocks(*live, draw.packet, &sys, vf_ptr, 0u, vf_ptr ? vf_gen : 0u, linear_gamma_mask, false, offsets))
             return;
         s_xe_v6_arena *arena = xe_v6_prepare_arena();
         if (!arena) {

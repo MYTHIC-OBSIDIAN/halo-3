@@ -306,6 +306,104 @@ void c_screen_postprocess::gaussian_blur(c_rasterizer::e_surface surface, c_rast
     c_screen_postprocess::copy(34, (c_rasterizer::e_surface)(surface2), (c_rasterizer::e_surface)(surface),
         (c_rasterizer::e_sampler_filter_mode)(2), (c_rasterizer::e_sampler_address_mode)(1), 1.0f, 1.0f, 1.0f, 1.0f, 0);
 }
+#if !defined(_XBOX) || defined(__clang__)
+// Exact effective standard deviation of a single retail 9/10-tap gaussian_blur pass, so
+// scaling a blur to custom PC resolutions matches retail 640p spread without over-blurring
+// when the caller passes a large sigma that retail's 10-tap kernel truncates.
+static float screen_postprocess_single_pass_effective_sigma(float sigma)
+{
+    if (sigma <= 0.0f)
+        return 0.0f;
+    const float variance = sigma * sigma;
+    float kernel[10];
+    float mean;
+    float count;
+    float base_var;
+    if (variance > 1.0f)
+    {
+        calculate_gaussian_kernel(kernel, 10, 4.5f, sqrtf(variance - 0.25f));
+        mean = 4.5f;
+        count = 10.0f;
+        base_var = 0.25f;
+    }
+    else
+    {
+        calculate_gaussian_kernel(kernel, 9, 4.0f, sigma);
+        mean = 4.0f;
+        count = 9.0f;
+        base_var = 0.0f;
+    }
+    float effective_variance = base_var;
+    for (long i = 0; i < (long)count; ++i)
+    {
+        const float d = (float)i - mean;
+        effective_variance += kernel[i] * d * d;
+    }
+    return sqrtf(effective_variance > 0.0f ? effective_variance : 0.0f);
+}
+
+static void screen_postprocess_apply_large_blur_surface(c_rasterizer::e_surface target, float horizontal_sigma,
+    float vertical_sigma)
+{
+    const float horizontal_variance = horizontal_sigma * horizontal_sigma;
+    const float vertical_variance = vertical_sigma * vertical_sigma;
+    const float pass_variance = 2.5f;
+    float horizontal_applied = 0.0f;
+    float vertical_applied = 0.0f;
+    while (horizontal_applied + pass_variance < horizontal_variance &&
+        vertical_applied + pass_variance < vertical_variance)
+    {
+        c_screen_postprocess::gaussian_blur_fixed(target, target, 1.0f, 1.0f, 1.0f, 1.0f);
+        c_rasterizer::resolve_surface(target, 0, 0, 0, 0);
+        horizontal_applied += pass_variance;
+        vertical_applied += pass_variance;
+    }
+    while (horizontal_applied < horizontal_variance || vertical_applied < vertical_variance)
+    {
+        const float rem_h = horizontal_variance - horizontal_applied;
+        const float rem_v = vertical_variance - vertical_applied;
+        const float pass_h = rem_h >= pass_variance ? pass_variance : (rem_h > 0.0f ? rem_h : 0.0f);
+        const float pass_v = rem_v >= pass_variance ? pass_variance : (rem_v > 0.0f ? rem_v : 0.0f);
+        c_screen_postprocess::gaussian_blur(target, target, sqrtf(pass_h), sqrtf(pass_v));
+        c_rasterizer::resolve_surface(target, 0, 0, 0, 0);
+        horizontal_applied += pass_h;
+        vertical_applied += pass_v;
+    }
+}
+
+// PC: at custom resolutions taller than 640p, blur with the screen-space spread retail has at 640p.
+static void screen_postprocess_blur_surface_resolution_independent(c_rasterizer::e_surface target, float sigma_x,
+    float sigma_y)
+{
+    const long render_height = c_rasterizer::render_globals.height;
+    if (render_height <= 640 || (sigma_x <= 0.0f && sigma_y <= 0.0f))
+    {
+        c_screen_postprocess::gaussian_blur(target, target, sigma_x, sigma_y);
+        c_rasterizer::resolve_surface(target, 0, 0, 0, 0);
+        return;
+    }
+    const float scale = (float)render_height / 640.0f;
+    const float sx = screen_postprocess_single_pass_effective_sigma(sigma_x) * scale;
+    const float sy = screen_postprocess_single_pass_effective_sigma(sigma_y) * scale;
+    // For large blurs on half-res surface 50 (e.g., 1440p/4K cinematic DOF), downsample to quarter-res
+    // surface 51, blur at 1/4 the variance & pixel count, then bilinear-upsample back to 50.
+    if (target == (c_rasterizer::e_surface)50 && (sx > 2.2f || sy > 2.2f))
+    {
+        c_screen_postprocess::copy(39, (c_rasterizer::e_surface)50, (c_rasterizer::e_surface)51,
+            c_rasterizer::_sampler_filter_mode_bilinear, c_rasterizer::_sampler_address_clamp, 1.0f, 1.0f, 1.0f, 1.0f, 0);
+        c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
+        const float vx = 0.25f * sx * sx - 0.25f;
+        const float vy = 0.25f * sy * sy - 0.25f;
+        screen_postprocess_apply_large_blur_surface((c_rasterizer::e_surface)51, vx > 0.01f ? sqrtf(vx) : 0.1f,
+            vy > 0.01f ? sqrtf(vy) : 0.1f);
+        c_screen_postprocess::copy(51, (c_rasterizer::e_surface)51, (c_rasterizer::e_surface)50,
+            c_rasterizer::_sampler_filter_mode_bilinear, c_rasterizer::_sampler_address_clamp, 1.0f, 1.0f, 1.0f, 1.0f, 0);
+        c_rasterizer::resolve_surface((c_rasterizer::e_surface)50, 0, 0, 0, 0);
+        return;
+    }
+    screen_postprocess_apply_large_blur_surface(target, sx, sy);
+}
+#endif
 // @address 0x456548 screen_postprocess_apply_large_blur
 extern "C" void screen_postprocess_apply_large_blur(float horizontal_sigma, float vertical_sigma)
 {
@@ -501,17 +599,13 @@ c_rasterizer::e_surface c_screen_postprocess::blur_display(float sigma_x, float 
         c_rasterizer::get_device()->SetRenderState(D3DRS_COLORWRITEENABLE, saved_cwe);
 #endif
         c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
-        c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)51, (c_rasterizer::e_surface)51, sigma_x, sigma_y);
-        c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
 #if !defined(_XBOX) || defined(__clang__)
         // Custom resolutions enlarge surface 51 (480x270 at 1080p, 960x540 at 4K vs 288x160 native);
-        // extra kernel_5 passes keep the screen-space blur radius matching retail Xbox 360.
-        const long w51 = get_surface_width_inline((c_rasterizer::e_surface)51);
-        const long extra_passes = w51 >= 800 ? 2 : (w51 >= 440 ? 1 : 0);
-        for (long p = 0; p < extra_passes; ++p) {
-            c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)51, (c_rasterizer::e_surface)51, sigma_x, sigma_y);
-            c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
-        }
+        // blur it with the screen-space radius retail Xbox 360 has at 640p.
+        screen_postprocess_blur_surface_resolution_independent((c_rasterizer::e_surface)51, sigma_x, sigma_y);
+#else
+        c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)51, (c_rasterizer::e_surface)51, sigma_x, sigma_y);
+        c_rasterizer::resolve_surface((c_rasterizer::e_surface)51, 0, 0, 0, 0);
 #endif
     }
     return (c_rasterizer::e_surface)51;
@@ -781,8 +875,14 @@ extern "C" bool screen_postprocess_render_composite(long shader, c_rasterizer::e
         c_rasterizer::_sampler_address_clamp);
     screen_postprocess_xenon_composite_sampler_mode(2, 2);
     real_vector4d texel;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: above 640p the bloom surfaces (source) are smaller than surface 26; take the texel size from source.
+    texel.i = (float)(1.0 / get_surface_width_inline(source));
+    texel.j = (float)(1.0 / get_surface_height_inline(source));
+#else
     texel.i = (float)(1.0 / get_surface_width_inline(26));
     texel.j = (float)(1.0 / get_surface_height_inline(26));
+#endif
     texel.l = 0.0f;
     texel.k = 0.0f;
     if (g_chud_text_render_target_dirty) {
@@ -920,25 +1020,47 @@ extern "C" void screen_postprocess_render_view(c_camera_fx_values *fx, const ren
         luminance.k = 0.114f;
         luminance.l = 0.0f;
         set_pixel_shader_constant_inline(3, 1, &luminance);
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: above 640p the bloom surface (30 + multires) stays at retail's 640p size; extract bloom at the full
+        // W/4 x H/4 surface 26 + multires and downsample it into the bloom surface below.
+        c_rasterizer::e_surface extract = surface;
+        const bool downsample_extract = get_surface_height_inline(multires + 26) > get_surface_height_inline(surface);
+        if (downsample_extract)
+            extract = (c_rasterizer::e_surface)(multires + 26);
+#else
+        const c_rasterizer::e_surface extract = surface;
+#endif
         if (c_screen_postprocess::x_editable_settings.final_flags & 2)
         {
             c_screen_postprocess::apply_binary_op_ex(48, screen_postprocess_xenon_get_surface_accum(14), c_rasterizer::_surface_none,
-                surface, c_rasterizer::_sampler_filter_mode_point, c_rasterizer::_sampler_address_clamp, fx->bloom_intensity *exposure,
+                extract, c_rasterizer::_sampler_filter_mode_point, c_rasterizer::_sampler_address_clamp, fx->bloom_intensity *exposure,
                 fx->bloom_threshold, 1.0f, 1.0f, &bounds);
         }
         else
         {
-            c_rasterizer::set_render_target(0, surface);
+            c_rasterizer::set_render_target(0, extract);
             c_rasterizer::clear(15, 0, 0.0f, 0);
         }
         if ((c_screen_postprocess::x_editable_settings.final_flags & 1) && !(g_player_render_tuning.flags & 1))
         {
-            c_rasterizer::resolve_surface(surface, 0, 0, 0, 0);
-            c_screen_postprocess::apply_binary_op_ex(67, surface, screen_postprocess_xenon_get_surface_accum(13), surface,
+            c_rasterizer::resolve_surface(extract, 0, 0, 0, 0);
+            c_screen_postprocess::apply_binary_op_ex(67, extract, screen_postprocess_xenon_get_surface_accum(13), extract,
                 c_rasterizer::_sampler_filter_mode_point, c_rasterizer::_sampler_address_clamp, fx->bloom_intensity *exposure,
                 fx->bloom_threshold, 1.0f, 1.0f, &bounds);
         }
-        c_rasterizer::resolve_surface(surface, 0, 0, 0, 0);
+        c_rasterizer::resolve_surface(extract, 0, 0, 0, 0);
+#if !defined(_XBOX) || defined(__clang__)
+        if (downsample_extract)
+        {
+            // Downsample the full-resolution W/4 x H/4 extraction buffer into the 640p-equivalent bloom
+            // surface without skipping pixels (4x4 box up to 2.5x, 6x6 Gaussian above 2.5x).
+            const float ratio = (float)get_surface_height_inline(extract) / (float)get_surface_height_inline(surface);
+            const long ds_shader = ratio > 2.5f ? 49 : 39;
+            c_screen_postprocess::copy(ds_shader, extract, surface, c_rasterizer::_sampler_filter_mode_bilinear,
+                c_rasterizer::_sampler_address_clamp, 1.0f, 1.0f, 1.0f, 1.0f, 0);
+            c_rasterizer::resolve_surface(surface, 0, 0, 0, 0);
+        }
+#endif
         if (depth_of_field)
         {
             c_screen_postprocess::copy(51, (c_rasterizer::e_surface)(screen_postprocess_xenon_get_surface_accum(13)),
@@ -968,8 +1090,12 @@ extern "C" void screen_postprocess_render_view(c_camera_fx_values *fx, const ren
         if (depth_of_field)
         {
             float sigma = depth_of_field_compute_blur_sigma(focus) * 0.25f;
+#if !defined(_XBOX) || defined(__clang__)
+            screen_postprocess_blur_surface_resolution_independent((c_rasterizer::e_surface)50, sigma, sigma);
+#else
             c_screen_postprocess::gaussian_blur((c_rasterizer::e_surface)50, (c_rasterizer::e_surface)50, sigma, sigma);
             c_rasterizer::resolve_surface((c_rasterizer::e_surface)50, 0, 0, 0, 0);
+#endif
         }
         long shader = depth_of_field ? 33 : 18;
         if (g_chud_text_render_target_dirty)
