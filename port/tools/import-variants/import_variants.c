@@ -37,7 +37,7 @@
 // ignored) or file name is a built-in item's (the release's Forge maps in bin\builtin: Pit Stop, Boundless, Sand
 // Tarp, Epilogue; port/sdk/kernel/content.c).
 //
-// Built with IMPORT_VARIANTS_EMBED it is the launcher's (Halo3.exe's) Import Maps & Modes button
+// Built with IMPORT_VARIANTS_EMBED it is the launcher's (Halo3.exe's) Import 360 Content button
 // (import_variants_embedded); otherwise a command-line tool:
 //   import-variants <folder | file> <data folder> <owner XUID, 16 hex digits> [built-in folder]
 // The STFS reader's hash checks need XeCryptSha (port/tools/import-profile/import_profile.c provides it).

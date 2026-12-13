@@ -49,7 +49,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #define IDC_COMBO_PLATE   1012
 #define IDC_COMBO_SKILL   1014
 #define IDC_BTN_IMPORT    1013
-#define IDC_BTN_IMPORT_MAPS 1020 // Import Maps, Modes & Screenshots (past IDC_EDIT_NUM + 0..3)
+#define IDC_BTN_IMPORT_MAPS 1020 // Import 360 Content (past IDC_EDIT_NUM + 0..3)
 #define IDC_EDIT_NUM      1015 // the number fields: EXP, then the Ranked, Social and Custom games (IDC_EDIT_NUM + 0..3)
 #define IDM_PROF_BASE     2000
 
@@ -1470,8 +1470,7 @@ static void update_button_states(void) {
     BOOL idle = !g_ui.busy;
     BOOL ready_idle = g_ui.ready_to_play && idle;
 
-    // Set up: Play Halo 3, Halo 3 Mythic Disc (until its files are in), Import 360 Profile and Import Maps, Modes &
-    // Screenshots.
+    // Set up: Play Halo 3, Halo 3 Mythic Disc (until its files are in), Import 360 Profile and Import 360 Content.
     // Not yet (first run, or Setup reopened): Halo 3 Disc, Halo 3 Mythic Disc and Disc Folder... Busy: Cancel at the
     // right (there is no Close button: Esc, B or the title bar's close).
     int pad = s_px(28), bw = s_px(142), bh = s_px(36), gap = s_px(12), y1 = s_px(508);
@@ -1490,7 +1489,7 @@ static void update_button_states(void) {
     const int mythic_x = next_x;
     if (show_mythic) next_x += bw + gap;
     const int folder_x = next_x;
-    // Import 360 Profile and Import Maps, Modes & Screenshots once Halo 3 is set up, after the disc buttons
+    // Import 360 Profile and Import 360 Content once Halo 3 is set up, after the disc buttons
     const int import_x = next_x;
     const int import_maps_x = import_x + bw + gap;
     const BOOL show_import = g_ui.ready_to_play && import_x <= c3;
@@ -1670,7 +1669,7 @@ static void import_360_profile(HWND hwnd) {
 int import_variants_embedded(const char *folder, const char *data_folder, unsigned long long owner,
                              const char *builtin_folder, const char **report_text);
 
-// Import Maps, Modes & Screenshots: asks for a folder, finds the Xbox 360 Halo 3 map variants (Forge maps), game
+// Import 360 Content: asks for a folder, finds the Xbox 360 Halo 3 map variants (Forge maps), game
 // variants (game types) and screenshots in it (saved-game packages copied off a console, or the files taken out of
 // them), converts each to this build's byte order and saves it as the game saves its own, among the signed-in
 // profile's (the gamertag shown): data\content\<its XUID>\4D5307E6\00000001. Films and clips are listed as left
@@ -1680,7 +1679,7 @@ static void import_maps_and_modes(HWND hwnd) {
     if (!commit_selected_profile(err, sizeof(err) / sizeof(err[0]))) {
         wchar_t text[256];
         format_wide(text, 256, L"Choose a gamertag first: %ls.", err);
-        MessageBoxW(hwnd, text, L"Import Maps, Modes & Screenshots", MB_ICONERROR | MB_OK);
+        MessageBoxW(hwnd, text, L"Import 360 Content", MB_ICONERROR | MB_OK);
         return;
     }
     // the profile the game signs in as (port/sdk/xam/profiles.c): Player 1 the offline XUID, any other gamertag its own
@@ -1714,7 +1713,7 @@ static void import_maps_and_modes(HWND hwnd) {
         data_lossy) {
         MessageBoxW(hwnd, L"That folder's path cannot be read. Move the folder somewhere with a plain name "
                           L"(for example C:\\360 Maps) and try again.",
-                    L"Import Maps, Modes & Screenshots", MB_ICONERROR | MB_OK);
+                    L"Import 360 Content", MB_ICONERROR | MB_OK);
         return;
     }
     HCURSOR old_cursor = SetCursor(LoadCursorW(NULL, IDC_WAIT));
@@ -1723,7 +1722,7 @@ static void import_maps_and_modes(HWND hwnd) {
     SetCursor(old_cursor);
     static wchar_t wide[16384];
     if (!MultiByteToWideChar(CP_ACP, 0, report_text, -1, wide, (int)(sizeof(wide) / sizeof(wide[0])))) wide[0] = 0;
-    MessageBoxW(hwnd, wide, L"Import Maps, Modes & Screenshots",
+    MessageBoxW(hwnd, wide, L"Import 360 Content",
                 (result == 0 ? MB_ICONINFORMATION : MB_ICONWARNING) | MB_OK);
     update_button_states();
 }
@@ -2358,7 +2357,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
         SelectObject(hdc, g_ui.font_small);
         RECT small = { 0, 0, 0, 0 };
         DrawTextW(hdc, text, -1, &small, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
-        if (small.right - small.left > room) { // still too long (Import Maps, Modes & Screenshots): two lines, centred
+        if (small.right - small.left > room) { // still too long (Import 360 Content): two lines, centred
             RECT lines = { rc.left + s_px(12), 0, rc.right - s_px(12), 0 };
             DrawTextW(hdc, text, -1, &lines, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
             const int height = lines.bottom - lines.top;
@@ -3620,7 +3619,7 @@ static int run_setup_gui(HINSTANCE hInst, int auto_start) {
     g_ui.btn_folder  = make_button(hwnd, hInst, IDC_BTN_FOLDER,  L"Disc Folder...",  c1, y1, bw, bh);
     g_ui.btn_odst    = make_button(hwnd, hInst, IDC_BTN_ODST,    L"Halo 3 Mythic Disc", c1, y1, bw, bh);
     g_ui.btn_import  = make_button(hwnd, hInst, IDC_BTN_IMPORT,  L"Import 360 Profile", c1, y1, bw, bh);
-    g_ui.btn_import_maps = make_button(hwnd, hInst, IDC_BTN_IMPORT_MAPS, L"Import Maps, Modes & Screenshots",
+    g_ui.btn_import_maps = make_button(hwnd, hInst, IDC_BTN_IMPORT_MAPS, L"Import 360 Content",
                                        c1, y1, bw, bh);
     g_ui.btn_cancel  = make_button(hwnd, hInst, IDC_BTN_CANCEL,  L"Cancel",          c3, y1, bw, bh);
 
