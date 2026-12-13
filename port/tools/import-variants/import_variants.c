@@ -1,13 +1,16 @@
-// port/tools/import-variants: imports Xbox 360 Halo 3 map variants (Forge maps) and game variants (game types) into a
-// profile of the port's data folder, as the game itself would have saved them there.
+// port/tools/import-variants: imports Xbox 360 Halo 3 map variants (Forge maps), game variants (game types) and
+// screenshots into a profile of the port's data folder, as the game itself would have saved them there.
 //
 // What it finds, anywhere under the folder it is given (a copied console drive, a profile's Content folder, a folder
 // of downloads):
 //   - saved-game STFS packages of Halo 3 ("CON " files, title 4D5307E6, content type 1: a console's
-//     Content\<XUID>\4D5307E6\00000001\<file name>), and the map or game variant file each holds (sandbox.map,
-//     variant.slayer, variant.ctf, ...). Films, clips and screenshots are left out;
-//   - loose blf files holding a map or game variant (a sandbox.map or variant.* taken out of a package, or a file
-//     share download).
+//     Content\<XUID>\4D5307E6\00000001\<file name>), and the map variant, game variant or screenshot file each
+//     holds (sandbox.map, variant.slayer, variant.ctf, ..., screen.shot). Films and clips (feature.film,
+//     snippet.clip) are listed as left out: a clip, and a film that saved the game state, hold the 360's game state
+//     (its memory, which this 64-bit build cannot load), and the rest replay the console's inputs, which the PC's
+//     arithmetic (no fused multiply-add, port/build/CMakeLists.txt: -ffp-contract=off) does not reproduce exactly;
+//   - loose blf files holding a map or game variant or a screenshot (one taken out of a package, or a file share
+//     download).
 // A console writes those files big-endian; the port's game reads them in its own byte order (little-endian) and
 // refuses one that needs swapping (tu/blamlibxbox/saved_game_files.cpp: saved_game_read_metadata_from_open_file_internal),
 // so each is converted field by field by the layouts the game declares:
@@ -18,7 +21,9 @@
 //   mpvr   s_blf_game_variant_payload (0x264 bytes, include/saved_games/saved_game_files_blf_variant.h): the engine
 //          type, the console's vtable word (written 0, as the port does), and the variant as the 360 laid it out
 //          (c_game_variant, include/game/game_variant.h, and its engine's variant: include/game/game_engine_*.h).
-//          Every field wider than a byte is swapped, the engine's own fields included.
+//          Every field wider than a byte is swapped, the engine's own fields included;
+//   scnd   a screenshot (s_saved_film_screenshot_header, tu/blamlibxbox/saved_film.cpp): the JPEG's size, a long
+//          (swapped, as the port's game writes its own: saved_film_encode_screenshot_header), then the JPEG itself.
 // Every chunk header is swapped as well (its type is a long to the game). A file already in the port's byte order
 // is copied as it is.
 //
@@ -74,6 +79,7 @@ __declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to
 #define SAVEDGAME_CONTENT_TYPE 1u
 #define MAX_DEPTH 12
 #define MAX_VARIANT_FILE (256u * 1024u) // a map variant file is 0xe1xx bytes, a game variant's under 1 KB
+#define MAX_SHOT_FILE (16u * 1024u * 1024u) // a screenshot: its JPEG (the console's a few hundred KB) and 345 bytes
 
 #define IMPORT_OK 0
 #define IMPORT_FAILED 1
@@ -83,6 +89,7 @@ __declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to
 static char g_report[16384];
 static size_t g_report_length;
 static unsigned g_imported, g_already, g_failed, g_builtin;
+static unsigned g_imported_maps, g_imported_types, g_imported_shots, g_films;
 
 static void report(const char *format, ...)
 {
@@ -303,15 +310,16 @@ static int swap_game_variant(unsigned char *p)
 // ---- a blf file ----
 
 typedef struct {
-    int is_map;              // a map variant, else a game variant
+    int is_map;              // a map variant
+    int is_shot;             // a screenshot (neither: a game variant)
     int engine;              // a game variant's engine type
     const char *file_name;   // the file's name in its package (sandbox.map, variant.*)
     const char *prefix;      // its packages' names' prefix
     uint16_t name[16];       // the variant's name (its metadata), host order
 } variant_kind;
 
-// Converts the console's (big-endian) blf file in place to the port's byte order. Returns 1 for a map or game variant,
-// 0 for anything else (a film, a screenshot, not a blf file), with why in *why.
+// Converts the console's (big-endian) blf file in place to the port's byte order. Returns 1 for a map or game variant
+// or a screenshot, 0 for anything else (a film or clip, not a blf file), with why in *why.
 static int convert_blf(unsigned char *buf, size_t size, variant_kind *kind, const char **why)
 {
     memset(kind, 0, sizeof(*kind));
@@ -352,18 +360,28 @@ static int convert_blf(unsigned char *buf, size_t size, variant_kind *kind, cons
             kind->file_name = k_engines[kind->engine].file_name;
             kind->prefix = k_engines[kind->engine].prefix;
             break;
+        case 0x73636e64u: // 'scnd'
+            if (major != 1 || body_size < 4 || get_be32(body) != body_size - 4) { *why = "a damaged screenshot"; return 0; }
+            swap_n(body, 4); // the JPEG's size; the JPEG is bytes
+            kind->is_shot = 1;
+            kind->file_name = "screen.shot";
+            kind->prefix = "screenshot";
+            break;
         case 0x5f656f66u: // '_eof'
             if (body_size >= 4) swap_n(body, 4);
             break;
+        case 0x666c6d68u: // 'flmh'
+            *why = "a film or clip: one recorded on an Xbox 360 cannot play on PC";
+            return 0;
         default:
-            *why = "not a map or game variant (a film, clip or screenshot)";
+            *why = "not a map, game type or screenshot";
             return 0;
         }
         swap_format(h, 0, "IIhh"); // the chunk header (its type a long, as the game reads it)
         off += chunk;
         if (type == 0x5f656f66u) break;
     }
-    if (!kind->file_name || !metadata) { *why = "not a map or game variant"; return 0; }
+    if (!kind->file_name || !metadata) { *why = "not a map, game type or screenshot"; return 0; }
     for (int i = 0; i < 16; i++) kind->name[i] = (uint16_t)(buf[metadata + 8 + 2 * i] | buf[metadata + 9 + 2 * i] << 8);
     return 1;
 }
@@ -379,6 +397,7 @@ static int peek_native_blf(const unsigned char *buf, size_t size, variant_kind *
         if (off == 0 && type != 0x5f626c66u) return 0;
         if (type == 0x63686472u && chunk >= 16 + METADATA_SIZE) metadata = off + 16;
         else if (type == 0x6d617076u) { kind->is_map = 1; kind->file_name = "sandbox.map"; kind->prefix = "usermap"; }
+        else if (type == 0x73636e64u) { kind->is_shot = 1; kind->file_name = "screen.shot"; kind->prefix = "screenshot"; }
         else if (type == 0x6d707672u && chunk >= 16) {
             const uint32_t engine = get_le32(buf + off + 12);
             if (engine >= 1 && engine <= 10 && k_engines[engine].file_name) {
@@ -392,6 +411,11 @@ static int peek_native_blf(const unsigned char *buf, size_t size, variant_kind *
     if (!kind->file_name || !metadata) return 0;
     for (int i = 0; i < 16; i++) kind->name[i] = (uint16_t)(buf[metadata + 8 + 2 * i] | buf[metadata + 9 + 2 * i] << 8);
     return 1;
+}
+
+static const char *kind_label(const variant_kind *kind)
+{
+    return kind->is_map ? "map" : kind->is_shot ? "screenshot" : "game type";
 }
 
 // ---- the profile's package ----
@@ -459,7 +483,7 @@ static int save_package(const char *type_dir, unsigned long long owner, const ch
         display[n] = 0;
     }
     if (is_dir(directory)) {
-        report("  %s  (%s): already in this profile\n", display, kind->is_map ? "map" : "game type");
+        report("  %s  (%s): already in this profile\n", display, kind_label(kind));
         return 2;
     }
     unsigned char bytes[336];
@@ -482,7 +506,7 @@ static int save_package(const char *type_dir, unsigned long long owner, const ch
         remove(file);
         return 0;
     }
-    report("  %s  (%s)\n", display, kind->is_map ? "map" : "game type");
+    report("  %s  (%s)\n", display, kind_label(kind));
     return 1;
 }
 
@@ -587,7 +611,7 @@ static void import_blf(const char *type_dir, unsigned long long owner, const cha
 {
     variant_kind kind;
     const char *why = "";
-    if (size >= 4 && memcmp(data, "fbl_", 4) == 0) {
+    if (size >= 4 && memcmp(data, "flb_", 4) == 0) {
         if (!peek_native_blf(data, size, &kind)) {
             if (!quiet) report("  %s: skipped (not a map or game variant)\n", source);
             return;
@@ -606,12 +630,17 @@ static void import_blf(const char *type_dir, unsigned long long owner, const cha
         size_t n = 0;
         for (int i = 0; i < 128 && name[i]; i++) shown[n++] = name[i] < 0x80 ? (char)name[i] : '?';
         shown[n] = 0;
-        report("  %s  (%s): built in, not imported\n", shown, kind.is_map ? "map" : "game type");
+        report("  %s  (%s): built in, not imported\n", shown, kind_label(&kind));
         g_builtin++;
         return;
     }
     const int r = save_package(type_dir, owner, package_name, name, &kind, data, size, source);
-    if (r == 1) g_imported++;
+    if (r == 1) {
+        g_imported++;
+        if (kind.is_map) g_imported_maps++;
+        else if (kind.is_shot) g_imported_shots++;
+        else g_imported_types++;
+    }
     else if (r == 2) g_already++;
     else g_failed++;
 }
@@ -629,7 +658,12 @@ static port_stfs g_package;
 
 static int is_variant_file_name(const char *name)
 {
-    return strcmp(name, "sandbox.map") == 0 || strncmp(name, "variant.", 8) == 0;
+    return strcmp(name, "sandbox.map") == 0 || strncmp(name, "variant.", 8) == 0 || strcmp(name, "screen.shot") == 0;
+}
+
+static int is_film_file_name(const char *name)
+{
+    return strcmp(name, "feature.film") == 0 || strcmp(name, "snippet.clip") == 0;
 }
 
 static void import_package(const char *path, const char *type_dir, unsigned long long owner)
@@ -647,8 +681,21 @@ static void import_package(const char *path, const char *type_dir, unsigned long
     }
     for (unsigned long e = 0; e < g_package.entry_count; e++) {
         const port_stfs_entry *entry = &g_package.entries[e];
-        if (entry->directory || entry->parent != PORT_STFS_ROOT || !is_variant_file_name(entry->name)) continue;
-        if (entry->size == 0 || entry->size > MAX_VARIANT_FILE) continue;
+        if (entry->directory || entry->parent != PORT_STFS_ROOT) continue;
+        if (is_film_file_name(entry->name)) {
+            char display[129];
+            size_t n = 0;
+            for (int i = 0; i < 128 && g_package.summary.display_name[i]; i++)
+                display[n++] = g_package.summary.display_name[i] < 0x80 ? (char)g_package.summary.display_name[i] : '?';
+            display[n] = 0;
+            report("  %s  (%s): left out (one recorded on an Xbox 360 cannot play on PC)\n", n ? display : base_name(path),
+                   entry->name[0] == 'f' ? "film" : "clip");
+            g_films++;
+            continue;
+        }
+        if (!is_variant_file_name(entry->name)) continue;
+        if (entry->size == 0 || entry->size > (strcmp(entry->name, "screen.shot") == 0 ? MAX_SHOT_FILE : MAX_VARIANT_FILE))
+            continue;
         unsigned char *data = (unsigned char *)malloc(entry->size);
         unsigned int done = 0;
         if (data && port_stfs_read(&g_package, e, 0, data, entry->size, &done) == 0 && done == entry->size)
@@ -678,10 +725,10 @@ static void import_file(const char *path, const char *type_dir, unsigned long lo
             import_package(path, type_dir, owner);
         return;
     }
-    if (n < 4 || (memcmp(head, "_blf", 4) != 0 && memcmp(head, "fbl_", 4) != 0)) { fclose(f); return; }
+    if (n < 4 || (memcmp(head, "_blf", 4) != 0 && memcmp(head, "flb_", 4) != 0)) { fclose(f); return; }
     fseek64(f, 0, SEEK_END);
     const long long size = ftell64(f);
-    if (size <= 0 || size > (long long)MAX_VARIANT_FILE) { fclose(f); return; }
+    if (size <= 0 || size > (long long)MAX_SHOT_FILE) { fclose(f); return; }
     unsigned char *data = (unsigned char *)malloc((size_t)size);
     fseek64(f, 0, SEEK_SET);
     if (data && fread(data, 1, (size_t)size, f) == (size_t)size)
@@ -724,6 +771,7 @@ static void walk(const char *dir, const char *type_dir, unsigned long long owner
 static int import_run(const char *source, const char *data_folder, unsigned long long owner, const char *builtin_folder)
 {
     g_imported = g_already = g_failed = g_builtin = 0;
+    g_imported_maps = g_imported_types = g_imported_shots = g_films = 0;
     load_builtins(builtin_folder);
     char content[PATH_CAP], type_dir[PATH_CAP], owner_text[17], tail[64];
     snprintf(owner_text, sizeof(owner_text), "%016llX", owner);
@@ -741,14 +789,18 @@ static int import_run(const char *source, const char *data_folder, unsigned long
     memcpy(details, g_report, g_report_length + 1);
     g_report_length = 0;
     g_report[0] = 0;
-    if (!g_imported && !g_already && !g_failed && !g_builtin)
-        report("No Halo 3 maps or game types were found in that folder.\n\nLook for the console's saved games in "
-               "Content\\<profile ID>\\4D5307E6\\00000001 on its drive or USB stick.\n");
+    if (!g_imported && !g_already && !g_failed && !g_builtin && !g_films)
+        report("No Halo 3 maps, game types or screenshots were found in that folder.\n\nLook for the console's saved "
+               "games in Content\\<profile ID>\\4D5307E6\\00000001 on its drive or USB stick.\n");
     else {
-        report("Imported %u map%s and game type%s.", g_imported, "s", "s");
+        report("Imported %u map%s, %u game type%s and %u screenshot%s.", g_imported_maps, g_imported_maps == 1 ? "" : "s",
+               g_imported_types, g_imported_types == 1 ? "" : "s", g_imported_shots, g_imported_shots == 1 ? "" : "s");
         if (g_already) report(" %u %s already there.", g_already, g_already == 1 ? "was" : "were");
         if (g_builtin) report(" %u %s built in and left out.", g_builtin, g_builtin == 1 ? "is" : "are");
         if (g_failed) report(" %u could not be imported.", g_failed);
+        if (g_films)
+            report(" %u film%s and clip%s left out: one recorded on an Xbox 360 cannot play on PC.", g_films,
+                   g_films == 1 ? "" : "s", g_films == 1 ? "" : "s");
         // the game lists a profile's saved games (its own, then the built-in ones) up to 2032 items, keeping the rest
         // of its 2048 for downloadable content (include/saved_games/saved_game_item_limit.h,
         // tu/blamlibxbox/content_catalogue_tasks.cpp)
@@ -762,10 +814,9 @@ static int import_run(const char *source, const char *data_folder, unsigned long
 }
 
 #if defined(IMPORT_VARIANTS_EMBED)
-// Imports the maps and game types under `folder` into the profile `owner` (its XUID) of `data_folder`, leaving out those
-// `builtin_folder` (bin\builtin) already has. Returns
-// IMPORT_OK (0) when it imported or found something, IMPORT_FAILED (1) otherwise, with what it did in *report_text
-// (valid until the next call).
+// Imports the maps, game types and screenshots under `folder` into the profile `owner` (its XUID) of `data_folder`,
+// leaving out those `builtin_folder` (bin\builtin) already has. Returns IMPORT_OK (0) when it imported or found
+// something, IMPORT_FAILED (1) otherwise, with what it did in *report_text (valid until the next call).
 int import_variants_embedded(const char *folder, const char *data_folder, unsigned long long owner,
                              const char *builtin_folder, const char **report_text)
 {

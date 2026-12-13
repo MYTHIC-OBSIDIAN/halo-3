@@ -354,7 +354,8 @@ fi
         -o "$wdir/import_profile_embed.obj"
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -c /src/port/sdk/kernel/stfs.c -o "$wdir/import_profile_stfs.obj"
-      # Import Maps & Modes, a launcher button: the 360 map and game variant importer built in (port/tools/import-variants)
+      # Import Maps, Modes & Screenshots, a launcher button: the 360 map, game variant and screenshot importer built in
+      # (port/tools/import-variants)
       clang --target=x86_64-w64-mingw32 --sysroot=/opt/mingw64 -isystem /opt/mingw64/include \
         -O2 -Wall -Wextra -DIMPORT_VARIANTS_EMBED -c /src/port/tools/import-variants/import_variants.c \
         -o "$wdir/import_variants_embed.obj"
