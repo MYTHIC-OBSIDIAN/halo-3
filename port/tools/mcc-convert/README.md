@@ -57,5 +57,5 @@ TagTool's HaloOnlineED layouts; `hores.py` reads a pageable resource from the pa
 Halo Online's variants of Halo 3's weapons, named as Halo Online names them and marked (the entry's first spare word: the
 game's sandbox menu lists them on a Weapon Variants tab after Weapons), each with its base weapon's HUD; the variants'
 sounds, effects and models only Halo Online's own files have are the base weapon's. The vehicles palette gains the AA
-Wraith and the Anvil Chopper (Halo Online's Chopper under its own tag name) after the Wraith and the Chopper.
+Wraith after the Wraith.
 `MCC_HO_EFFECTS=1` also takes Halo Online's effect scenery in place of MCC's (off by default: MCC is the reference).
