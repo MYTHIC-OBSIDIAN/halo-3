@@ -611,11 +611,33 @@ bool c_gui_placeable_object_datasource::get_element(long element_handle, void *e
 
 
 // @address 0x4a81a0 ?gui_placeable_object_datasource_update_from_block@@YAXPAVc_gui_placeable_object_datasource@@PAUs_sandbox_placeable_object_block@@@Z
+#if !defined(_XBOX) || defined(__clang__)
+// The port: a palette entry whose first spare word (+0x1c, after its price) is k_sandbox_palette_weapon_variant is a
+// weapon variant (the Halo Online maps' "Weapon Variants" tab: port/tools/mcc-convert). The Weapons tab leaves those
+// out, and a category the menu does not otherwise know (the categories datasource's category_weapon_variants) lists
+// only them. 0: every entry; 1: none of the variants; 2: only the variants.
+enum { k_sandbox_palette_weapon_variant = 1 };
+static long g_sandbox_palette_variant_filter;
+static __forceinline bool sandbox_palette_entry_is_weapon_variant(const scenario_object_palette_entry *element)
+{
+    long marker;
+    memcpy(&marker, element->spare_after_price, sizeof(marker));
+    return marker == k_sandbox_palette_weapon_variant;
+}
+#endif
+
 void gui_placeable_object_datasource_update_from_block(c_gui_placeable_object_datasource *datasource, s_sandbox_placeable_object_block *block)
 {
     for (short index = 0; index < block->count; index++)
     {
         scenario_object_palette_entry *element = &block->address[index];
+#if !defined(_XBOX) || defined(__clang__)
+        if (g_sandbox_palette_variant_filter != 0 &&
+            sandbox_palette_entry_is_weapon_variant(element) != (g_sandbox_palette_variant_filter == 2))
+            continue;
+        if (datasource->number_of_placeable_object_types >= 64)
+            break;
+#endif
         c_gui_placeable_object_datasource::s_sandbox_placeable_object object;
         object.name = element->name;
         object.object_definition_index = element->object.index;
@@ -680,9 +702,21 @@ bool c_gui_placeable_object_datasource::initialize(long context)
             block = &table->sandbox_crates;
             break;
         default:
+#if !defined(_XBOX) || defined(__clang__)
+            // a category the console's menu has none of: the weapon variants (above)
+            g_sandbox_palette_variant_filter = 2;
+            gui_placeable_object_datasource_update_from_block(this, (s_sandbox_placeable_object_block *)&table->sandbox_weapons);
+            g_sandbox_palette_variant_filter = 0;
+#endif
             return true;
         }
+#if !defined(_XBOX) || defined(__clang__)
+        g_sandbox_palette_variant_filter = this->m_block_type == _sandbox_menu_string_category_weapons ? 1 : 0;
+#endif
         gui_placeable_object_datasource_update_from_block(this, (s_sandbox_placeable_object_block *)block);
+#if !defined(_XBOX) || defined(__clang__)
+        g_sandbox_palette_variant_filter = 0;
+#endif
     }
     return true;
 }
