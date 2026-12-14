@@ -21,6 +21,7 @@
 #include "text/unicode.h"
 #include "interface/user_interface_matchmaking.h"
 #include "networking/logic/network_life_cycle.h"
+#include "interface/gui_screens/matchmaking/gui_screen_matchmaking_searching.h"
 #include "saved_games/saved_film.h"
 #include "game/game_globals.h"
 #include "game/game_globals_storage.h"
@@ -482,6 +483,21 @@ bool c_gui_screen_pregame_lobby_matchmaking::handle_list_item_chosen(
     const c_controller_input_message *message, long list_name, c_gui_list_item_widget *list_item_widget, c_gui_data *data)
 {
     bool handled = false;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: Start Matchmaking when no search can start (offline: the start status is an error) previews the search
+    // screen's stages instead of refusing
+    if (list_name == _pregame_lobby_string_lobby_list)
+    {
+        long column_value = -1;
+        if (data->get_string_id_value(list_item_widget->get_element_handle(), _pregame_lobby_string_name, &column_value) &&
+            column_value == _pregame_lobby_string_start_game && ::network_life_cycle_squad_local_peer_is_leader() &&
+            (long)::user_interface_get_session_game_start_status(0, (unsigned long *)0) == 7)
+        {
+            gui_screen_matchmaking_searching_preview_start();
+            return true;
+        }
+    }
+#endif
     if (list_name == _pregame_lobby_string_lobby_list)
     {
         long selected = -1;

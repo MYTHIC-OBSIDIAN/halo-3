@@ -34,6 +34,7 @@
 #include "game/game_state_accessors.h"
 #include "interface/user_interface_messages.h"
 #include "tag_files/string_ids.h"
+#include "interface/gui_screens/matchmaking/gui_screen_matchmaking_searching.h"
 #include <new>
 
 // @flags /TP /O2 /Oc
@@ -179,6 +180,16 @@ void c_gui_location_manager::update()
             m_change_location_timer = timer + 1;
     }
     m_last_update_time = time;
+#if !defined(_XBOX) || defined(__clang__)
+    // PC: the search screen's preview (gui_screen_matchmaking_searching.cpp) stays up whatever the networking's location
+    if (gui_screen_matchmaking_searching_preview_active())
+    {
+        c_gui_screen_widget *screen = get_location_screen();
+        if (!screen || screen->get_name() != _string_id_matchmaking_searching)
+            change_location(_string_id_matchmaking_searching);
+        return;
+    }
+#endif
     if (network_location == -1)
         return;
 #if defined(__clang__)

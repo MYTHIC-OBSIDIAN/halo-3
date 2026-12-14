@@ -53,6 +53,14 @@ struct gui_screen_matchmaking_searching_tip_downloader
     unsigned long data_size;
 };
 
+#if !defined(_XBOX) || defined(__clang__)
+// PC: a preview of the search screen from the matchmaking lobby's Start Matchmaking when no search can start (offline):
+// the screen shows its three stages (searching, assembling, setting up), three seconds each, in turn, until the abort
+// dialog's Yes (B) takes it back to the lobby. The location manager keeps the screen up meanwhile.
+void gui_screen_matchmaking_searching_preview_start();
+bool gui_screen_matchmaking_searching_preview_active();
+#endif
+
 class c_gui_screen_matchmaking_searching : public c_gui_screen_widget
 {
 public:

@@ -612,6 +612,41 @@ void c_gui_screen_matchmaking_searching::update_tips()
     }
 }
 
+#if !defined(_XBOX) || defined(__clang__)
+static struct
+{
+    bool active;
+    bool timed;
+    unsigned long start; // the user interface's milliseconds at the preview's first update
+    long stage;          // the progress type shown: 1 searching, 2 assembling, 3 setting up
+} g_matchmaking_search_preview;
+
+void gui_screen_matchmaking_searching_preview_start()
+{
+    g_matchmaking_search_preview.active = true;
+    g_matchmaking_search_preview.timed = false;
+    g_matchmaking_search_preview.stage = 1;
+}
+
+bool gui_screen_matchmaking_searching_preview_active()
+{
+    return g_matchmaking_search_preview.active;
+}
+
+// the preview's stage in `progress` (the rest as the networking has it: nothing found)
+static void gui_screen_matchmaking_searching_preview_progress(s_life_cycle_matchmaking_progress *progress, unsigned long time)
+{
+    if (!g_matchmaking_search_preview.active)
+        return;
+    if (!g_matchmaking_search_preview.timed) {
+        g_matchmaking_search_preview.start = time;
+        g_matchmaking_search_preview.timed = true;
+    }
+    g_matchmaking_search_preview.stage = 1 + (long)(((time - g_matchmaking_search_preview.start) / 3000u) % 3u);
+    progress->type = g_matchmaking_search_preview.stage;
+}
+#endif
+
 // @address 0x4da550 ?update@c_gui_screen_matchmaking_searching@@UAAXK@Z
 
 void c_gui_screen_matchmaking_searching::update(unsigned long time)
@@ -624,6 +659,9 @@ void c_gui_screen_matchmaking_searching::update(unsigned long time)
     s_life_cycle_matchmaking_progress progress;
     network_life_cycle_get_matchmaking_progress(&progress);
     g_user_interface_matchmaking_progress = progress;
+#if !defined(_XBOX) || defined(__clang__)
+    gui_screen_matchmaking_searching_preview_progress(&progress, time);
+#endif
     // match: 0x4da550: retain the qualified load without reinterpreting the progress field.
     state = static_cast<volatile long &>(progress.type);
     if (state == 1 || state == 2 || state == 3)
@@ -822,6 +860,9 @@ void c_gui_screen_matchmaking_searching::update_progress(unsigned long time)
 // @address 0x4a8e80 ?dispose@c_gui_screen_matchmaking_searching@@UAAXXZ
 void c_gui_screen_matchmaking_searching::dispose()
 {
+#if !defined(_XBOX) || defined(__clang__)
+    g_matchmaking_search_preview.active = false; // the preview ends with its screen
+#endif
     c_gui_screen_widget::dispose();
 }
 
@@ -856,6 +897,14 @@ bool c_gui_screen_matchmaking_searching::handle_dialog_result(const c_dialog_res
         dialog_handled = true;
         break;
     case k_abort_matchmaking_dialog:
+#if !defined(_XBOX) || defined(__clang__)
+        if (g_matchmaking_search_preview.active) {
+            if (message->get_dialog_result() == 0)
+                g_matchmaking_search_preview.active = false; // the location manager goes back to the lobby
+            dialog_handled = true;
+            break;
+        }
+#endif
         if (message->get_dialog_result() == 0)
             network_life_cycle_abort_matchmaking();
         dialog_handled = true;
@@ -1048,6 +1097,10 @@ bool c_gui_screen_matchmaking_searching::handle_controller_input_message(const c
     s_life_cycle_matchmaking_progress progress;
     network_life_cycle_get_matchmaking_progress(&progress);
     g_user_interface_matchmaking_progress = progress;
+#if !defined(_XBOX) || defined(__clang__)
+    if (g_matchmaking_search_preview.active)
+        progress.type = g_matchmaking_search_preview.stage;
+#endif
     if (message->get_event_type() == 13) {
         switch (message->get_component()) {
         case 1:

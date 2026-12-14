@@ -114,6 +114,7 @@ enum e_session_game_start_error;
 #include "cseries/compiler_intrinsics.h"
 #include "interface/gui_screens/game_options/gui_screen_game_options.h"
 #include "networking/logic/life_cycle/life_cycle_globals_types.h"
+#include "tag_files/string_ids.h"
 
 void c_gui_screen_pregame_lobby::initialize()
 {
@@ -228,6 +229,12 @@ extern "C" void gui_screen_pregame_lobby_update_start_widget(c_gui_screen_widget
             show = true;
             if (start_status_is_seven)
                 show = false;
+#if !defined(_XBOX) || defined(__clang__)
+            // PC: Start Matchmaking stays selectable when no search can start: it previews the search screen
+            // (gui_screen_pregame_lobby_matchmaking.cpp)
+            if (screen->get_name() == _string_id_pregame_lobby_matchmaking)
+                show = true;
+#endif
         }
         visible_widget->set_enabled(show);
     }
