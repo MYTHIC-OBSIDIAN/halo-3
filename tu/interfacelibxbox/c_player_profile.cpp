@@ -684,8 +684,7 @@ bool c_player_profile_interface::get_hidden_unlockable_unlocked(long unlockable)
     case _player_profile_string_community:
         unlocked = c_player_profile_ui_controller_test_flag(controller_index, 3) || c_player_profile_unlock_all_hidden_unlockables()
 #if !defined(_XBOX) || defined(__clang__)
-            || port_achievements_earned_gamerscore(controller_index) >= 1750
-            || port_achievements_has_vidmaster(controller_index) // PC: Recon, for all four Vidmaster achievements
+            || port_achievements_has_vidmaster(controller_index) // PC: Recon, for Road to Recon's seven Vidmaster achievements
 #endif
             ;
         break;

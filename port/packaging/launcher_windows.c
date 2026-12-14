@@ -3845,9 +3845,22 @@ static void ensure_hd_map_icons(void) {
 #endif
 }
 
+// Road to Recon (port/sdk/online/xlive_offline.cpp): Halo 3's data folder noted for the current Windows user, where
+// Halo 3: ODST's launcher finds it (HKCU\Software\Halo 3 PC\DataFolder), so both games write the Vidmaster
+// achievements a profile has unlocked to the same road_to_recon folder.
+static void note_data_folder(void) {
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Halo 3 PC", 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(key, L"DataFolder", 0, REG_SZ, (const BYTE *)g_cfg.data_dir,
+                   (DWORD)((wcslen(g_cfg.data_dir) + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+}
+
 static int launch_game(void) {
     ensure_dir_recursive(g_cfg.data_dir);
     ensure_hd_map_icons();
+    note_data_folder();
 
     SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
     SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
