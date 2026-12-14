@@ -176,35 +176,6 @@ real_rectangle2d *c_gui_bitmap_widget::get_current_bounds(real_rectangle2d *boun
 }
 
 // @address 0x4e6760 ?update_render_state@c_gui_bitmap_widget@@UAAXK@Z
-#if !defined(_XBOX) || defined(__clang__)
-// PC, HD Text: the rank numbers (the roster's lvl_sm_ui and the Service Record's font_number_hack_ui: one sequence of
-// 51 sprites, frame n the number n) drawn as the number in an HD font in their style, in the sprite's place, size and tint.
-// Known by the sheet's shape (retail tags carry no names).
-enum e_hd_rank_number_sheet
-{
-    _hd_rank_number_sheet_none,
-    _hd_rank_number_sheet_roster,         // ui\halox\common\roster\lvl_sm_ui: the lobby roster's playlist ranks
-    _hd_rank_number_sheet_service_record, // ui\halox\start_menu\panes\hq_service_record\font_number_hack_ui
-};
-
-static e_hd_rank_number_sheet hd_rank_number_sheet(long bitmap_definition_index)
-{
-    const bitmap_group *group = (const bitmap_group *)tag_get('bitm', bitmap_definition_index);
-    if (!group || group->sequences.count != 1 || group->bitmaps.count < 1)
-        return _hd_rank_number_sheet_none;
-    const bitmap_sequence *sequence = (const bitmap_sequence *)group->sequences.address;
-    if (sequence->sprites.count != 51)
-        return _hd_rank_number_sheet_none;
-    const bitmap_data *image = (const bitmap_data *)group->bitmaps.address;
-    if (image->width == 250 && image->height == 122)
-        return _hd_rank_number_sheet_roster;
-    if (image->width == 152 && image->height == 120)
-        return _hd_rank_number_sheet_service_record;
-    return _hd_rank_number_sheet_none;
-}
-
-#endif
-
 void c_gui_bitmap_widget::update_render_state(unsigned long current_milliseconds)
 {
     this->c_gui_widget::update_render_state(current_milliseconds);
@@ -514,95 +485,6 @@ static __forceinline void c_gui_bitmap_widget_offset_bounds(unsigned long remain
     }
 }
 
-#if !defined(_XBOX) || defined(__clang__)
-static bool hd_rank_number_render(const s_gui_bitmap_widget_render_data *render_data,
-    const gui_real_rectangle2d *quad, const real_point2d *window_origin)
-{
-    const long number = render_data->sprite.frame_index;
-    if (number < 1 || number > 50 || render_data->sprite.sequence_index == NONE)
-        return false;
-    const e_hd_rank_number_sheet sheet = hd_rank_number_sheet(render_data->bitmap_definition_index);
-    if (sheet == _hd_rank_number_sheet_none || !port_ui_hd_text_prepare_atlas())
-        return false;
-    // The roster's figures are narrow and square (lvl_sm_ui: 21 pixels tall in a 25 x 23 cell, centred, at alpha
-    // 144 of 255), drawn in a font made to match them; the Service Record's are Conduit's (about 80% of the cell's
-    // height, at 213 of 255 grey)
-    const bool roster = sheet == _hd_rank_number_sheet_roster;
-    const e_port_hd_font_family family = roster ? PORT_HD_FONT_RANK_NUMBERS : PORT_HD_FONT_CONDUIT;
-    const float ink_height = roster ? 21.0f / 23.0f : 0.8f; // of the sprite's height
-    const float fill = roster ? 1.0f : 0.95f;               // of its width, at most
-    unsigned long tint = render_data->tint;
-    if (roster)
-        tint = (tint & 0x00ffffffu) | ((((tint >> 24) * 144u + 127u) / 255u) << 24);
-    else
-        tint = (tint & 0xff000000u) | ((((tint >> 16) & 0xffu) * 213u + 127u) / 255u) << 16 |
-            ((((tint >> 8) & 0xffu) * 213u + 127u) / 255u) << 8 | (((tint & 0xffu) * 213u + 127u) / 255u);
-    float x0 = quad->points[0].x, x1 = x0, y0 = quad->points[0].y, y1 = y0;
-    for (long i = 1; i < 4; i++) {
-        const real_point2d &p = quad->points[i];
-        x0 = p.x < x0 ? p.x : x0; x1 = p.x > x1 ? p.x : x1;
-        y0 = p.y < y0 ? p.y : y0; y1 = p.y > y1 ? p.y : y1;
-    }
-    const float w = x1 - x0, h = y1 - y0;
-    calculate_aspect_ratio_scaling();
-    const real_vector2d display = g_interface_aspect_ratio_scaling; // the UI's units -> display pixels
-    if (w <= 1.0f || h <= 1.0f || display.i <= 0.0f || display.j <= 0.0f)
-        return false;
-    const unsigned int digits[2] = { (unsigned int)(L'0' + number / 10), (unsigned int)(L'0' + number % 10) };
-    const long first = number >= 10 ? 0 : 1;
-    // the figures `ink_height` of the sprite's height (a figure is 0.7 of either font's em), narrowed to fit its width
-    unsigned int em = (unsigned int)(h * ink_height / 0.7f * display.j + 0.5f);
-    s_port_ui_hd_glyph glyphs[2];
-    real_rectangle2d uvs[2];
-    D3DTexture *textures[2];
-    for (long attempt = 0; attempt < 2; attempt++) {
-        if (em < 4)
-            return false;
-        float advance = 0.0f;
-        for (long d = first; d < 2; d++) {
-            textures[d] = port_ui_hd_text_glyph(family, em, digits[d], &glyphs[d], &uvs[d]);
-            if (!textures[d])
-                return false;
-            advance += glyphs[d].advance;
-        }
-        const float room = w * fill * display.i;
-        if (advance <= room || attempt == 1)
-            break;
-        em = (unsigned int)((float)em * room / advance);
-    }
-    float advance = 0.0f, cap = 0.0f;
-    for (long d = first; d < 2; d++) {
-        advance += glyphs[d].advance;
-        cap = (float)glyphs[d].bearing_y > cap ? (float)glyphs[d].bearing_y : cap;
-    }
-    // in display pixels, centred in the sprite's box
-    float pen = ((x0 + x1) * 0.5f + window_origin->x) * display.i - advance * 0.5f;
-    const float baseline = ((y0 + y1) * 0.5f + window_origin->y) * display.j + cap * 0.5f;
-    for (long d = first; d < 2; d++) {
-        const s_port_ui_hd_glyph &g = glyphs[d];
-        const float gx0 = floorf(pen + (float)g.bearing_x + 0.5f), gy0 = floorf(baseline - (float)g.bearing_y + 0.5f);
-        const float gx1 = gx0 + (float)g.width, gy1 = gy0 + (float)g.height;
-        rasterizer_vertex_screen vertices[4];
-        vertices[0].color = vertices[1].color = vertices[2].color = vertices[3].color = tint;
-        vertices[0].x = gx0; vertices[0].y = gy0; vertices[0].u = uvs[d].x0; vertices[0].v = uvs[d].y0;
-        vertices[1].x = gx1; vertices[1].y = gy0; vertices[1].u = uvs[d].x1; vertices[1].v = uvs[d].y0;
-        vertices[2].x = gx1; vertices[2].y = gy1; vertices[2].u = uvs[d].x1; vertices[2].v = uvs[d].y1;
-        vertices[3].x = gx0; vertices[3].y = gy1; vertices[3].u = uvs[d].x0; vertices[3].v = uvs[d].y1;
-        rasterizer_dynamic_screen_geometry_parameters parameters;
-        memset(&parameters, 0, sizeof(parameters));
-        parameters.scale0.i = parameters.scale0.j = 1.0f;
-        parameters.scale1.i = parameters.scale1.j = 1.0f;
-        parameters.textures[0] = c_rasterizer_texture_ref(reinterpret_cast<D3DBaseTexture *>(textures[d]));
-        parameters.alpha_blend_mode = (short)PIN(render_data->blend_method, 0, 12);
-        parameters.explicit_shader_index = NONE;
-        rasterizer_draw_dynamic_screen_quad(&parameters, vertices);
-        c_rasterizer::clear_sampler_textures(1);
-        pen += g.advance;
-    }
-    return true;
-}
-#endif
-
 // @address 0x4e70c0 c_gui_bitmap_widget_render
 extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data *render_data, const rectangle2d *window_bounds)
 {
@@ -805,11 +687,6 @@ extern "C" void c_gui_bitmap_widget_render(const s_gui_bitmap_widget_render_data
             flipped = bitmap ? TEST_BIT(bitmap->flags, 2) : false;
         }
 
-#if !defined(_XBOX) || defined(__clang__)
-        if (bitmap && !custom_image && port_ui_hd_text_enabled() && render_data->bitmap_definition_index != NONE &&
-            hd_rank_number_render(render_data, &effective_bounds, &window_origin))
-            return;
-#endif
 #if !defined(_XBOX) || defined(__clang__)
         if (clip_top > 0.0f || clip_bottom > 0.0f)
         {
