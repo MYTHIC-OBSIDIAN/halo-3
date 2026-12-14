@@ -726,6 +726,14 @@ EOF
       if [ -f /src/build-pc/hd/hd_assets.pack ]; then
         install -D -m 0644 /src/build-pc/hd/hd_assets.pack "$WIN_STAGE/bin/hd/hd_assets.pack"
       fi
+      # Optional local Road to Recon bundle (not in the repository): build-pc/road_to_recon/achievements.ini and
+      # <key>.png, the seven Vidmaster achievements names, descriptions and pictures (port_road_to_recon), staged as
+      # bin/road_to_recon so the Guide page shows all seven before the other game has run
+      for item in /src/build-pc/road_to_recon/*.png /src/build-pc/road_to_recon/achievements.ini; do
+        if [ -f "$item" ]; then
+          install -D -m 0644 "$item" "$WIN_STAGE/bin/road_to_recon/$(basename "$item")"
+        fi
+      done
       printf "%s\n" "$version"                    > "$WIN_STAGE/VERSION"
       printf "%s\n" "$shader_abi"                 > "$WIN_STAGE/SHADER_ABI"
       cp /etc/halo3-build-manifest                "$WIN_STAGE/BUILD_MANIFEST.txt"
