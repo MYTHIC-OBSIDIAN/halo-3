@@ -149,7 +149,7 @@ static struct {
 } g_font;
 
 static const unsigned short *const family_names[PORT_HD_FONT_FAMILY_COUNT] = {
-    L"Halo 3 Conduit", L"Halo 3 TV Nord"
+    L"Halo 3 Conduit", L"Halo 3 TV Nord", L"Halo 3 Rank Numbers"
 };
 
 static int try_load_font_file(const unsigned short *path)

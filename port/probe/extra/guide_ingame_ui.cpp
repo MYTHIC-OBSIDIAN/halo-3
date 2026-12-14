@@ -2517,6 +2517,8 @@ D3DTexture *port_ui_hd_text_glyph(e_port_hd_font_family family, unsigned int pix
     out_glyph->height = entry->glyph.height;
     out_glyph->bearing_y = entry->glyph.bearing_y;
     out_glyph->ink_center_x = entry->ink_center_x;
+    out_glyph->bearing_x = entry->glyph.bearing_x;
+    out_glyph->advance = entry->advance;
     uv->x0 = (float)entry->x / k_hd_atlas_width;
     uv->x1 = (float)(entry->x + entry->glyph.width) / k_hd_atlas_width;
     uv->y0 = (float)entry->y / k_hd_atlas_height;
