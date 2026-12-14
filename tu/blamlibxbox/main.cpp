@@ -2091,6 +2091,36 @@ extern "C" void main_update_profile_rank_grade(void)
 // 0x211690: one pass over the four controllers. Each signed-in controller's cached campaign difficulty is compared
 // with the live summary element handle; when the live handle is better, a load screen message is posted,
 // achievements are granted, the profile gets the handle, and the cache takes the handle.
+#if !defined(_XBOX) || defined(__clang__)
+extern "C" int port_achievement_award(unsigned long user_index, unsigned long achievement_id); // xlive_offline.cpp
+extern "C" int port_achievement_has(unsigned long user_index, unsigned long achievement_id);
+
+// PC: the achievements of a profile's player class, from its first frame signed in. The console gave each as the
+// profile's Xbox LIVE statistics reached its class, one class at a time; here the EXP and Highest Skill entered in the
+// launcher can put a profile straight at a high class (the milestone below grants only the class reached, and once),
+// so every class up to its own gets its achievement: Graduate (class 2), UNSC Spartan (3), Spartan Officer (4, a
+// Lieutenant) and, with Spartan Officer, Vidmaster Challenge: Lightswitch (SPA 91: a Lieutenant in the EXP system).
+// Multiplayer games grant them too (game_results.cpp).
+static long g_rank_achievements_class[4];
+
+static void main_grant_rank_achievements(long controller_index, long player_class)
+{
+    if (player_class <= g_rank_achievements_class[controller_index])
+        return;
+    g_rank_achievements_class[controller_index] = player_class;
+    const e_controller_index controller = (e_controller_index)controller_index;
+    if (player_class >= 2)
+        game_grant_achievement_to_local_player(controller, _achievement_graduate, true);
+    if (player_class >= 3)
+        game_grant_achievement_to_local_player(controller, _achievement_unsc_spartan, true);
+    if (player_class >= 4) {
+        game_grant_achievement_to_local_player(controller, _achievement_spartan_officer, true);
+        if (!port_achievement_has((unsigned long)controller_index, 91))
+            port_achievement_award((unsigned long)controller_index, 91);
+    }
+}
+#endif
+
 // @address 0x211690 main_update_campaign_achievements
 extern "C" void main_update_campaign_achievements(void)
 {
@@ -2107,10 +2137,17 @@ extern "C" void main_update_campaign_achievements(void)
     controller_index = 0;
     do {
         signin_cache = &g_controller_signin_cache[controller_index];
+#if !defined(_XBOX) || defined(__clang__)
+        if ((signed char)signin_cache->valid == 0)
+            g_rank_achievements_class[controller_index] = 0; // signed out: the next profile's are granted afresh
+#endif
         if (((unsigned int)(signed char)signin_cache->valid != 0)) {
             player_profile = g_controller_globals.controllers[controller_index].get_player_profile_interface();
             user_interface_session_get_player_profile_summary((e_controller_index)controller_index, &profile_summary);
             campaign_difficulty = network_configuration_get_player_class(&profile_summary);
+#if !defined(_XBOX) || defined(__clang__)
+            main_grant_rank_achievements(controller_index, campaign_difficulty);
+#endif
             cached_difficulty = signin_cache->key;
             difficulty_storage = campaign_difficulty;
             if ((campaign_difficulty > cached_difficulty)) {
