@@ -340,8 +340,19 @@ extern "C" void controller_update_signin_cache(void)
                 s_player_profile_summary info;
                 if (user_interface_session_get_player_profile_summary(index, &info))
                 {
+#if !defined(_XBOX) || defined(__clang__)
+                    // PC: measured from none, so a milestone or rank reached before this sign-in (the launcher's EXP,
+                    // Highest Skill and games, or games played since) shows its Spartan Program screen at the next main
+                    // menu, as one earned in play does; the profile remembers the last shown (last_played's
+                    // campaign_difficulty and unknown_setting_c4, main.cpp), so none shows twice
+                    (void)info;
+                    entry->key = 0;
+                    entry->info_key = 0;
+                    entry->global_grade = 0;
+#else
                     entry->key = network_configuration_get_player_class(&info);
                     entry->info_key = info.global_rank;
+#endif
                     entry->valid = 1;
                 }
             }

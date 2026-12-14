@@ -147,6 +147,14 @@ bool user_interface_session_get_player_profile_summary(e_controller_index contro
               skill_available = true;
           }
         }
+#if !defined(_XBOX) || defined(__clang__)
+        // PC: the summary is the launcher's EXP, Highest Skill and games (user_interface_controller.cpp), which the
+        // player's configuration has whether or not Xbox LIVE's leaderboard has read the profile (offline it never
+        // does: network_leaderboard_remove_users drops a user not signed in to LIVE), so the Spartan Program's
+        // milestone and rank screens (main.cpp) have it to measure
+        if (player_data->client.global_statistics.valid)
+          skill_available = true;
+#endif
         if (skill_available)
         {
           if (out != 0)
@@ -157,6 +165,11 @@ bool user_interface_session_get_player_profile_summary(e_controller_index contro
             o->global_grade = player_data->host.global_grade;
             o->highest_skill = player_data->client.global_statistics.highest_skill;
             o->games_completed = player_data->client.displayed_statistics.unranked_completed + player_data->client.displayed_statistics.ranked_completed;
+#if !defined(_XBOX) || defined(__clang__)
+            // PC: and the Custom games, as the service record's Training pin counts them (online_guide_xenon.cpp), the
+            // games the port counts as each one ends (port_profile_record_custom_game)
+            o->games_completed += player_data->client.displayed_statistics.custom_completed;
+#endif
             o->experience_base = player_data->client.global_statistics.experience_base;
           }
           result = true;
