@@ -80,21 +80,15 @@ TAG_PATCHES = [
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
-    # Digsite's Mombasa Streets: the prototype's camera fx (atlas_prototype: auto exposure up to 3.3 stops, no
-    # anti-bloom, strong orange bloom) over its dim placeholder lighting blew every light out; given retail Mombasa's
-    # (h100_sky: up to 2.5 stops, anti-bloom 1), the finished map's settings for the same street lights (asked for,
-    # 2026-12-15: too bright)
-    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('DefaultCameraFx',),
-     ('cfxs', 'levels\\atlas\\h100\\sky\\h100_sky')),
-    # ... and the rest of retail Mombasa's lighting (asked for, 2026-12-15: "use the lighting of release Mombasa
-    # Streets"): its global lighting (chmt: the prototype's sets a minimum luminance of 1.0, retail's 0.1, which lit
-    # the buildings white whatever their lighting), atmosphere and screen effect
-    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('GlobalLighting',),
-     ('chmt', 'levels\\atlas\\h100\\sky\\h100')),
-    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('SkyParameters',),
-     ('skya', 'levels\\atlas\\h100\\sky\\h100_sky')),
-    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('DefaultScreenFx',),
-     ('sefc', 'levels\\atlas\\h100\\sky\\h100_sky')),
+    # Digsite's Mombasa Streets keeps its own lighting, with two changes asked for (2026-12-15): its global lighting's
+    # minimum luminance 0.1 (retail Mombasa's; the prototype's 1.0 lit its buildings white whatever their lighting),
+    # and its camera fx's bloom (intensity 0.85, inherent 0.1) a tenth
+    ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('BloomIntensity', 'Strength'), 0.085),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('InherentBloom', 'Strength'), 0.01),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
