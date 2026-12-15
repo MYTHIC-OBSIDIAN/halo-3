@@ -300,7 +300,7 @@ class Converter:
         if g in DONOR_ONLY and g != 'scnr':
             k = [k for k in self.donor.index if k[0] == g]
             return k[0] if k else None
-        if g in ('cmpu', 'rsod', 'Lbsp'):
+        if g in ('cmpu', 'rsod') or (g == 'Lbsp' and not GAME_ODST):
             return None
         if ref not in self.origin:
             if g == 'bitm' and ref in self.mcc.index and self.stripped_in_every_360_map(ref) and self.mcc_has_pixels(ref):
@@ -1932,7 +1932,24 @@ class Converter:
                 note('water mesh rebuilt in Halo 3 layout', (lr[1], mi, parts))
         return out
 
+    def mcc_pmdf(self, ref, t):
+        """a particle model: its render geometry converted (left as MCC's, a particle drawing it would read no geometry)"""
+        self.geometry(ref, t['Geometry'])
+        return t
+
+    def mcc_Lbsp(self, ref, t):
+        """ODST: a lightmap BSP data tag of its own (the 360's sLdT references them, as retail ODST's do; Halo 3 inlines
+        them, mcc_sLdT): its render geometry, which the BSP draws its clusters and instances with, converted"""
+        self.geometry(ref, t['Geometry'])
+        g = t['Geometry']
+        t['Geometry'] = None
+        self.drop_mcc_resources(ref, t)       # per-vertex lighting buffers and the like: not converted yet
+        t['Geometry'] = g
+        return t
+
     def mcc_sLdT(self, ref, t):
+        if GAME_ODST:
+            return t                          # its lightmap BSP data tags stay separate (mcc_Lbsp)
         maps = []
         for r in t.get('PerPixelLightmapDataReferences', []):
             lr = r.get('LightmapBspData') if isinstance(r, dict) else None

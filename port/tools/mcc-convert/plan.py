@@ -18,7 +18,7 @@ ODST_ORDER = ['h100', 'sc100', 'sc110', 'mainmenu']
 # use-default falls back to) is the same.
 DONOR_ONLY = {'matg', 'mulg', 'ugh!', 'zone', 'play', 'draw', 'rasg', 'gpdt', 'gldf', 'wgtz', 'wigl', 'sncl', 'snmx',
               'sfx+', 'pdm!', 'vmdx', 'perf', 'scnr'}
-NEVER_FROM_MCC = {'cmpu', 'rsod', 'Lbsp'}
+NEVER_FROM_MCC = {'cmpu', 'rsod'} if os.environ.get('MCC_GAME') == 'odst' else {'cmpu', 'rsod', 'Lbsp'}
 
 
 def load_subs():
