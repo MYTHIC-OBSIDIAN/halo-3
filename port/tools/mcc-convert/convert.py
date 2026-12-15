@@ -564,6 +564,8 @@ class Converter:
                 self.sounds.merge(path, tree)
             if g == 'effg':
                 self.mcc_effect_budgets(tree)
+            if g == 'gpdt' and os.environ.get('MCC_PROGRESSION') is not None:
+                self.retarget_progression(tree, os.environ['MCC_PROGRESSION'])
             self.tag_patches(ref, tree)
             map_refs(tree, lambda r: self.want(r, origin))
             return tree
@@ -720,6 +722,20 @@ class Converter:
         if new != bytes(md):
             tree['MoppData'] = new
             note('physics model MOPP code headers in the 360 layout', ref)
+
+    def retarget_progression(self, tree, spec):
+        """MCC_PROGRESSION='sc100=19002,sc110=19001': the game progression's map entries (game_level_advance's
+        targets) for an add-on campaign (MCC_CAMPAIGN_ID). A named entry goes to that add-on map, its type (hub,
+        flashback from the hub, plain map) kept; every other entry names no map of the campaign (map -1), which the
+        port answers by going back to the lobby. The ODST port resolves an add-on entry's scenario path from its levels."""
+        targets = dict(x.split('=') for x in spec.split(',') if x)
+        campaign = int(os.environ.get('MCC_CAMPAIGN_ID', '-1'))
+        for e in tree['MapProgressionData']:
+            name = e['InternalMapName']
+            if name == 'mainmenu': continue
+            e['CampaignId'] = campaign
+            e['MapId'] = int(targets[name]) if name in targets else -1
+            note('game progression entry retargeted', (name, e['MapId']))
 
     def tag_patches(self, ref, tree):
         """TAG_PATCHES: this map's changes to an MCC tag (string ids of seats, the vehicles a model's variant carries)"""
@@ -2137,6 +2153,13 @@ class Converter:
         fmap, fname, gmap = self.hs_tables()
         begin_360 = fmap[next(op for op, n in fname.items() if n == 'begin')]
         self.late = []
+        # unit seat mappings (unit_seat_mapping script constants index them): their unit is a tag datum, MCC's left
+        # as it was named a tag of MCC's map, and ai_vehicle_enter / vehicle_unload found no seats (Rooftops'
+        # phantoms kept their troops)
+        for e in t.get('UnitSeatsMapping') or []:
+            u = e['Unit'] & 0xffffffff
+            tag = self.mcc.tag_by_datum(u) if u != 0xffffffff else None
+            self.late.append((e, 'unit', self.want(tag, 'mcc') if tag else None))
         E = t['ScriptExpressions']
         # script calls (flag 2) carry a script index, and so does their name node
         script_names = set()
@@ -2330,6 +2353,9 @@ class Converter:
 
     def finish_scripts(self):
         for e, kind, val in getattr(self, 'late', []):
+            if kind == 'unit':
+                e['Unit'] = self.w.ref_datum(val) if val else 0xffffffff
+                continue
             if kind == 'tag':
                 v = self.w.ref_datum(val) if val else 0xffffffff
             else:
