@@ -82,8 +82,10 @@ TAG_PATCHES = [
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
     # Digsite's Mombasa Streets keeps its own lighting, with two changes asked for (2026-12-15): its global lighting's
     # minimum luminance 0.1 (retail Mombasa's; the prototype's 1.0 lit its buildings white whatever their lighting),
-    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure a
-    # quarter: two stops off the auto exposure's target brightness (-4.32) and range (0.5 to 3.3 stops)
+    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure: two
+    # stops off (asked for), then, the lighting made even, matched to the reference picture the user gave (its
+    # brightness about 3.3 stops over the user's video of that build): 1.3 stops over the prototype's target
+    # brightness (-4.32) and range (0.5 to 3.3 stops)
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
@@ -91,9 +93,9 @@ TAG_PATCHES = [
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -4.321928024291992 - 2.0),
+     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 1.3),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [0.5 - 2.0, 3.299999952316284 - 2.0]),
+     ('Exposure', 'ExposureRange'), [0.5 + 1.3, 3.299999952316284 + 1.3]),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
@@ -2006,12 +2008,15 @@ class Converter:
             # MCC_PROBE_SCALE (asked for, Mombasa Streets: 0.0625): the prototype's one placeholder instance probe
             # (half floats: SH 0.83 / 1.44 / 1.87, dominant light 2.96) is about 16 times its placeholder lightmap
             # (SH0 about 0.053), so the 143 buildings lit by it glared white; scaled, they match the lightmapped ground
-            def half(v): return struct.unpack('<H', struct.pack('<e', struct.unpack('<e', struct.pack('<H', v))[0] * scale))[0]
+            # MCC_PROBE_TINT='r,g,b': each colour's SH times that as well (Mombasa Streets: the blue-grey of the
+            # reference picture the user gave)
+            tint = dict(zip(('SHRed', 'SHGreen', 'SHBlue'), map(float, os.environ.get('MCC_PROBE_TINT', '1,1,1').split(','))))
+            def half(v, k=1.0): return struct.unpack('<H', struct.pack('<e', struct.unpack('<e', struct.pack('<H', v))[0] * scale * k))[0]
             for key in ('InstancedGeometryLightProbes', 'SceneryLightProbes', 'MachineLightProbes'):
                 for e in t.get(key) or []:
                     pr = e['LightProbe']
                     for f in ('SHRed', 'SHGreen', 'SHBlue', 'DominantLightIntensity'):
-                        pr[f] = [half(v) for v in pr[f]]
+                        pr[f] = [half(v, tint.get(f, 1.0)) for v in pr[f]]
             note('light probes scaled', (ref[1].rsplit('\\', 1)[-1], scale))
         if os.environ.get('MCC_PROBE_UNLIT_INSTANCES') and t.get('InstancedGeometryLightProbes'):
             # MCC_PROBE_UNLIT_INSTANCES (asked for, Mombasa Streets: its buildings drew white whatever its lightmap,
