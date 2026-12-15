@@ -86,6 +86,15 @@ TAG_PATCHES = [
     # 2026-12-15: too bright)
     ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('DefaultCameraFx',),
      ('cfxs', 'levels\\atlas\\h100\\sky\\h100_sky')),
+    # ... and the rest of retail Mombasa's lighting (asked for, 2026-12-15: "use the lighting of release Mombasa
+    # Streets"): its global lighting (chmt: the prototype's sets a minimum luminance of 1.0, retail's 0.1, which lit
+    # the buildings white whatever their lighting), atmosphere and screen effect
+    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('GlobalLighting',),
+     ('chmt', 'levels\\atlas\\h100\\sky\\h100')),
+    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('SkyParameters',),
+     ('skya', 'levels\\atlas\\h100\\sky\\h100_sky')),
+    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('DefaultScreenFx',),
+     ('sefc', 'levels\\atlas\\h100\\sky\\h100_sky')),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
