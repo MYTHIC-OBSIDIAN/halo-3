@@ -1833,8 +1833,10 @@ class Converter:
             dd, req, opt, fx, root = w.write_root(key, tr)
             t['CollisionBspResource']['Gen3ResourceID'] = (self.add_converted(ref, 'structure_bsp_tag_resources', dd, fx, [],
                                                                                root, req, opt),)
-        # the BSP's MOPP: surface keys in the 360 layout (moppkeys.py)
-        for mc in t['Physics']['CollisionMoppCodes']:
+        # the BSP's MOPP: surface keys in the 360 layout (moppkeys.py). Not for ODST: its large collision BSPs are kept
+        # and retail ODST's BSP MOPPs use MCC's layout (type 1 keys 0x34000000 | surface); rewritten, every floor
+        # surface key named sink layer 5 and players fell through Digsite's floors
+        for mc in ([] if GAME_ODST else t['Physics']['CollisionMoppCodes']):
             data = mc['Data']
             raw = bytes((x['Value'] if isinstance(x, dict) else x) & 0xff for x in data)
             new, n = moppkeys.convert_bsp_mopp(raw)
