@@ -2005,6 +2005,16 @@ class Converter:
                     for f in ('SHRed', 'SHGreen', 'SHBlue', 'DominantLightIntensity'):
                         pr[f] = [half(v) for v in pr[f]]
             note('light probes scaled', (ref[1].rsplit('\\', 1)[-1], scale))
+        if os.environ.get('MCC_PROBE_UNLIT_INSTANCES') and t.get('InstancedGeometryLightProbes'):
+            # MCC_PROBE_UNLIT_INSTANCES (asked for, Mombasa Streets: its buildings drew white whatever its lightmap,
+            # placeholder probe or exposure): instances with no lighting of their own (per-vertex instances with no
+            # per-vertex data, per-pixel ones with no lightmap texcoords: 660 of 803; the game lights them with its
+            # default lighting) are given the placeholder probe the other 143 use
+            n = 0
+            for e in t.get('InstancedGeometry') or []:
+                if e['StaticPerVertexLightingIndex'] == -1 and e['InstancedGeometryLightProbesIndex'] == -1:
+                    e['InstancedGeometryLightProbesIndex'] = 0; n += 1
+            note('unlit instances given the placeholder probe', (ref[1].rsplit('\\', 1)[-1], n))
         lscale = float(os.environ.get('MCC_LIGHTMAP_SCALE', '1'))
         if lscale != 1:
             # MCC_LIGHTMAP_SCALE (asked for, Mombasa Streets: its placeholder lightmap drew the streets white with the
