@@ -12,6 +12,8 @@ H3_DIRS = ['/home/claude/h3maps/nf', '/home/claude/h3maps/req']
 ODST = os.environ.get('MCC_GAME') == 'odst'
 ODST_DIR = '/home/claude/odst360'
 ODST_ORDER = ['h100', 'sc100', 'sc110', 'mainmenu']
+# retail maps read only for the tags ODST_PREFER names (and what those tags reference)
+ODST_EXTRA = ['l200']
 # global tags every map has; always the donor's. Not camera fx settings (cfxs): a map's own (the scenario's default
 # camera fx: its exposure, bloom and self-illumination scale) is its look; the donor's made Lockup two stops and Sky
 # Bridge one stop brighter than Halo Online. Both games' global default (globals\default, what a field flagged
@@ -50,11 +52,17 @@ class Sources:
         if ODST:
             names = [donor] + [n for n in ODST_ORDER if n != donor]
             self.order = [os.path.join(ODST_DIR, n + '.map') for n in names]
+            extra = [os.path.join(ODST_DIR, n + '.map') for n in ODST_EXTRA if os.path.exists(os.path.join(ODST_DIR, n + '.map'))]
             self.caches = {}
             self.where = {}
             for p in self.order:
                 for i, g, n in self.cache(p).tags():
                     self.where.setdefault((g, n), p)
+            for ref, name in ODST_PREFER.items():
+                p = os.path.join(ODST_DIR, name + '.map')
+                if (p in self.order or p in extra) and ref in self.cache(p).index:
+                    self.where[ref] = p
+            self.order += extra
             return
         paths = []
         for d in H3_DIRS:
@@ -76,12 +84,15 @@ class Sources:
         return self.caches[p]
 
 
-# tags taken from MCC's map although a retail 360 map has them. ODST: the player's animation graph (and the graph
-# that inherits from it: a child's modes index its parent's animations, so both come from one map). MCC's carries the
-# Digsite flamethrower's (weapon type ftt), retail's has none: with retail's the player held it with no third-person
-# animations (asked for, 2026-12-15)
-FROM_MCC = {('jmad', 'objects\\characters\\odst_recon\\odst_recon'),
-            ('jmad', 'objects\\characters\\odst_oni_op\\odst_oni_op_player')} if ODST else set()
+# ODST tags taken from a given retail map although another (earlier) has them: each retail map carries its own cut of
+# a shared animation graph. The player's (and the graph inheriting from it: a child's modes index its parent's
+# animations, so both come from one map) from Data Hive (l200), whose cut has the flamethrower's (weapon type ftt);
+# h100's and sc100's have none, and Digsite's flamethrower had no third-person animations (asked for, 2026-12-15:
+# the flamethrower's animations and HUD from Data Hive). MCC's own graphs left the player unable to spawn.
+ODST_PREFER = {('jmad', 'objects\\characters\\odst_recon\\odst_recon'): 'l200',
+               ('jmad', 'objects\\characters\\odst_oni_op\\odst_oni_op_player'): 'l200',
+               # the flamethrower itself (its HUD, model, effects) as Data Hive has it
+               ('weap', 'objects\\weapons\\turret\\flamethrower\\flamethrower'): 'l200'}
 CAMPAIGN_RESPAWN_TAGS = [('scen', 'objects\\multi\\spawning\\respawn_point')]
 
 
@@ -102,9 +113,6 @@ def plan(mcc_path, donor):
             p = S.where.get(ref)
             if p is not None and ref not in decided:
                 decided[ref] = ('360', p); todo.append((p, ref))
-    for ref in FROM_MCC:
-        if ref in m.index and ref not in decided:
-            decided[ref] = ('mcc', None); todo.append(('mcc', ref))
     # the donor's global tags
     dc = S.cache(donor_path)
     for i, g, n in dc.tags():

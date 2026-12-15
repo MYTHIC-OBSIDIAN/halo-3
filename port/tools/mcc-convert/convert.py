@@ -12,7 +12,7 @@ from caches import Cache
 from mccres import MccResources, SharedVersionMismatch
 from mapfile import MapWriter
 from resources import ResourceBuilder, Source
-from plan import Sources, load_subs, ref_iter, DONOR_ONLY, FROM_MCC
+from plan import Sources, load_subs, ref_iter, DONOR_ONLY, ODST_PREFER
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
 import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv, terrainglow
@@ -308,9 +308,6 @@ class Converter:
             return k[0] if k else None
         if g in ('cmpu', 'rsod') or (g == 'Lbsp' and not GAME_ODST):
             return None
-        if ref not in self.origin and ref in FROM_MCC and ref in self.mcc.index:
-            self.add(ref, 'mcc')              # plan.FROM_MCC: MCC's although a 360 map has it
-            note('taken from MCC although a 360 map has it', ref[1])
         if ref not in self.origin:
             if g == 'bitm' and ref in self.mcc.index and self.stripped_in_every_360_map(ref) and self.mcc_has_pixels(ref):
                 # Blam Mountain's mp_sand: its sand_color_overlay and sand_detail_bump are in Sandtrap (shrine) with
@@ -320,7 +317,10 @@ class Converter:
                 note('bitmap stripped in every 360 map (taken from MCC)', ref[1])
                 self.add(ref, 'mcc')
                 return ref
-            if from_origin.startswith('360:'):
+            if ref in ODST_PREFER and GAME_ODST and ref in self.S.where:
+                self.add(ref, '360:' + self.S.where[ref])   # plan.ODST_PREFER: that retail map's cut
+                note('taken from the preferred retail map', (ref[1], os.path.basename(self.S.where[ref])))
+            elif from_origin.startswith('360:'):
                 path = from_origin[4:]
                 if ref in self.S.cache(path).index:
                     self.add(ref, from_origin)
@@ -2005,6 +2005,13 @@ class Converter:
                     for f in ('SHRed', 'SHGreen', 'SHBlue', 'DominantLightIntensity'):
                         pr[f] = [half(v) for v in pr[f]]
             note('light probes scaled', (ref[1].rsplit('\\', 1)[-1], scale))
+        lscale = float(os.environ.get('MCC_LIGHTMAP_SCALE', '1'))
+        if lscale != 1:
+            # MCC_LIGHTMAP_SCALE (asked for, Mombasa Streets: its placeholder lightmap drew the streets white with the
+            # probe and camera fx changed): the lightmap's coefficient scales (its SH texels' multipliers) times this
+            for e in t.get('CoefficientsMapScale') or []:
+                e['Scale'] *= lscale
+            note('lightmap coefficient scales scaled', (ref[1].rsplit('\\', 1)[-1], lscale))
         return t
 
     def mcc_sLdT(self, ref, t):
