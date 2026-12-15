@@ -12,7 +12,7 @@ from caches import Cache
 from mccres import MccResources, SharedVersionMismatch
 from mapfile import MapWriter
 from resources import ResourceBuilder, Source
-from plan import Sources, load_subs, ref_iter, DONOR_ONLY
+from plan import Sources, load_subs, ref_iter, DONOR_ONLY, FROM_MCC
 from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
 import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv, terrainglow
@@ -308,6 +308,9 @@ class Converter:
             return k[0] if k else None
         if g in ('cmpu', 'rsod') or (g == 'Lbsp' and not GAME_ODST):
             return None
+        if ref not in self.origin and ref in FROM_MCC and ref in self.mcc.index:
+            self.add(ref, 'mcc')              # plan.FROM_MCC: MCC's although a 360 map has it
+            note('taken from MCC although a 360 map has it', ref[1])
         if ref not in self.origin:
             if g == 'bitm' and ref in self.mcc.index and self.stripped_in_every_360_map(ref) and self.mcc_has_pixels(ref):
                 # Blam Mountain's mp_sand: its sand_color_overlay and sand_detail_bump are in Sandtrap (shrine) with
@@ -1666,6 +1669,27 @@ class Converter:
     # grading's +0.54 stops outdoors
     EXPOSURE_EXTRA = {'s3d_reactor': 0.25}
 
+    def mcc_chdt(self, ref, t):
+        """HUD definitions: MCC's bitmap widgets are scaled for MCC's double-size HUD bitmaps (MCC's hud_reticles
+        1024x1024, a reticle scale 0.59; retail's 512x512, 1.18 for the same widget: retail's machinegun_turret is
+        MCC's with every 0.5 a 1.0). A widget drawn with a 360 bitmap gets its scale times MCC's width over the 360's.
+        Digsite's flamethrower showed a reticle half its size (asked for, 2026-12-15). ODST only for now."""
+        for hw in (t.get('HudWidgets') or []) if GAME_ODST else []:
+            for bw in hw.get('BitmapWidgets') or []:
+                b = bw.get('Bitmap')
+                if not b or b not in self.mcc.index or b not in self.S.where: continue
+                try:
+                    wm = self.mcc.read_tag(self.mcc.index[b])['Images'][0]['Width']
+                    c = self.S.cache(self.S.where[b]); w3 = c.read_tag(c.index[b])['Images'][0]['Width']
+                except (IndexError, KeyError, TypeError):
+                    continue
+                if not w3 or wm == w3: continue
+                k = wm / w3
+                for pd in bw.get('PlacementData') or []:
+                    pd['Scale'] = tuple(x * k for x in pd['Scale'])
+                note('HUD widget scaled for the 360 bitmap', (ref[1], b[1], k))
+        return t
+
     def mcc_cfxs(self, ref, t):
         """camera fx: Halo Online's colour grading (MCC draws it; the 360's camera fx have none) brightness as
         exposure. Reactor's outdoor camera fx grade brightness +0.225 (contrast 0.78), which the 360 dropped, so the
@@ -2023,6 +2047,13 @@ class Converter:
             # MCC-only functions and their 360 equivalents
             wake = next(int(k) for k, v in fname.items() if v == 'wake')
             extra = {'mp_wake_script': fmap[wake]}
+            if GAME_ODST:
+                # MCC's rebindable "show waypoint" action; retail ODST's scripts test the d-pad (up or down) for it.
+                # Made a begin, Mombasa Streets' objective waypoints never showed (asked for, 2026-12-15)
+                n360 = {v: int(k) for k, v in hs['Scripts']['360_names'].items()}
+                extra['unit_action_test_waypoint_activate'] = n360['unit_action_test_dpad_up']
+                if 'player_action_test_dpad_up' in n360:
+                    extra['player_action_test_waypoint_activate'] = n360['player_action_test_dpad_up']
             for op, name in fname.items():
                 if fmap.get(op) is None and name in extra: fmap[op] = extra[name]
             Converter.HS = (fmap, fname, gmap)

@@ -76,6 +76,12 @@ class Sources:
         return self.caches[p]
 
 
+# tags taken from MCC's map although a retail 360 map has them. ODST: the player's animation graph (and the graph
+# that inherits from it: a child's modes index its parent's animations, so both come from one map). MCC's carries the
+# Digsite flamethrower's (weapon type ftt), retail's has none: with retail's the player held it with no third-person
+# animations (asked for, 2026-12-15)
+FROM_MCC = {('jmad', 'objects\\characters\\odst_recon\\odst_recon'),
+            ('jmad', 'objects\\characters\\odst_oni_op\\odst_oni_op_player')} if ODST else set()
 CAMPAIGN_RESPAWN_TAGS = [('scen', 'objects\\multi\\spawning\\respawn_point')]
 
 
@@ -96,6 +102,9 @@ def plan(mcc_path, donor):
             p = S.where.get(ref)
             if p is not None and ref not in decided:
                 decided[ref] = ('360', p); todo.append((p, ref))
+    for ref in FROM_MCC:
+        if ref in m.index and ref not in decided:
+            decided[ref] = ('mcc', None); todo.append(('mcc', ref))
     # the donor's global tags
     dc = S.cache(donor_path)
     for i, g, n in dc.tags():
