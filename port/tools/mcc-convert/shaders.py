@@ -33,6 +33,7 @@ SHADER_BUMP_NEAREST = {3: 2, 4: 2, 5: 1}
 # losing a shader's environment reflection altogether costs more than changing its kind: Sky Bridge's windows (a cube
 # map reflection at 15x, with a running-rain bump that only shows in it) went to a template with none
 ENVIRONMENT_LOSS_COST = 3
+ODST = os.environ.get('MCC_GAME') == 'odst'
 # shaders drawn with a template of their own choosing, not the nearest by options. Sky Bridge's container decal: MCC's
 # is alpha tested and double multiply (cook_torrance), a blend no 360 template has with an alpha test. MCC's double
 # multiply entry points (static_per_pixel, static_sh, ...) read only the albedo maps, no lighting, so the letters
@@ -139,6 +140,11 @@ class ShaderMapper:
                         want = (head[0], SHADER_BUMP_NEAREST[head[1]]) + tuple(head[2:])
                     d = sum(weights[i] for i in range(ncat) if c[i] != want[i]) + sum(1 for x in tail if x)
                     if base.endswith('shader_templates') and head[5] != 0 and c[5] == 0: d += ENVIRONMENT_LOSS_COST
+                    if base.endswith('shader_templates') and head[5] == 0 and c[5] != 0 and ODST:
+                        # ODST: a template that adds an environment map the MCC shader has not (its cubemap and tint
+                        # then a 360 shader's): Digsite's concnew, Mombasa Streets' concrete walls, took a per-pixel
+                        # one with retail's d_cubemap_glass_night and drew white (asked for, 2026-12-15: too bright)
+                        d += ENVIRONMENT_LOSS_COST
                     if (c[0] == 2) != (head[0] == 2): d += CONSTANT_ALBEDO_COST
                 elif base.endswith('terrain_templates'):
                     near = tuple(TERRAIN_MATERIAL_NEAREST.get(x, x) if 2 <= i <= 4 else x for i, x in enumerate(head))

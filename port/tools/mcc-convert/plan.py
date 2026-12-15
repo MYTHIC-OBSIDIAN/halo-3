@@ -89,9 +89,10 @@ class Sources:
 # animations, so both come from one map) from Data Hive (l200), whose cut has the flamethrower's (weapon type ftt);
 # h100's and sc100's have none, and Digsite's flamethrower had no third-person animations (asked for, 2026-12-15:
 # the flamethrower's animations and HUD from Data Hive). MCC's own graphs left the player unable to spawn.
-ODST_PREFER = {('jmad', 'objects\\characters\\odst_recon\\odst_recon'): 'l200',
-               ('jmad', 'objects\\characters\\odst_oni_op\\odst_oni_op_player'): 'l200',
-               # the flamethrower itself (its HUD, model, effects) as Data Hive has it
+# (2026-12-15: with Data Hive's player graphs Underground crashed placing its squads, in
+# animation_codec_decompress_static, although the graph and its data are Data Hive's byte for byte; they are left
+# out until that is understood, and the flamethrower has no third-person animations again)
+ODST_PREFER = {# the flamethrower itself (its HUD, model, effects) as Data Hive has it
                ('weap', 'objects\\weapons\\turret\\flamethrower\\flamethrower'): 'l200'}
 CAMPAIGN_RESPAWN_TAGS = [('scen', 'objects\\multi\\spawning\\respawn_point')]
 
