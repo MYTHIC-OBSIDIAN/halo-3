@@ -17,6 +17,9 @@ from resview import ResourceReader, ResourceWriter, struct_key
 from layout import layouts
 import build360, shaders, sounds, moppkeys, animconv, largebsp, forgetext, texconv, terrainglow
 
+GAME_ODST = os.environ.get('MCC_GAME') == 'odst'
+# script value types of object constants (object .. effect scenery): ODST adds primary_skull / secondary_skull (65, 66)
+OBJECT_VALUE_TYPES = (67, 73) if GAME_ODST else (65, 71)
 # tag groups that carry render methods inside them (MCC's are converted like shader tags)
 EMBEDDED_RENDER_METHOD_GROUPS = ('prt3', 'decs', 'beam', 'cntl', 'ltvl')
 # (map, tag) whose render methods inside stay as MCC has them: Diamondback's falling drops as they were on 2026-12-03
@@ -187,7 +190,7 @@ class Converter:
         self.sources = {}
         self.rb = ResourceBuilder(self.w, self.source(self.donor_path))
         self.subs = load_subs()
-        self.removed = set(tuple(x.split('|', 1)) for x in json.load(open('/home/claude/mcc/substitutions.json')).get('remove', []))
+        self.removed = set(tuple(x.split('|', 1)) for x in json.load(open('/home/claude/mcc/substitutions_odst.json' if os.environ.get('MCC_GAME') == 'odst' else '/home/claude/mcc/substitutions.json')).get('remove', []))
         self.origin = {}        # (group, name) -> '360:path' | 'mcc'
         self.queue = collections.deque()
         self.shaders = shaders.ShaderMapper(self)
@@ -290,7 +293,9 @@ class Converter:
             if ref in self.removed: note('removed reference', ref); return None
             if g in ('rmt2', 'pixl', 'vtsh'):
                 return self.shaders.template_for(ref)
-            if g in ('snd!', 'lsnd') and ref not in self.S.where:
+            if g in ('snd!', 'lsnd') and ref not in self.S.where and not (GAME_ODST and g == 'lsnd'):
+                # (ODST: an MCC looping sound is converted, its sounds are retail's where a 360 map has them: Digsite's
+                # prototype music plays retail ODST's tracks)
                 note('MCC sound not converted yet (reference dropped)', ref); return None
         if g in DONOR_ONLY and g != 'scnr':
             k = [k for k in self.donor.index if k[0] == g]
@@ -385,7 +390,9 @@ class Converter:
         scnr = self.w.tags[self.w.tag_index[self.scenario]][2]
         if os.environ.get('MCC_MAP_ID'):            # a map id of our own (Digsite's maps carry 0, or a retail map's)
             scnr['MapId'] = int(os.environ['MCC_MAP_ID'])
-        if scnr.get('MapType') != 1:                 # a campaign scenario (Digsite's E3 2006, High Charity prototype)
+        if os.environ.get('MCC_CAMPAIGN_ID'):      # ODST: the add-on campaign the mission belongs to (Digsite's 100)
+            scnr['CampaignId'] = int(os.environ['MCC_CAMPAIGN_ID'])
+        if scnr.get('MapType') != 1 and not GAME_ODST:   # a campaign scenario (Digsite's E3 2006, High Charity prototype)
             note('campaign scenario made a multiplayer one', scnr.get('MapType'))
             scnr['MapType'] = 1
         self.prediction_tables(z)
@@ -398,6 +405,12 @@ class Converter:
         self.copy_locale()
         info = self.w.write(out, header_patch=self.rb.precache_header_patch, map_name=os.path.basename(self.scenario[1]),
                             scenario_path=self.scenario[1])
+        if GAME_ODST:
+            # the header's size class (0x143) picks the cache slots the map is copied to: 5, the missions' (slots 6-11,
+            # 240 MB each), not the donor's (h100: class 3, the hub's one slot)
+            with open(out, 'r+b') as f:
+                f.seek(0x143); f.write(bytes([5]))
+            note('ODST cache size class', 5)
         print('wrote %s: %d bytes, %d tags, %.0fs' % (out, info['size'], len(self.w.tags), time.time() - t0))
         for k, v in sorted(LOG.items()): print('  %-34s %6d  %s' % (k, v, EXAMPLES.get(k, [])[:3]))
         return info
@@ -1779,9 +1792,31 @@ class Converter:
             e['AtmosphereSettingIndex'] = names.index(e['Name']) if e['Name'] in names else -1
             note('atmosphere palette entry by name', (e['Name'], old, e['AtmosphereSettingIndex']))
 
+    def odst_instance_surfaces(self, ref, tr):
+        """MCC ODST's instanced geometry has the surface-to-triangle mapping but no per-surface table (surfcount.py):
+        rebuilt from each instance's collision surfaces, the mapping in the 360's order. The BSP's own collision
+        is kept for its pathfinding resource's table (mcc_sbsp)."""
+        import surfcount
+        bad = 0
+        for ig in tr['InstancedGeometry'][2]:
+            mapping = ig['Planes'][2]
+            sp = surfcount.surface_planes(ig['CollisionInfo'], len(mapping))
+            if sp is None:
+                bad += 1; sp = []; mapping = []
+            ig['SurfacePlanes'] = ('block', ig['Planes'][1] or 2, sp)
+            ig['Planes'] = ('block', ig['Planes'][1] or 2, surfcount.swap_mapping(mapping))
+        bsps = tr['CollisionBsps'][2] or tr['LargeCollisionBsps'][2]
+        self.bsp_collision = bsps[0] if bsps else None
+        note('instance surface tables rebuilt', (ref, len(tr['InstancedGeometry'][2]), bad))
+
     def mcc_sbsp(self, ref, t):
+        self.bsp_collision = None
         # the collision: StructureBspTagResources (small collision BSPs only on the 360)
         def small(tr):
+            if GAME_ODST:
+                # ODST reads large collision BSPs as they are (retail ODST's BSPs are large): kept
+                self.odst_instance_surfaces(ref, tr)
+                return tr
             if tr['LargeCollisionBsps'][2]:
                 if tr['CollisionBsps'][2] or len(tr['LargeCollisionBsps'][2]) != 1:
                     raise ValueError('large collision BSP: expected one large BSP and no small one')
@@ -1807,12 +1842,34 @@ class Converter:
             note('BSP MOPP surface keys rewritten for the 360', (ref, n))
         # surfaces, seams and pathfinding: in an MCC resource, in the 360 tag
         pf = self.structured(ref, t['PathfindingResource'], 'TagTool.Tags.Resources.StructureBspCacheFileTagResources', None)
-        if pf is not None:
+        if pf is not None and GAME_ODST and self.bsp_collision is not None:
+            # a BSP's surfaces map to its render triangles by its own tessellation (retail sc100: most not the polygon
+            # rule instances follow), so its table cannot be rebuilt from the collision alone: left empty, which the
+            # game reads as no triangles for any surface (geometry_sampling_structure_triangles)
+            import surfcount
+            mapping = pf['Planes'][2]
+            sp = []
+            pf['SurfacePlanes'] = ('block', pf['Planes'][1], sp)
+            pf['Planes'] = ('block', pf['Planes'][1], surfcount.swap_mapping(mapping))
+            note('BSP surface table left empty (its mapping kept)', (ref, len(mapping)))
+        if pf is not None and GAME_ODST:
+            # ODST keeps them in the resource, as MCC does (retail ODST BSPs: the tag's surfaces empty, the
+            # PathfindingResource with surfaces, triangle mapping, seams and the AI's pathfinding data): converted
+            w = ResourceWriter(self.w.sids.value, self.w.ref_datum)
+            map_refs(pf, lambda r: self.want(r, 'mcc'))
+            key = struct_key(layouts('Original'), 'TagTool.Tags.Resources.StructureBspCacheFileTagResources')
+            dd, req, opt, fx, root = w.write_root(key, pf)
+            t['PathfindingResource'] = {'Gen3ResourceID': (self.add_converted(
+                ref, 'structure_bsp_cache_file_tag_resources', dd, fx, [], root, req, opt),), 'Unused': 0}
+            note('sbsp pathfinding resource converted', (ref, len(pf['PathfindingData'][2])))
+            pf = None
+        elif pf is not None:
             t['StructureSurfaces'] = pf['SurfacePlanes'][2]
             t['StructureSurfaceToTriangleMapping'] = pf['Planes'][2]
             t['EdgeToSeamEdge'] = pf['EdgeToSeams'][2]
             if pf['PathfindingData'][2]: note('sbsp pathfinding data dropped', ref)
-        t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
+        if not GAME_ODST:
+            t['PathfindingResource'] = {'Gen3ResourceID': (0xffffffff,), 'Unused': 0}
         self.glow.add_bsp(ref, t)
         if os.environ.get('MCC_ATMOSPHERE_BY_NAME'):
             self.atmosphere_by_name(ref, t)
@@ -1901,7 +1958,11 @@ class Converter:
 
     def hs_tables(self):
         if Converter.HS is None:
-            hs = json.load(open('/home/claude/mcc/out/hs_tables.json'))
+            hs = json.load(open('/home/claude/mcc/out/hs_tables_odst.json' if GAME_ODST else '/home/claude/mcc/out/hs_tables.json'))
+            if GAME_ODST:
+                # value type sizes (a constant's data width), 0 (not a constant) read as 4
+                sizes = hs['ValueTypes']['360_sizes']
+                Converter.WIDTHS = [sizes.get(str(k), 4) or 4 for k in range(max(int(x) for x in sizes) + 1)]
             fmap = {int(k): v for k, v in hs['Scripts']['map'].items()}
             fname = {int(k): v for k, v in hs['Scripts']['mcc_names'].items()}
             gmap = {int(k): v for k, v in hs['Globals']['map'].items()}
@@ -2019,7 +2080,8 @@ class Converter:
                 'AiSpawningSquad': -1, 'Multiplayer': mp}
 
     def mcc_scnr(self, ref, t):
-        self.campaign_respawn_points(t)
+        if not GAME_ODST:
+            self.campaign_respawn_points(t)
         self.placement_flags(t)
         if self.ho_scenario is not None and os.environ.get('MCC_HO_EFFECTS'):
             # Halo Online's effect scenery in place of MCC's (MCC_HO_EFFECTS=1; MCC's is the reference, the default)
@@ -2085,12 +2147,12 @@ class Converter:
             f = e['Flags']
             if f == 0xBABA: continue
             if i in wake_args:
-                e['ValueType'] = {'Halo3Retail': 10} if isinstance(e['ValueType'], dict) else 10
+                e['ValueType'] = {next(iter(e['ValueType'])): 10} if isinstance(e['ValueType'], dict) else 10
                 e['Opcode'] = 10
                 e['Data'] = list(wake_args[i].to_bytes(2, 'big') + b'\xff\xff')
                 note('mp_wake_script argument made a script reference', wake_args[i])
                 continue
-            vt = e['ValueType']['Halo3Retail'] if isinstance(e['ValueType'], dict) else e['ValueType']
+            vt = next(iter(e['ValueType'].values())) if isinstance(e['ValueType'], dict) else e['ValueType']
             if i not in script_names and ((f & 1 and vt == 2) or (f & 0x17) == 0):
                 new = fmap.get(e['Opcode'])
                 if new is None:
@@ -2113,13 +2175,15 @@ class Converter:
                 self.late.append((e, 'tag', self.want(tag, 'mcc') if tag else None)); continue
             if (f & 1) and not (f & 0x16) and vt == 11 and w == 4:
                 self.late.append((e, 'sid', self.mcc.sid_str(v))); continue
-            if (f & 1) and not (f & 0x16) and 65 <= vt <= 71 and w == 4:
+            if (f & 1) and not (f & 0x16) and OBJECT_VALUE_TYPES[0] <= vt <= OBJECT_VALUE_TYPES[1] and w == 4:
                 # an object-typed constant (object .. effect scenery) is two shorts, the object name index and -1
                 # (retail 030_outskirts: scenery 0036ffff); taken as one long it came out ffff006e, the game read
                 # name -1 and every scenery_animation_start (Icebox's hornet and train) got no scenery
                 e['Data'] = list(raw[1::-1] + raw[3:1:-1] + raw[4:])
                 continue
             e['Data'] = list(v.to_bytes(w, 'big') + raw[w:])
+        if GAME_ODST:
+            return t                           # an ODST campaign mission: no Forge palettes or budget
         self.forge_palette_360_only(t)
         if self.ho_vehicles_wanted():
             self.ho_vehicle_palettes(t)

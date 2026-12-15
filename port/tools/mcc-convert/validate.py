@@ -3,7 +3,8 @@ import re, sys
 sys.path.insert(0, '/home/claude/mcc/tt')
 from layout import layouts
 
-INC = '/home/claude/halo-3/port/data/cache_swap_tables.inc'
+import os
+INC = '/home/claude/halo-3-odst/port/data/cache_swap_tables.inc' if os.environ.get('MCC_GAME') == 'odst' else '/home/claude/halo-3/port/data/cache_swap_tables.inc'
 
 
 def load_tables():

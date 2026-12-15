@@ -1,0 +1,9 @@
+{
+  "_note": "MCC_GAME=odst: references in the Digsite ODST missions to Halo 3 weapons no ODST map has, given ODST's own (the SMG its silenced SMG, the magnum its automag), as the missions' own palettes already have them.",
+  "weap": {
+    "objects\\weapons\\rifle\\smg\\smg": "objects\\weapons\\rifle\\smg_silenced\\smg_silenced",
+    "objects\\weapons\\pistol\\magnum\\magnum": "objects\\weapons\\pistol\\automag\\automag"
+  },
+  "vehi": {},
+  "remove": []
+}

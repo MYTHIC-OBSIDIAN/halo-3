@@ -8,6 +8,10 @@ sys.path.insert(0, '/home/claude/mcc/conv')
 from caches import Cache
 
 H3_DIRS = ['/home/claude/h3maps/nf', '/home/claude/h3maps/req']
+# MCC_GAME=odst: the retail ODST 360 maps (h100, sc100, sc110 and mainmenu; shared and campaign hold no tags)
+ODST = os.environ.get('MCC_GAME') == 'odst'
+ODST_DIR = '/home/claude/odst360'
+ODST_ORDER = ['h100', 'sc100', 'sc110', 'mainmenu']
 # global tags every map has; always the donor's. Not camera fx settings (cfxs): a map's own (the scenario's default
 # camera fx: its exposure, bloom and self-illumination scale) is its look; the donor's made Lockup two stops and Sky
 # Bridge one stop brighter than Halo Online. Both games' global default (globals\default, what a field flagged
@@ -18,7 +22,7 @@ NEVER_FROM_MCC = {'cmpu', 'rsod', 'Lbsp'}
 
 
 def load_subs():
-    s = json.load(open('/home/claude/mcc/substitutions.json'))
+    s = json.load(open('/home/claude/mcc/substitutions_odst.json' if os.environ.get('MCC_GAME') == 'odst' else '/home/claude/mcc/substitutions.json'))
     out = {}
     for g in ('weap', 'vehi'):
         for a, b in s.get(g, {}).items():
@@ -43,6 +47,15 @@ def ref_iter(tree):
 
 class Sources:
     def __init__(self, donor):
+        if ODST:
+            names = [donor] + [n for n in ODST_ORDER if n != donor]
+            self.order = [os.path.join(ODST_DIR, n + '.map') for n in names]
+            self.caches = {}
+            self.where = {}
+            for p in self.order:
+                for i, g, n in self.cache(p).tags():
+                    self.where.setdefault((g, n), p)
+            return
         paths = []
         for d in H3_DIRS:
             paths += sorted(glob.glob(os.path.join(d, '*.map')))

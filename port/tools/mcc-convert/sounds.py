@@ -7,7 +7,7 @@ runtime permutation flag bits) appended to it and its indices rewritten.
 
 MCC's own sounds (level ambience) are not converted yet: references to them are dropped.
 """
-import copy
+import copy, os
 
 
 class SoundMerger:
@@ -52,7 +52,26 @@ class SoundMerger:
             i = r[field]
             if i is not None and i >= 0:
                 r[field] = self.append(block, g(block, i), path, i, dedupe=block in ('PlatformCodecs', 'PlaybackParameters', 'Scales'))
-        if r.get('LanguageIndex', -1) not in (-1, None):
+        if r.get('LanguageIndex', -1) not in (-1, None) and self.ugh.get('Languages') and \
+                os.environ.get('MCC_GAME') == 'odst':
+            # each language's durations of this sound's pitch ranges and their permutations (dialogue timing, ODST's
+            # 12 languages): appended to every language of the gestalt, which all keep the same lengths
+            li, n = r['LanguageIndex'], r['PitchRangeCount']
+            src_langs = {l['Language']: l for l in su.get('Languages', [])}
+            new_li = len(self.ugh['Languages'][0]['PitchRangeDurations'])
+            for lang in self.ugh['Languages']:
+                sl = src_langs.get(lang['Language'])
+                for k in range(n):
+                    e = sl['PitchRangeDurations'][li + k] if sl and li + k < len(sl['PitchRangeDurations']) else None
+                    start = len(lang['PermutationDurations'])
+                    if e:
+                        lang['PermutationDurations'].extend(copy.deepcopy(
+                            sl['PermutationDurations'][e['PermutationStartIndex']:e['PermutationStartIndex'] + e['PermutationCount']]))
+                    lang['PitchRangeDurations'].append({'PermutationStartIndex': start,
+                                                        'PermutationCount': e['PermutationCount'] if e else 0})
+            r['LanguageIndex'] = new_li
+            self.languages_merged = getattr(self, 'languages_merged', 0) + 1
+        elif r.get('LanguageIndex', -1) not in (-1, None):
             self.conv_note('sound language data dropped', snd)
             r['LanguageIndex'] = -1
         first = r['PitchRangeIndex']
@@ -101,3 +120,4 @@ class SoundMerger:
             w.tags[k][2] = self.ugh
         from shaders import _note; note = _note()
         if self.merged: note('sounds merged from other 360 maps', self.merged)
+        if getattr(self, 'languages_merged', 0): note('sound language durations merged', self.languages_merged)

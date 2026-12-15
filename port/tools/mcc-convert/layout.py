@@ -26,7 +26,8 @@ VERSIONS = ['HaloXbox', 'HaloPC', 'HaloCustomEdition', 'Halo2Alpha', 'Halo2Beta'
             'HaloOnline554482', 'HaloOnline571627', 'HaloOnline604673', 'HaloOnline700123', 'HaloReach',
             'HaloReach11883', 'Halo4']
 VIDX = {v: i for i, v in enumerate(VERSIONS)}
-TARGET = VIDX['Halo3Retail']
+# MCC_GAME=odst: CacheVersion.Halo3ODST (both platforms); otherwise Halo3Retail
+TARGET = VIDX['Halo3ODST' if os.environ.get('MCC_GAME') == 'odst' else 'Halo3Retail']
 GEN = {'First': 'gen1', 'Second': 'gen2', 'Third': 'gen3', 'HaloOnline': 'ho', 'Fourth': 'gen4'}
 
 
@@ -495,6 +496,15 @@ class Layouts:
 def layouts(plat):
     L = Layouts(plat)
     L.group_map = L.groups()
+    if plat == 'Original' and TARGET == VIDX['Halo3ODST']:
+        # ODST groups TagTool has no definition of: from Assembly's ODST plugins (asmfix.py)
+        import asmfix
+        L.asm_added = asmfix.add_missing_groups(L, 'ODST', ('fwtg', 'spda'))
+    if plat == 'MCC' and TARGET == VIDX['Halo3ODST']:
+        # TagTool lacks some MCC ODST structures: corrected from Assembly's ODST / ODST MCC plugins (asmfix.py)
+        import asmfix
+        L.asm_fixed = asmfix.apply(layouts('Original'), L)
+        asmfix.apply_manual(L)
     return L
 
 

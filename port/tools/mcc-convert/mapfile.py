@@ -20,7 +20,8 @@ def align(n, a):
 
 class SidTable:
     """The donor map's string ids, then the strings the new map adds."""
-    def __init__(self, base_strings):
+    def __init__(self, base_strings, sidp=None):
+        self.sidp = sidp or (H3_SETS, 0x4B7, 16, 8)
         self.strings = list(base_strings)
         self.index = {}
         for i, s in enumerate(self.strings):
@@ -31,7 +32,8 @@ class SidTable:
         i = self.index.get(s)
         if i is None:
             i = len(self.strings); self.strings.append(s); self.index[s] = i
-        return index_to_sid(i, H3_SETS, 0x4B7, 16)
+        sets, smin, ib, sb = self.sidp
+        return index_to_sid(i, sets, smin, ib)
 
     def blobs(self):
         idx, buf = bytearray(), bytearray()
@@ -73,7 +75,7 @@ class MapWriter:
     def __init__(self, donor):
         """donor: a 360 Cache whose header, group table and string ids start the new map."""
         self.donor = donor
-        self.sids = SidTable(donor.all_sids())
+        self.sids = SidTable(donor.all_sids(), donor.sidp)
         self.groups = donor.groups                      # [[group, parent, grandparent]] in the donor's order
         self.group_index = {g[0]: k for k, g in enumerate(self.groups)}
         self.tags = []                                  # [group, name, tree]

@@ -13,7 +13,7 @@ Tree values:
   raw     -> tuple of numbers
   pad     -> bytes (as stored)
 """
-import mmap, struct, sys
+import os, mmap, struct, sys
 sys.path.insert(0, '/home/claude/mcc/tt')
 from layout import layouts
 
@@ -30,6 +30,13 @@ PRIMFMT = {'bool': 'B', 'sbyte': 'b', 'byte': 'B', 'char': 'H', 'short': 'h', 'u
 
 H3_SETS = [0xC11, 0x4B7, 0xA7D, 0xB0F, 0xBAF, 0xB63, 0xBBF, 0xBF0, 0xC04]
 MCC_SETS = [0xD24, 0x499, 0xB13, 0xBA5, 0xBFB, 0xC0B, 0xC57, 0xC90, 0xCA4, 0xCB1]
+# MCC_GAME=odst: Halo 3: ODST (TagTool StringIdResolverHalo3ODST / ...ODSTMCC)
+ODST_SETS = [0xD4B, 0x519, 0xBA3, 0xC3E, 0xCE2, 0xC96, 0xCF7, 0xD26, 0xD3E]
+# MCC ODST as the Digsite maps were built (mod tools, 2023): index bits 19, set bits 6 (as MCC Halo 3), set 0 at 0xF99
+# and minimum 0x52A; sets 1-4 fitted against retail h100's strings (sidfit2.py); 5-9 no map here uses (left out, so a
+# value in them shows as ?sid). TagTool's ODST MCC resolver (17 index bits, sets from 0xFBC) is another MCC build's.
+ODST_MCC_SETS = [0xF99, 0x52A, 0xC22, 0xCBD, 0xD15]
+GAME_ODST = os.environ.get('MCC_GAME') == 'odst'
 
 
 def sid_to_index(v, sets, smin, ibits, sbits):
@@ -38,6 +45,7 @@ def sid_to_index(v, sets, smin, ibits, sbits):
     i = v & ((1 << ibits) - 1)
     if s == 0 and i < smin: return i
     if s == 0: i -= smin
+    if s >= len(sets): return 1 << 30  # an unknown set: shown as ?sid
     return i + sets[s]
 
 
@@ -81,7 +89,7 @@ class Cache:
             self.tag_lo, self.tag_size = self.sec_file[2], secs[2][1]
             h = self.va(thdr)
             gc, _, gva, ic, _, iva = struct.unpack_from('<IIQIIQ', m, h)
-            self.sidp = (MCC_SETS, 0x499, 19, 6)
+            self.sidp = (ODST_MCC_SETS, 0x52A, 19, 6) if GAME_ODST else (MCC_SETS, 0x499, 19, 6)
         else:
             sec_off = [u(0x46c + 4 * i) for i in range(4)]
             dbg = lambda a: (a + sec_off[0]) & 0xffffffff
@@ -92,7 +100,7 @@ class Cache:
             self.name_count, self.name_buf, self.name_idx = u(0x2b4), dbg(u(0x2b8)), dbg(u(0x2c0))
             th = self.va(u(0x10))
             gc, gva, ic, iva = struct.unpack_from('>IIII', m, th)
-            self.sidp = (H3_SETS, 0x4B7, 16, 8)
+            self.sidp = (ODST_SETS, 0x519, 16, 8) if GAME_ODST else (H3_SETS, 0x4B7, 16, 8)
         go, io = self.va(gva), self.va(iva)
         self.groups = []
         for g in range(gc):

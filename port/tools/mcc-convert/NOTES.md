@@ -442,3 +442,24 @@ bytes, user-supplied). mccres.py takes, per map, the build whose pages decompres
 spread across the file (the builds share their first pages). With both, every shared page of all seven maps reads;
 before, 1,400 shared pages of those four did not (in practice only sparklenoisemap's pixels, recovered from another
 map). The 36 textures in "Missing textures" are not in either: their MCC entries hold no data at all.
+
+## ODST: Digsite's ODST missions (Mombasa_Streets / Rooftops / Underground, MCC ODST mod-tools builds) -> ODST 360
+(started 2026-12-15; MCC_GAME=odst selects ODST everywhere)
+- Donors: retail ODST 360 maps from the user: /mnt/user-data/uploads/h100_1.map, sc100_1.map, sc110_1.map (16k tags
+  each), /home/claude/untrusted/odst_map/mainmenu.map (3.2k), shared.map (= shared_2.map; resources only, no tags),
+  /home/claude/untrusted/odst360/campaign.map (605 MB, from campaign_7z_7.001/.002; resources only, Cache fails).
+  By name they hold 93% of each mission's tags (Mombasa 8706/9377, Rooftops 10326/11153, Underground 9329/9881);
+  missing per mission ~150-175 bitm, 50-90 rmsh, ~35 hlmt/mode/coll/phmo/bloc, 15-24 rmt2 (+pixl/vtsh), 26-51 snd!,
+  26 sqtm, 16 chad, 3-19 jmad, the scnr/sbsp.
+- tt/layout.py: TARGET = Halo3ODST when MCC_GAME=odst (both platforms). 360 ODST layouts round-trip every tag of
+  sc100 (only pixl/vtsh/glps/glvs differ: the shader object's microcode pointer). tt/validate.py's ODST swap table
+  check disagrees (its op decoding, not the layouts: a retail weap's hlmt ref is at 0x34 as TagTool has it).
+- String ids: 360 ODST sets [0xD4B,0x519,0xBA3,0xC3E,0xCE2,0xC96,0xCF7,0xD26,0xD3E] min 0x519 16/8. The Digsite MCC
+  ODST maps: index bits 19, set bits 6, min 0x52A, sets [0xF99,0x52A,0xC22,0xCBD,0xD15] (sets 1-4 fitted against
+  retail h100 by scripts/digsite/sidfit2.py; 5-9 unused). TagTool's ODST MCC resolver is another MCC build's.
+- MCC ODST layouts: TagTool has no ODST MCC unit (bipd read without unit), Model.Variant, GlobalDamageInfoBlock,
+  Scenario (0x800 vs 0x7fc), ZoneSet, MachineInstance ... tt/asmfix.py derives them from Assembly's plugins
+  (/home/claude/ext/asm/Assembly, sparse: Plugins/ODST, ODSTMCC; XML read as data): TagTool 360 field -> ODST plugin
+  element at that offset -> same-named ODST MCC element. Applied to 74 structs whose TagTool MCC size differs or is
+  missing. Mombasa: every tag reads (0 exceptions); per-struct agreement with h100's same tags (scripts/digsite/
+  agree.py): Biped, Model.Variant fixed; what still differs is MCC-specific data (shaders, sound codecs, zone).

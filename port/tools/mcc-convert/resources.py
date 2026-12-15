@@ -35,7 +35,12 @@ def page_hashes(data):
     global _SALT
     import hashlib, os, xexsalt
     if _SALT is None:
-        _SALT = xexsalt.salt(os.environ.get('MCC_XEX', '/home/claude/retail/default.xex'))
+        if os.environ.get('MCC_GAME') == 'odst':
+            # ODST's salt: found in the user's decrypted ODST image (scripts/digsite/findsalt.py: the 34 bytes whose
+            # hash with retail sc100's pages gives their stored hashes), kept locally
+            _SALT = open(os.environ.get('MCC_ODST_SALT', '/home/claude/scratch/odst_salt.bin'), 'rb').read()
+        else:
+            _SALT = xexsalt.salt(os.environ.get('MCC_XEX', '/home/claude/retail/default.xex'))
     h = lambda b: list(hashlib.sha1(_SALT + b).digest())
     c = min(0x400, len(data))
     return {'XboxFlags': 1, 'CrcChecksum': -1, 'EntireBufferHash': h(data), 'FirstChunkHash': h(data[:c]),
@@ -74,6 +79,29 @@ class Source:
 # keeps in campaign.map has to be copied into the converted map, from a copy of campaign.map (SHARED_COPIES)
 MULTIPLAYER_SHARED = {'maps\\mainmenu.map', 'maps\\shared.map'}
 SHARED_COPIES = {'maps\\campaign.map': ['/home/claude/h3maps/camp/campaign.map', '/home/claude/h3maps/req/campaign.map']}
+if os.environ.get('MCC_GAME') == 'odst':
+    # an ODST campaign map loads shared.map and campaign.map: their pages are referenced, as retail's are
+    MULTIPLAYER_SHARED = {'maps\\mainmenu.map', 'maps\\shared.map', 'maps\\campaign.map'}
+    SHARED_COPIES = {}
+
+
+def inflate_page(blob, codec):
+    """a page's data: stored (codec -1) or raw deflate. ODST's mainmenu pages are a run of deflate streams one after
+    another (zero padding between some); the others are one stream."""
+    import zlib
+    if codec == -1: return blob
+    out = bytearray(); pos = 0
+    while pos < len(blob):
+        d = zlib.decompressobj(-15)
+        r = d.decompress(blob[pos:])
+        out += r
+        if not d.eof or not d.unused_data: break
+        rest = d.unused_data
+        pos = len(blob) - len(rest)
+        z = len(rest) - len(rest.lstrip(b'\0'))
+        if z == len(rest): break
+        pos += z
+    return bytes(out)
 
 
 class SharedFileSource:
@@ -90,7 +118,7 @@ class SharedFileSource:
         import zlib
         a = self.res_off + p['BlockAddress']
         blob = bytes(self.m[a:a + p['CompressedBlockSize']])
-        return blob if p['CompressionCodecIndex'] == -1 else zlib.decompress(blob, -15)
+        return inflate_page(blob, p['CompressionCodecIndex'])
 
 
 class ResourceBuilder:
@@ -212,7 +240,7 @@ class ResourceBuilder:
             p = src.play['Pages'][i]
             a = src.res_off + p['BlockAddress']
             blob = bytes(src.c.m[a:a + p['CompressedBlockSize']])
-            self._sp = blob if p['CompressionCodecIndex'] == -1 else zlib.decompress(blob, -15)
+            self._sp = inflate_page(blob, p['CompressionCodecIndex'])
             self._sp_key = key
         return self._sp
 
@@ -344,7 +372,8 @@ class ResourceBuilder:
             import glob as _glob
             name = path.split('\\')[-1]
             found = [f for f in SHARED_COPIES.get(path, []) if os.path.exists(f)] + \
-                sorted(_glob.glob('/home/claude/h3maps/*/' + name))
+                (['/home/claude/odst360/' + name] if os.environ.get('MCC_GAME') == 'odst' else
+                 sorted(_glob.glob('/home/claude/h3maps/*/' + name)))
             self.shared_files[path] = SharedFileSource(found[0])
         return self.shared_files[path].page(p)[offset:offset + size]
 
