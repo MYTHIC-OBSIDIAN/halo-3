@@ -80,6 +80,12 @@ TAG_PATCHES = [
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
+    # Digsite's Mombasa Streets: the prototype's camera fx (atlas_prototype: auto exposure up to 3.3 stops, no
+    # anti-bloom, strong orange bloom) over its dim placeholder lighting blew every light out; given retail Mombasa's
+    # (h100_sky: up to 2.5 stops, anti-bloom 1), the finished map's settings for the same street lights (asked for,
+    # 2026-12-15: too bright)
+    ('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'), ('DefaultCameraFx',),
+     ('cfxs', 'levels\\atlas\\h100\\sky\\h100_sky')),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
