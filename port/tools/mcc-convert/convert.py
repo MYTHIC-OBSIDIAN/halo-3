@@ -403,7 +403,7 @@ class Converter:
             if k[0] == 'play': self.w.tags[i][2] = p
         self.coll_model_datums()
         self.copy_locale()
-        info = self.w.write(out, header_patch=self.rb.precache_header_patch, map_name=os.path.basename(self.scenario[1]),
+        info = self.w.write(out, header_patch=self.rb.precache_header_patch, map_name=self.scenario[1].replace('\\', '/').rsplit('/', 1)[-1],
                             scenario_path=self.scenario[1])
         if GAME_ODST:
             # the header's size class (0x143) picks the cache slots the map is copied to: 5, the missions' (slots 6-11,
@@ -2186,7 +2186,10 @@ class Converter:
             if f & 4 and v & 0x8000:
                 g = gmap.get(v & 0x7fff)
                 if g is None: note('script engine global without a 360 equivalent', v & 0x7fff)
-                else: v = 0x8000 | g
+                # (its upper half kept: retail ODST's engine global references read ffff8xxx, and with 0000 there
+                # ODST took them for scenario globals far out of range, Mombasa Streets' intro never handed back
+                # control)
+                else: v = (v & 0xffff0000) | 0x8000 | g
             if (f & 1) and not (f & 0x16) and 33 <= vt <= 49 and v != 0xffffffff and w == 4:
                 tag = self.mcc.tag_by_datum(v)
                 self.late.append((e, 'tag', self.want(tag, 'mcc') if tag else None)); continue

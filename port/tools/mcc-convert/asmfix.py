@@ -170,6 +170,10 @@ def apply(L360, LMCC):
     for k, (mine, v, g) in chosen.items():
         st = LMCC.structs.get(k)
         if st and st['size'] == v['size'] and st['fields']: continue
+        # a structure another group's plugin describes (coll's havok shapes, say) is taken only where TagTool has
+        # none: coll's made the physics models' mopp shapes 0x20 bytes where MCC ODST's are 0x40 (TagTool's), and every
+        # mopp shape after the first was read out of step (a building's elevator: a child shape out of range, a crash)
+        if not mine and st and st['fields'] and st['size']: continue
         new = dict(st) if st else {'group': None, 'name': k}
         new.update(fields=v['fields'], size=v['size'], fields_size=v['size'], fixed_from=g)
         LMCC.structs[k] = new
@@ -185,6 +189,9 @@ def apply(L360, LMCC):
 # TagTool's MCC 0xc4: it has SmallSurfacesPlanes (0x98) and SurfacePlanes (0xa4) but no Planes block (the surface to
 # triangle mapping); MeshIndex, CompressionIndex 0xb0, 0xb2, GlobalLightmapResolutionScale 0xb4.
 MANUAL = {
+    # a physics model's mopp shapes: 0x40 apart in MCC ODST (TagTool's MCC 0x3c leaves every one after the first read 4
+    # bytes out of step; Rooftops' elevator)
+    'TagTool.Havok.CMoppBvTreeShape': (0x40, {}),
     'TagTool.Geometry.BspCollisionGeometry.InstancedGeometryBlock': (0xb8, {
         'Planes': None, 'MeshIndex': 0xb0, 'CompressionIndex': 0xb2, 'GlobalLightmapResolutionScale': 0xb4}),
 }
