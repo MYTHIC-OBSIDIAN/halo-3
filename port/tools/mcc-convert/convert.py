@@ -82,13 +82,18 @@ TAG_PATCHES = [
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
     # Digsite's Mombasa Streets keeps its own lighting, with two changes asked for (2026-12-15): its global lighting's
     # minimum luminance 0.1 (retail Mombasa's; the prototype's 1.0 lit its buildings white whatever their lighting),
-    # and its camera fx's bloom (intensity 0.85, inherent 0.1) a tenth
+    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure a
+    # quarter: two stops off the auto exposure's target brightness (-4.32) and range (0.5 to 3.3 stops)
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('BloomIntensity', 'Strength'), 0.085),
+     ('BloomIntensity', 'Strength'), 0.2125),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('InherentBloom', 'Strength'), 0.01),
+     ('InherentBloom', 'Strength'), 0.025),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('Exposure', 'AutoBrightness'), -4.321928024291992 - 2.0),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('Exposure', 'ExposureRange'), [0.5 - 2.0, 3.299999952316284 - 2.0]),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
