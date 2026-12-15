@@ -1963,6 +1963,18 @@ class Converter:
         t['Geometry'] = None
         self.drop_mcc_resources(ref, t)       # per-vertex lighting buffers and the like: not converted yet
         t['Geometry'] = g
+        scale = float(os.environ.get('MCC_PROBE_SCALE', '1'))
+        if scale != 1:
+            # MCC_PROBE_SCALE (asked for, Mombasa Streets: 0.0625): the prototype's one placeholder instance probe
+            # (half floats: SH 0.83 / 1.44 / 1.87, dominant light 2.96) is about 16 times its placeholder lightmap
+            # (SH0 about 0.053), so the 143 buildings lit by it glared white; scaled, they match the lightmapped ground
+            def half(v): return struct.unpack('<H', struct.pack('<e', struct.unpack('<e', struct.pack('<H', v))[0] * scale))[0]
+            for key in ('InstancedGeometryLightProbes', 'SceneryLightProbes', 'MachineLightProbes'):
+                for e in t.get(key) or []:
+                    pr = e['LightProbe']
+                    for f in ('SHRed', 'SHGreen', 'SHBlue', 'DominantLightIntensity'):
+                        pr[f] = [half(v) for v in pr[f]]
+            note('light probes scaled', (ref[1].rsplit('\\', 1)[-1], scale))
         return t
 
     def mcc_sLdT(self, ref, t):

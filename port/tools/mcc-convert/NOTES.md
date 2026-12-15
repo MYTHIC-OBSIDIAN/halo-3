@@ -469,3 +469,4 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   retargets the donor gpdt's map progression (types kept, other entries map -1 = back to the lobby; the port
   resolves Digsite scenario paths from its levels). Prototype lighting: fake lightmap + one bright fake instance
   probe (143 single-probe instances in Mombasa); port CPU lightmap sampling now honours Endian 0 textures.
+  MCC_PROBE_SCALE=0.0625 (asked for on Mombasa Streets): scales the Lbsp light probes (SH and dominant light).
