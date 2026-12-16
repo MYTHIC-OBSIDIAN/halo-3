@@ -513,3 +513,9 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   the tether in the intro, pools on walls and floor at the start) that MCC lacks: Mombasa places four scenario light
   volumes of Halo 3 020_base's base_flicker (10 units, intensity flickering 0.2 to 10); retail ODST maps place none
   (h100, sc100: 0). MCC_DIAG=nolights drops them, to test.
+  21:35 nolights: still very bright. Instance lighting: 660 instances (image 0, no per-vertex, no probe: the game's
+  default lighting, the sky model's SH, L0 0.055) and 143 on the placeholder probe (L0 0.83, dominant 2.96: about 16
+  times the placeholder lightmap's ~0.053, as bright as Rooftops' real probes); Rooftops' probe instances name no
+  lightmap image (-1). If MCC lights an instance naming a lightmap image from the lightmap, all of Mombasa's are at
+  the ground's level. MCC_DIAG=noprobe takes the 143 off the probe, to test. (The odst_recon flashlight attachment,
+  'flashlight_intensity', is retail's: lit only with VISR on.)

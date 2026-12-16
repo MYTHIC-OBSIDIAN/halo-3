@@ -2051,6 +2051,15 @@ class Converter:
                 if e['StaticPerVertexLightingIndex'] == -1 and e['InstancedGeometryLightProbesIndex'] == -1:
                     e['InstancedGeometryLightProbesIndex'] = 0; n += 1
             note('unlit instances given the placeholder probe', (ref[1].rsplit('\\', 1)[-1], n))
+        if os.environ.get('MCC_DIAG') == 'noprobe':
+            # MCC_DIAG=noprobe (Mombasa Streets test): the 143 instances lit by the placeholder probe (about 16 times
+            # its placeholder lightmap) lit as the other 660 are (the game's default lighting: the sky's, about the
+            # lightmap's level), as if MCC lit every instance from its lightmap image (all 803 name image 0)
+            n = 0
+            for e in t.get('InstancedGeometry') or []:
+                if e['InstancedGeometryLightProbesIndex'] != -1:
+                    e['InstancedGeometryLightProbesIndex'] = -1; n += 1
+            note('instances taken off the placeholder probe', (ref[1].rsplit('\\', 1)[-1], n))
         lscale = float(os.environ.get('MCC_LIGHTMAP_SCALE', '1'))
         if lscale != 1:
             # MCC_LIGHTMAP_SCALE (asked for, Mombasa Streets: its placeholder lightmap drew the streets white with the
