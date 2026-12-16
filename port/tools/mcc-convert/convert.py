@@ -180,6 +180,27 @@ def map_refs(tree, fn):
                     st.append(x)
 
 
+# MCC_DIAG (diagnostic builds of Digsite's Mombasa Streets, 2026-12-16): nobloom, nofog or both, to see which of its
+# camera fx bloom and its atmosphere fog makes the distance and sky glow white where MCC shows neither. In the 360
+# engine the camera fx's third parameter (TagTool's 'BloomPoint') is the bloom intensity that scales the bloom
+# extract (camera_fx_settings.cpp: exposure, exposure sensitivity, white point, bloom intensity, bloom threshold,
+# bloom brightness, ...); atmosphere flag bit 0 turns a setting's fog on.
+_MOMBASA_FX = ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype')
+_MOMBASA_SKY = ('skya', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype')
+
+
+def _fog_off(settings):
+    for e in settings:
+        e['Flags'] &= ~1
+    return settings
+
+
+if os.environ.get('MCC_DIAG') in ('nobloom', 'both'):
+    TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_FX, ('BloomPoint', 'Strength'), 0.0))
+if os.environ.get('MCC_DIAG') in ('nofog', 'both'):
+    TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_SKY, ('AtmosphereSettings',), _fog_off))
+
+
 class Converter:
     def __init__(self, mcc_path, donor='sidewinder'):
         t0 = time.time()

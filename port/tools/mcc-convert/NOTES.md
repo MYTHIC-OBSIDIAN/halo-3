@@ -498,3 +498,10 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   all), lightmap flags 2. Rooftops/Underground: 1024x1024 baked sc110/sc100 lightmaps, scales 5-24 / 69-614, 33 / 177
   probes, flags 3. The placeholder converts byte for byte (texconv round-trip checks it); how MCC's renderer draws
   an unbaked map is not known here.
+  20:13 the user's MCC and port videos, same spot: near walls, arch and floor within about a stop of MCC; the
+  distance, the sky and far buildings glow white (neutral) where MCC is dim blue-grey and its sky black. Suspects:
+  the prototype camera fx's bloom (third parameter, TagTool 'BloomPoint', is the 360 engine's bloom intensity: 1.2,
+  against 0.9 Rooftops, 0.5 sc110, 0 h100) and its atmosphere ('misty_fog', every cluster -1 so the global default,
+  sun 0.8). Note: the earlier bloom changes went to TagTool's 'BloomIntensity', which the engine uses as bloom
+  brightness. MCC_DIAG=nobloom|nofog|both builds the variants to tell them apart. Also: 3 tags need MCC's
+  campaign.map (crate_tech_semi_short model, 020_base concrete_detail, turbine_bump) and are dropped.
