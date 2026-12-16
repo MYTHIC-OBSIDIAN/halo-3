@@ -64,6 +64,19 @@ _LS_BSP = ('sbsp', 'levels\\dlc2\\landslide\\landslide')
 _LS_PANEL = ('rmsh', 'levels\\multi\\riverworld\\shaders\\forerunner\\panel_generic_simple')
 _SA_BSP = ('sbsp', 'levels\\dlc2\\sanctuary\\sanctuary')
 _SA = 'levels\\dlc2\\sanctuary\\shaders\\'
+def _mombasa_fog(settings, thickness=1.36, brightness=0.25):
+    """Mombasa Streets' atmosphere as the user set it with the port's fog keys (2026-12-16): thickness scales the
+    scattering (BetaM, BetaP: the shader's rayleigh and mie terms), brightness the colours they bring in (the theta
+    prefixes: fog and mie colours) and, with the thickness, the sun's (its in-scatter is sun colour over scattering)"""
+    for e in settings:
+        e['BetaM'] = tuple(v * thickness for v in e['BetaM'])
+        e['BetaP'] = tuple(v * thickness for v in e['BetaP'])
+        e['BetaMThetaPrefix'] = tuple(v * brightness for v in e['BetaMThetaPrefix'])
+        e['BetaPThetaPrefix'] = tuple(v * brightness for v in e['BetaPThetaPrefix'])
+        e['Intensity'] *= thickness * brightness
+    return settings
+
+
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -95,21 +108,27 @@ TAG_PATCHES = [
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('BloomIntensity', 'Strength'), 0.2125),
+     ('BloomIntensity', 'Strength'), 0.0),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
     # 2026-12-16 12:10: auto exposure as retail ODST's Mombasa Streets (h100's levels\atlas\h100\sky\h100_sky):
-    # a 1.75-stop range, so looking at the sky no longer swings the picture by up to 10 stops (asked for)
+    # a 1.75-stop range, so looking at the sky no longer swings the picture by up to 10 stops (asked for). 12:30: the
+    # user's settings from the port's tuning keys (their log's last line: exposure +1.83 stops, bloom x0.00, level
+    # lighting x0.10, object lighting x0.16, fog thickness x1.36, fog brightness x0.25, saturation x1.00) put in the
+    # map: auto exposure's target and range 1.83 stops up, no bloom; the lightmap and probes in the build settings
+    # (MCC_LIGHTMAP_SCALE, MCC_PROBE_SCALE), the fog in the atmosphere settings below
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -5.05889368057251),
+     ('Exposure', 'AutoBrightness'), -5.05889368057251 + 1.83),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [0.75, 2.5]),
+     ('Exposure', 'ExposureRange'), [0.75 + 1.83, 2.5 + 1.83]),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('Exposure', 'MaximumChange'), 0.20000000298023224),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('Exposure', 'BlendSpeed'), 0.02500000037252903),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
+    ('Mombasa_Streets.map', ('skya', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('AtmosphereSettings',), _mombasa_fog),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
@@ -780,6 +799,10 @@ class Converter:
             if isinstance(value, tuple) and len(value) == 2 and value[0] in ('vehi', 'weap', 'eqip', 'scen'):
                 if value not in self.mcc.index:
                     self.alias[value] = ALIASED_TAGS[value]     # a copy of an MCC tag under its own name
+            if callable(value):
+                node[path[-1]] = value(node[path[-1]])   # a change worked out from the field's own value
+                note('tag changed for this map', (ref[1], path[-1], value.__name__))
+                continue
             node[path[-1]] = value
             note('tag changed for this map', (ref[1], path[-1], value))
 

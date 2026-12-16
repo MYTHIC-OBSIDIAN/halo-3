@@ -477,3 +477,8 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   2026-12-16 later: MCC_PROBE_AMBIENT=1 added to Mombasa Streets' settings (probe L0 only, no dominant light); auto
   exposure target 0.68 (+5 over the prototype's).
   2026-12-16 10:20: probe scale 0.1 (ambient), auto exposure target -2.92 (+1.4 over the prototype's).
+  2026-12-16 12:30: the user's tuning (port tuning keys, since removed) put in the map: build settings
+  MCC_LIGHTMAP_SCALE=0.1 MCC_PROBE_SCALE=0.016 (0.1 x 0.16) MCC_PROBE_AMBIENT=1 MCC_PROBE_TINT=0.75,0.78,1.0
+  MCC_PROBE_UNLIT_INSTANCES=1; TAG_PATCHES: auto exposure as retail h100's sky camera fx with target and range 1.83 stops
+  up (-3.23, 2.58 to 4.33), bloom intensity 0, atmosphere scattering x1.36 and its colours x0.25 (_mombasa_fog).
+  Objects lit by sampling the lightmap now take its 0.1 (the keys gave them 0.16).
