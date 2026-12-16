@@ -64,21 +64,6 @@ _LS_BSP = ('sbsp', 'levels\\dlc2\\landslide\\landslide')
 _LS_PANEL = ('rmsh', 'levels\\multi\\riverworld\\shaders\\forerunner\\panel_generic_simple')
 _SA_BSP = ('sbsp', 'levels\\dlc2\\sanctuary\\sanctuary')
 _SA = 'levels\\dlc2\\sanctuary\\shaders\\'
-def _mombasa_fog(settings, thickness=0.24, brightness=1.0):
-    """Mombasa Streets' atmosphere as the user set it with the port's fog keys (2026-12-16). The keys scaled the
-    shader's scattering (BetaM, BetaP: its rayleigh and mie terms) by the thickness and its fog and mie colours (the
-    theta prefixes) by the brightness, leaving its in-scatter colour (sun colour over scattering) as it was. Here the
-    scattering takes the thickness and the theta prefixes thickness times brightness: in-scatter is that colour times
-    the theta prefixes, so the thinner scattering's larger ratio is taken back out of them and the sun itself (also
-    the decorators' and the CPU fog's) stays the map's"""
-    for e in settings:
-        e['BetaM'] = tuple(v * thickness for v in e['BetaM'])
-        e['BetaP'] = tuple(v * thickness for v in e['BetaP'])
-        e['BetaMThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaMThetaPrefix'])
-        e['BetaPThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaPThetaPrefix'])
-    return settings
-
-
 TAG_PATCHES = [
     ('flood_tunnels.map', ('rmsh', _FT + 'shaders\\rubber_mat_a_unwrap'),
      ('ShaderProperties', 0, 'TextureConstants', 0, 'Bitmap'), _RUBBER),
@@ -95,42 +80,9 @@ TAG_PATCHES = [
     ('farm.map', ('vehi', _WOLVERINE + 'wolverine'), ('FlipOverMessageNew',), 'kodiak_flip'),
     ('farm.map', ('hlmt', _WOLVERINE + 'wolverine'), ('Variants', 0, 'Objects', 1, 'ChildObject'), KODIAK_TURRET),
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
-    # Digsite's Mombasa Streets keeps its own lighting, with two changes asked for (2026-12-15): its global lighting's
-    # minimum luminance 0.1 (retail Mombasa's; the prototype's 1.0 lit its buildings white whatever their lighting),
-    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure
-    # matched to the reference picture the user gave. Auto exposure drives the picture's measured brightness to
-    # 2^target; the user's videos: target -6.32 (range up to 1.3 stops) far darker than the picture, target -3.02
-    # with the range at least 1.8 stops (and 2.0 to 3.0, target -4.32) far brighter and pinned at that minimum. So
-    # the target 1.3 stops over the prototype's (-3.02, about the picture), the range opened below (-4 to the
-    # prototype's 3.3) so it can reach it. That build's screenshot about two stops darker than the picture (by
-    # median): the target 3.3 stops over the prototype's (-1.02), the range -4 to 6 so it does not stop short. The
-    # next video still 1.7 stops darker: the target 5 stops over (0.68). With the probe made even (ambient) that came
-    # out 3.6 stops brighter than the picture: auto exposure, no longer held at its maximum by a dark scene, drives the
-    # picture to 2^target, so the target 3.6 under that (-2.92, 1.4 over the prototype's)
-    ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('BloomIntensity', 'Strength'), 0.2125 * 0.11),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('InherentBloom', 'Strength'), 0.025),
-    # 2026-12-16 12:10: auto exposure as retail ODST's Mombasa Streets (h100's levels\atlas\h100\sky\h100_sky):
-    # a 1.75-stop range, so looking at the sky no longer swings the picture by up to 10 stops (asked for). 17:28: the
-    # user's settings from the port's tuning keys, over that map (their second log's last line: exposure -0.17 stops,
-    # bloom x0.11, level lighting x0.58, object lighting x1.00, fog thickness x0.24, fog brightness x1.00, saturation
-    # x1.00) put in the map: auto exposure's target and range 0.17 stops down, bloom 0.11 of 0.2125; the lightmap in
-    # the build settings (MCC_LIGHTMAP_SCALE=0.58), the fog in the atmosphere settings below
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [0.75 - 0.17, 2.5 - 0.17]),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'MaximumChange'), 0.20000000298023224),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'BlendSpeed'), 0.02500000037252903),
-    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
-    ('Mombasa_Streets.map', ('skya', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('AtmosphereSettings',), _mombasa_fog),
+    # Digsite's Mombasa Streets: no lighting changes (2026-12-16 18:14, started again: converted as Rooftops and
+    # Underground are; its own lighting is the Halo tools' unbaked placeholder, see NOTES.md)
+
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),

@@ -491,3 +491,10 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   also feeds decorators and the CPU fog). Not reproducible in the map: the level lighting key scaled only the BSP's
   shader constants, while the lightmap's coefficient scales also light every object that samples the lightmap
   (characters, weapons, crates), so those take the 0.58 here.
+  2026-12-16 18:14, started again (asked for): every Mombasa lighting change removed; converted as Rooftops and
+  Underground are (MCC_PROGRESSION, MCC_GAME, MCC_MAP_ID, MCC_CAMPAIGN_ID only). Why it differs from the others: its
+  lighting was never baked. Mombasa: '@@@fake_lightmap_primary/intensity_dxt5_@@@' (16x16, one colour per layer),
+  coefficient scales 0.11 0.057 0.047 0.048 0.169, one instance probe for 803 instances (660 with no lighting at
+  all), lightmap flags 2. Rooftops/Underground: 1024x1024 baked sc110/sc100 lightmaps, scales 5-24 / 69-614, 33 / 177
+  probes, flags 3. The placeholder converts byte for byte (texconv round-trip checks it); how MCC's renderer draws
+  an unbaked map is not known here.
