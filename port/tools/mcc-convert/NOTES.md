@@ -470,3 +470,7 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   resolves Digsite scenario paths from its levels). Prototype lighting: fake lightmap + one bright fake instance
   probe (143 single-probe instances in Mombasa); port CPU lightmap sampling now honours Endian 0 textures.
   MCC_PROBE_SCALE=0.0625 (asked for on Mombasa Streets): scales the Lbsp light probes (SH and dominant light).
+  Mombasa Streets' build settings (2026-12-16): MCC_PROBE_SCALE=0.25 MCC_PROBE_TINT=0.75,0.78,1.0
+  MCC_PROBE_UNLIT_INSTANCES=1 (no MCC_LIGHTMAP_SCALE), with the TAG_PATCHES (minimum luminance 0.1, bloom a quarter,
+  auto exposure target -1.02, range -4 to 6). The user's video at probe 1/16 and lightmap 0.35: streets and buildings
+  near black under a bright fog, auto exposure held down by the fog.
