@@ -8,7 +8,9 @@ SHARED = {'maps\\shared.map': '/home/claude/h3maps/req/sharedmcc.map'}
 # against the May 2025 one; Diamondback, Burnout, Reactor and Skybridge against the newer one)
 SHARED_BUILDS = {'maps\\shared.map': ['/home/claude/h3maps/req/sharedmcc.map', '/home/claude/h3maps/req/sharedmcc_2026.map',
                                       # the Digsite maps' (built with the mod tools, June 2023)
-                                      '/home/claude/h3maps/req/sharedmcc_digsite.map']}
+                                      '/home/claude/h3maps/req/sharedmcc_digsite.map'],
+                 # MCC ODST's campaign.map (the user's, 2026-12-16): three Digsite tags' resources
+                 'maps\\campaign.map': ['/home/claude/h3maps/req/campaignmcc_digsite.map']}
 
 
 class SharedVersionMismatch(Exception):
@@ -42,7 +44,7 @@ class MccResources:
             return self.c.m, self.c.sec_file[1] if self.page_base is None else self.page_base
         path = self.shared_paths[shared_index]
         if path not in self.files:
-            candidates = [c for c in SHARED_BUILDS.get(path, [SHARED[path]]) if os.path.exists(c)]
+            candidates = [c for c in (SHARED_BUILDS.get(path) or [SHARED[path]]) if os.path.exists(c)]
             pages = sorted((pg for pg in self.play['Pages'] if pg['SharedCacheIndex'] == shared_index
                             and pg['CompressionCodecIndex'] != -1), key=lambda pg: pg['BlockAddress'])
             pages = pages[::max(1, len(pages) // 16)] + pages[-4:]  # spread over the file (the builds share a start)

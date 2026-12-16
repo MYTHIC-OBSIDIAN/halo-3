@@ -505,3 +505,7 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   sun 0.8). Note: the earlier bloom changes went to TagTool's 'BloomIntensity', which the engine uses as bloom
   brightness. MCC_DIAG=nobloom|nofog|both builds the variants to tell them apart. Also: 3 tags need MCC's
   campaign.map (crate_tech_semi_short model, 020_base concrete_detail, turbine_bump) and are dropped.
+  20:37 MCC ODST's campaign.map (the user's, built Sep 2023) as the shared file 'maps\campaign.map'
+  (/home/claude/h3maps/req/campaignmcc_digsite.map): Mombasa's crate_tech_semi_short model, 020_base concrete_detail
+  and turbine_bump now convert (Rooftops gains concrete_detail; Underground unchanged). mccres: a shared path with no
+  SHARED entry no longer raises before SHARED_BUILDS is looked at.
