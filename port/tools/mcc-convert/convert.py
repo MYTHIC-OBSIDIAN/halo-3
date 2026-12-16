@@ -180,7 +180,7 @@ def map_refs(tree, fn):
                     st.append(x)
 
 
-# MCC_DIAG (diagnostic builds of Digsite's Mombasa Streets, 2026-12-16): nobloom, nofog or both, to see which of its
+# MCC_DIAG (diagnostic builds of Digsite's Mombasa Streets, 2026-12-16): nobloom, nofog, both or nolights, to see which of its
 # camera fx bloom and its atmosphere fog makes the distance and sky glow white where MCC shows neither. In the 360
 # engine the camera fx's third parameter (TagTool's 'BloomPoint') is the bloom intensity that scales the bloom
 # extract (camera_fx_settings.cpp: exposure, exposure sensitivity, white point, bloom intensity, bloom threshold,
@@ -197,6 +197,10 @@ def _fog_off(settings):
 
 if os.environ.get('MCC_DIAG') in ('nobloom', 'both'):
     TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_FX, ('BloomPoint', 'Strength'), 0.0))
+if os.environ.get('MCC_DIAG') == 'nolights':
+    # its four scenario light volumes (Halo 3 020_base's base_flicker: 10 units, intensity flickering up to 10)
+    TAG_PATCHES.append(('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'),
+                        ('LightVolumes',), []))
 if os.environ.get('MCC_DIAG') in ('nofog', 'both'):
     TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_SKY, ('AtmosphereSettings',), _fog_off))
 

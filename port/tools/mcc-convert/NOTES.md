@@ -509,3 +509,7 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   (/home/claude/h3maps/req/campaignmcc_digsite.map): Mombasa's crate_tech_semi_short model, 020_base concrete_detail
   and turbine_bump now convert (Rooftops gains concrete_detail; Underground unchanged). mccres: a shared path with no
   SHARED entry no longer raises before SHARED_BUILDS is looked at.
+  21:27 none of nobloom / nofog / both looked like MCC. The port's frames show large spheres of white light (around
+  the tether in the intro, pools on walls and floor at the start) that MCC lacks: Mombasa places four scenario light
+  volumes of Halo 3 020_base's base_flicker (10 units, intensity flickering 0.2 to 10); retail ODST maps place none
+  (h100, sc100: 0). MCC_DIAG=nolights drops them, to test.
