@@ -482,3 +482,7 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   MCC_PROBE_UNLIT_INSTANCES=1; TAG_PATCHES: auto exposure as retail h100's sky camera fx with target and range 1.83 stops
   up (-3.23, 2.58 to 4.33), bloom intensity 0, atmosphere scattering x1.36 and its colours x0.25 (_mombasa_fog).
   Objects lit by sampling the lightmap now take its 0.1 (the keys gave them 0.16).
+  2026-12-16 17:28: replaced by the user's second tuning (over the stock-exposure map): MCC_LIGHTMAP_SCALE=0.58
+  MCC_PROBE_SCALE=0.1 (others as before); auto exposure target and range 0.17 stops under h100's (-5.23, 0.58 to
+  2.33), bloom intensity 0.2125 x 0.11, atmosphere scattering x0.24 and sun x0.24 (fog colours unchanged). Objects lit
+  by sampling the lightmap now take its 0.58 (the keys left them at 1).
