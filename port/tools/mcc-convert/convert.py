@@ -98,10 +98,18 @@ TAG_PATCHES = [
      ('BloomIntensity', 'Strength'), 0.2125),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
+    # 2026-12-16 12:10: auto exposure as retail ODST's Mombasa Streets (h100's levels\atlas\h100\sky\h100_sky):
+    # a 1.75-stop range, so looking at the sky no longer swings the picture by up to 10 stops (asked for)
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 1.4),
+     ('Exposure', 'AutoBrightness'), -5.05889368057251),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [-4.0, 6.0]),
+     ('Exposure', 'ExposureRange'), [0.75, 2.5]),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('Exposure', 'MaximumChange'), 0.20000000298023224),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('Exposure', 'BlendSpeed'), 0.02500000037252903),
+    ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
+     ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
