@@ -82,10 +82,11 @@ TAG_PATCHES = [
     ('farm.map', KODIAK_TURRET, ('Seats', 0, 'EnterSeatString'), 'kodiak_enter_passenger'),
     # Digsite's Mombasa Streets keeps its own lighting, with two changes asked for (2026-12-15): its global lighting's
     # minimum luminance 0.1 (retail Mombasa's; the prototype's 1.0 lit its buildings white whatever their lighting),
-    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure: two
-    # stops off (asked for), then, the lighting made even, matched to the reference picture the user gave (its
-    # brightness about 3.3 stops over the user's video of that build): 1.3 stops over the prototype's target
-    # brightness (-4.32) and range (0.5 to 3.3 stops)
+    # its camera fx's bloom (intensity 0.85, inherent 0.1) a quarter (a tenth, then a quarter), and its exposure
+    # matched to the reference picture the user gave. Auto exposure sits at the top of its range in this dim
+    # placeholder lighting: with the range at 1.3 stops at most the user's video was far darker than the picture,
+    # at 4.6 (at least 1.8) far brighter; about 3.0 between them. The prototype's target brightness (-4.32), the
+    # range 2.0 to 3.0 stops
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
@@ -93,9 +94,9 @@ TAG_PATCHES = [
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 1.3),
+     ('Exposure', 'AutoBrightness'), -4.321928024291992),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [0.5 + 1.3, 3.299999952316284 + 1.3]),
+     ('Exposure', 'ExposureRange'), [2.0, 3.0]),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
