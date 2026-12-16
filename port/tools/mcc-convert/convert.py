@@ -89,7 +89,9 @@ TAG_PATCHES = [
     # the target 1.3 stops over the prototype's (-3.02, about the picture), the range opened below (-4 to the
     # prototype's 3.3) so it can reach it. That build's screenshot about two stops darker than the picture (by
     # median): the target 3.3 stops over the prototype's (-1.02), the range -4 to 6 so it does not stop short. The
-    # next video still 1.7 stops darker (its probe lighting made even as well): the target 5 stops over (0.68)
+    # next video still 1.7 stops darker: the target 5 stops over (0.68). With the probe made even (ambient) that came
+    # out 3.6 stops brighter than the picture: auto exposure, no longer held at its maximum by a dark scene, drives the
+    # picture to 2^target, so the target 3.6 under that (-2.92, 1.4 over the prototype's)
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
@@ -97,7 +99,7 @@ TAG_PATCHES = [
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 5.0),
+     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 1.4),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('Exposure', 'ExposureRange'), [-4.0, 6.0]),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock

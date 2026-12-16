@@ -476,3 +476,4 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   near black under a bright fog, auto exposure held down by the fog.
   2026-12-16 later: MCC_PROBE_AMBIENT=1 added to Mombasa Streets' settings (probe L0 only, no dominant light); auto
   exposure target 0.68 (+5 over the prototype's).
+  2026-12-16 10:20: probe scale 0.1 (ambient), auto exposure target -2.92 (+1.4 over the prototype's).
