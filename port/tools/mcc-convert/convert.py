@@ -65,15 +65,17 @@ _LS_PANEL = ('rmsh', 'levels\\multi\\riverworld\\shaders\\forerunner\\panel_gene
 _SA_BSP = ('sbsp', 'levels\\dlc2\\sanctuary\\sanctuary')
 _SA = 'levels\\dlc2\\sanctuary\\shaders\\'
 def _mombasa_fog(settings, thickness=0.24, brightness=1.0):
-    """Mombasa Streets' atmosphere as the user set it with the port's fog keys (2026-12-16): thickness scales the
-    scattering (BetaM, BetaP: the shader's rayleigh and mie terms), brightness the colours they bring in (the theta
-    prefixes: fog and mie colours) and, with the thickness, the sun's (its in-scatter is sun colour over scattering)"""
+    """Mombasa Streets' atmosphere as the user set it with the port's fog keys (2026-12-16). The keys scaled the
+    shader's scattering (BetaM, BetaP: its rayleigh and mie terms) by the thickness and its fog and mie colours (the
+    theta prefixes) by the brightness, leaving its in-scatter colour (sun colour over scattering) as it was. Here the
+    scattering takes the thickness and the theta prefixes thickness times brightness: in-scatter is that colour times
+    the theta prefixes, so the thinner scattering's larger ratio is taken back out of them and the sun itself (also
+    the decorators' and the CPU fog's) stays the map's"""
     for e in settings:
         e['BetaM'] = tuple(v * thickness for v in e['BetaM'])
         e['BetaP'] = tuple(v * thickness for v in e['BetaP'])
-        e['BetaMThetaPrefix'] = tuple(v * brightness for v in e['BetaMThetaPrefix'])
-        e['BetaPThetaPrefix'] = tuple(v * brightness for v in e['BetaPThetaPrefix'])
-        e['Intensity'] *= thickness * brightness
+        e['BetaMThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaMThetaPrefix'])
+        e['BetaPThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaPThetaPrefix'])
     return settings
 
 
