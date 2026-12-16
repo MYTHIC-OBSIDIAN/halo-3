@@ -519,3 +519,10 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   lightmap image (-1). If MCC lights an instance naming a lightmap image from the lightmap, all of Mombasa's are at
   the ground's level. MCC_DIAG=noprobe takes the 143 off the probe, to test. (The odst_recon flashlight attachment,
   'flashlight_intensity', is retail's: lit only with VISR on.)
+  23:34 screenshots, same spot (start, under the arch), against MCC: A (no bloom) and C (no bloom, no fog) whiter
+  than ever: the camera fx's 'BloomPoint' (engine bloom intensity) also drives auto exposure; B (no fog) loses the
+  white haze, so the fog made it, but leaves the placeholder-probe buildings far brighter than the rest (pillar 182,
+  building 135 against arch 8, left wall 0; MCC: 61, 53, 20, 26 out of 255). The 17:28 bake had put the user's bloom
+  key in 'BloomIntensity' instead of 'BloomPoint' (and the fog thickness in the sun), so it differed from their
+  test build. MCC_MOMBASA_TUNED=1 (with the 12:10 build settings and MCC_LIGHTMAP_SCALE=0.58) rebuilds that test
+  build as their keys made it; the one difference left: objects lit from the lightmap take its 0.58 too.

@@ -197,6 +197,41 @@ def _fog_off(settings):
 
 if os.environ.get('MCC_DIAG') in ('nobloom', 'both'):
     TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_FX, ('BloomPoint', 'Strength'), 0.0))
+def _mombasa_fog(settings, thickness=0.24, brightness=1.0):
+    """the port's fog keys put in the atmosphere settings: the keys scaled the shader's scattering (BetaM, BetaP) by
+    the thickness and its fog and mie colours (the theta prefixes) by the brightness, its in-scatter colour (sun over
+    scattering) left alone; here the scattering takes the thickness and the theta prefixes thickness times brightness
+    (in-scatter is that colour times the theta prefixes), so the sun itself stays the map's"""
+    for e in settings:
+        e['BetaM'] = tuple(v * thickness for v in e['BetaM'])
+        e['BetaP'] = tuple(v * thickness for v in e['BetaP'])
+        e['BetaMThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaMThetaPrefix'])
+        e['BetaPThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaPThetaPrefix'])
+    return settings
+
+
+if os.environ.get('MCC_MOMBASA_TUNED'):
+    # MCC_MOMBASA_TUNED (2026-12-16 23:40): the build the user tuned with the port's keys (the 12:10 map: stock
+    # h100 auto exposure, bloom brightness 0.2125 and threshold 0.025, minimum luminance 0.1, with MCC_PROBE_SCALE=0.1
+    # MCC_PROBE_AMBIENT=1 MCC_PROBE_TINT=0.75,0.78,1.0 MCC_PROBE_UNLIT_INSTANCES=1) and their keys' last values
+    # (exposure -0.17 stops, bloom x0.11, level lighting x0.58 as MCC_LIGHTMAP_SCALE, fog thickness x0.24) put in it
+    # as the keys applied them. The bloom key scaled the engine's bloom intensity, the camera fx's third parameter
+    # (TagTool 'BloomPoint'), which also sets what auto exposure measures (with it at 0 the picture went white);
+    # the earlier bake put it in 'BloomIntensity' (the bloom brightness) by mistake.
+    _P = 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'
+    TAG_PATCHES += [
+        ('Mombasa_Streets.map', ('chmt', _P), ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomIntensity', 'Strength'), 0.2125),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('InherentBloom', 'Strength'), 0.025),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomPoint', 'Strength'), 1.2 * 0.11),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'ExposureRange'), [0.75 - 0.17, 2.5 - 0.17]),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'MaximumChange'), 0.20000000298023224),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'BlendSpeed'), 0.02500000037252903),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
+        ('Mombasa_Streets.map', ('skya', _P), ('AtmosphereSettings',), _mombasa_fog),
+    ]
+
 if os.environ.get('MCC_DIAG') == 'nolights':
     # its four scenario light volumes (Halo 3 020_base's base_flicker: 10 units, intensity flickering up to 10)
     TAG_PATCHES.append(('Mombasa_Streets.map', ('scnr', 'digsite\\levels\\temp\\prototypes\\h100\\h100'),
