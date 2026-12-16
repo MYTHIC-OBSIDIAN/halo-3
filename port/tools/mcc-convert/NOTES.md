@@ -474,3 +474,5 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   MCC_PROBE_UNLIT_INSTANCES=1 (no MCC_LIGHTMAP_SCALE), with the TAG_PATCHES (minimum luminance 0.1, bloom a quarter,
   auto exposure target -1.02, range -4 to 6). The user's video at probe 1/16 and lightmap 0.35: streets and buildings
   near black under a bright fog, auto exposure held down by the fog.
+  2026-12-16 later: MCC_PROBE_AMBIENT=1 added to Mombasa Streets' settings (probe L0 only, no dominant light); auto
+  exposure target 0.68 (+5 over the prototype's).
