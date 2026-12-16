@@ -87,7 +87,8 @@ TAG_PATCHES = [
     # 2^target; the user's videos: target -6.32 (range up to 1.3 stops) far darker than the picture, target -3.02
     # with the range at least 1.8 stops (and 2.0 to 3.0, target -4.32) far brighter and pinned at that minimum. So
     # the target 1.3 stops over the prototype's (-3.02, about the picture), the range opened below (-4 to the
-    # prototype's 3.3) so it can reach it
+    # prototype's 3.3) so it can reach it. That build's screenshot about two stops darker than the picture (by
+    # median): the target 3.3 stops over the prototype's (-1.02), the range -4 to 6 so it does not stop short
     ('Mombasa_Streets.map', ('chmt', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
@@ -95,9 +96,9 @@ TAG_PATCHES = [
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
      ('InherentBloom', 'Strength'), 0.025),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 1.3),
+     ('Exposure', 'AutoBrightness'), -4.321928024291992 + 3.3),
     ('Mombasa_Streets.map', ('cfxs', 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'),
-     ('Exposure', 'ExposureRange'), [-4.0, 3.299999952316284]),
+     ('Exposure', 'ExposureRange'), [-4.0, 6.0]),
     # Beachhead's BSP has two materials with no shader of their own (shaders\invalid: the error texture) on rock
     # faces; given the map's sandstone rock (asked for, 2026-12-08)
     ('beachhead.map', _BH_BSP, ('Materials', 3, 'RenderMethod'), _BH_ROCK),
