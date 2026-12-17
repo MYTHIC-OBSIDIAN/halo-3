@@ -547,3 +547,6 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   fx\scenery_fx\fire\fire_large (an MCC particle template, matched to 360 _3_8_0_0_0_1_1_0_1_0 with black point on;
   drawn green and as a screen-wide plate up close) is substituted with stock fx\particles\fire\fire_large
   (substitutions_odst.json 'prt3', plan.load_subs). The effect's other particles were stock already.
+  13:29 reverted to test F lighting (asked for: "the converted maps never look like the settings entered"); the
+  stock ODST fire kept. Shipped: MCC_MOMBASA_TUNED=1 MCC_LIGHTMAP_SCALE=0.58 MCC_PROBE_AMBIENT=1
+  MCC_PROBE_TINT=0.75,0.78,1.0 MCC_PROBE_UNLIT_INSTANCES=1 MCC_PROBE_SCALE=0.1 with the plain Mombasa arguments.

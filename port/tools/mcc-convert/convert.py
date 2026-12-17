@@ -197,7 +197,7 @@ def _fog_off(settings):
 
 if os.environ.get('MCC_DIAG') in ('nobloom', 'both'):
     TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_FX, ('BloomPoint', 'Strength'), 0.0))
-def _mombasa_fog(settings, thickness=0.24 * 0.16, brightness=1.33):
+def _mombasa_fog(settings, thickness=0.24, brightness=1.0):
     """the port's fog keys put in the atmosphere settings. The keys scaled the shader's scattering (atmosphere
     constants 2-3) by the thickness, and its in-scatter colour (constant 1, sun over scattering) and fog and mie
     colours (4-5, the theta prefixes) by the brightness; in-scatter is constant 1 times the theta prefixes, so it took
@@ -227,14 +227,16 @@ if os.environ.get('MCC_MOMBASA_TUNED'):
     # lighting x0.11 (MCC_PROBE_SCALE 0.1 x 0.11 = 0.011), fog thickness x0.16 and brightness x1.33 (_mombasa_fog).
     # Not reproducible in the map: objects that sample the lightmap take the level's 0.16 rather than the object
     # key's 0.11 (geometry_sampling.cpp reads the same scale the BSP's shader constants do).
+    # 13:29 reverted to test F (asked for: the converted map did not look like the keys' settings); the values below
+    # are test F's again, with MCC_LIGHTMAP_SCALE=0.58 MCC_PROBE_SCALE=0.1.
     _P = 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'
     TAG_PATCHES += [
         ('Mombasa_Streets.map', ('chmt', _P), ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomIntensity', 'Strength'), 0.0),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomIntensity', 'Strength'), 0.2125),
         ('Mombasa_Streets.map', ('cfxs', _P), ('InherentBloom', 'Strength'), 0.025),
         ('Mombasa_Streets.map', ('cfxs', _P), ('BloomPoint', 'Strength'), 1.2 * 0.11),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17 + 2.63),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'ExposureRange'), [0.75 - 0.17 + 2.63, 2.5 - 0.17 + 2.63]),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'ExposureRange'), [0.75 - 0.17, 2.5 - 0.17]),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'MaximumChange'), 0.20000000298023224),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'BlendSpeed'), 0.02500000037252903),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
