@@ -1,9 +1,13 @@
 {
-  "_note": "MCC_GAME=odst: references in the Digsite ODST missions to Halo 3 weapons no ODST map has, given ODST's own (the SMG its silenced SMG, the magnum its automag), as the missions' own palettes already have them.",
-  "weap": {
-    "objects\\weapons\\rifle\\smg\\smg": "objects\\weapons\\rifle\\smg_silenced\\smg_silenced",
-    "objects\\weapons\\pistol\\magnum\\magnum": "objects\\weapons\\pistol\\automag\\automag"
-  },
-  "vehi": {},
-  "remove": []
+ "_note": "MCC_GAME=odst: references in the Digsite ODST missions to Halo 3 weapons no ODST map has, given ODST's own (the SMG its silenced SMG, the magnum its automag), as the missions' own palettes already have them.",
+ "weap": {
+  "objects\\weapons\\rifle\\smg\\smg": "objects\\weapons\\rifle\\smg_silenced\\smg_silenced",
+  "objects\\weapons\\pistol\\magnum\\magnum": "objects\\weapons\\pistol\\automag\\automag"
+ },
+ "vehi": {},
+ "remove": [],
+ "prt3": {
+  "fx\\particles\\fire\\rolling_fire_large": "fx\\particles\\fire\\fire_large"
+ },
+ "_note_prt3": "Mombasa Streets' MCC-only rolling fire (an MCC particle template; drawn green and as a screen-wide plate up close in the port) given stock ODST's large fire particle (asked for: 'just use stock odst's fire')"
 }

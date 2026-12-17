@@ -536,3 +536,14 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   MCC_PROBE_UNLIT_INSTANCES=1 MCC_PROBE_SCALE=0.1 with the plain Mombasa arguments. Tried and not kept: test G
   (+ MCC_LIGHTMAP_AMBIENT; same spot vs MCC out of 255: walls 77/32, ceiling 0/26, corridor end 30/64, floor 14/2)
   and test H (G with MCC_PROBE_SCALE 0.037). Still open: the black ceilings (MCC ~26).
+  2026-12-17 13:15 the keys again on the test F map, their last values put in (MCC_MOMBASA_TUNED; the user's log):
+  exposure +2.63 stops, bloom x0.00 (as bloom brightness 0: the key scaled only the bloom extract), level lighting
+  x0.16 (MCC_LIGHTMAP_SCALE=0.0928), object lighting x0.11 (MCC_PROBE_SCALE=0.011), fog thickness x0.16 and
+  brightness x1.33 (the key scaled constant 1 and the theta prefixes, so in-scatter took it squared). Objects that
+  sample the lightmap take 0.16 rather than 0.11 (one scale serves the BSP and geometry_sampling.cpp). Shipped:
+  MCC_MOMBASA_TUNED=1 MCC_LIGHTMAP_SCALE=0.0928 MCC_PROBE_AMBIENT=1 MCC_PROBE_TINT=0.75,0.78,1.0
+  MCC_PROBE_UNLIT_INSTANCES=1 MCC_PROBE_SCALE=0.011 with the plain Mombasa arguments.
+  Fire (asked for: "just use stock odst's fire"): the MCC-only rolling_fire_large particle in
+  fx\scenery_fx\fire\fire_large (an MCC particle template, matched to 360 _3_8_0_0_0_1_1_0_1_0 with black point on;
+  drawn green and as a screen-wide plate up close) is substituted with stock fx\particles\fire\fire_large
+  (substitutions_odst.json 'prt3', plan.load_subs). The effect's other particles were stock already.

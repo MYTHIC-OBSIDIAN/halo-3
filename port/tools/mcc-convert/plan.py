@@ -29,8 +29,9 @@ def load_subs():
     for g in ('weap', 'vehi'):
         for a, b in s.get(g, {}).items():
             out[a] = b.split(' (')[0]
-    # sounds by (group, name): sound scenery (ssce) objects share their looping sound's name and stay
-    for g in ('lsnd', 'snd!'):
+    # sounds by (group, name): sound scenery (ssce) objects share their looping sound's name and stay; particles
+    # by (group, name) as well (Mombasa Streets' MCC-only rolling fire given stock ODST's)
+    for g in ('lsnd', 'snd!', 'prt3'):
         for a, b in s.get(g, {}).items():
             out[(g, a)] = b
     return out

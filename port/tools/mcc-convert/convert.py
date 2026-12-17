@@ -197,16 +197,18 @@ def _fog_off(settings):
 
 if os.environ.get('MCC_DIAG') in ('nobloom', 'both'):
     TAG_PATCHES.append(('Mombasa_Streets.map', _MOMBASA_FX, ('BloomPoint', 'Strength'), 0.0))
-def _mombasa_fog(settings, thickness=0.24, brightness=1.0):
-    """the port's fog keys put in the atmosphere settings: the keys scaled the shader's scattering (BetaM, BetaP) by
-    the thickness and its fog and mie colours (the theta prefixes) by the brightness, its in-scatter colour (sun over
-    scattering) left alone; here the scattering takes the thickness and the theta prefixes thickness times brightness
-    (in-scatter is that colour times the theta prefixes), so the sun itself stays the map's"""
+def _mombasa_fog(settings, thickness=0.24 * 0.16, brightness=1.33):
+    """the port's fog keys put in the atmosphere settings. The keys scaled the shader's scattering (atmosphere
+    constants 2-3) by the thickness, and its in-scatter colour (constant 1, sun over scattering) and fog and mie
+    colours (4-5, the theta prefixes) by the brightness; in-scatter is constant 1 times the theta prefixes, so it took
+    the brightness squared. Here the scattering (BetaM, BetaP) takes the thickness, which divides constant 1 by it,
+    and the theta prefixes the thickness times the brightness squared; the sun itself stays the map's (it also lights
+    decorators and the CPU fog)"""
     for e in settings:
         e['BetaM'] = tuple(v * thickness for v in e['BetaM'])
         e['BetaP'] = tuple(v * thickness for v in e['BetaP'])
-        e['BetaMThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaMThetaPrefix'])
-        e['BetaPThetaPrefix'] = tuple(v * thickness * brightness for v in e['BetaPThetaPrefix'])
+        e['BetaMThetaPrefix'] = tuple(v * thickness * brightness ** 2 for v in e['BetaMThetaPrefix'])
+        e['BetaPThetaPrefix'] = tuple(v * thickness * brightness ** 2 for v in e['BetaPThetaPrefix'])
     return settings
 
 
@@ -218,14 +220,21 @@ if os.environ.get('MCC_MOMBASA_TUNED'):
     # as the keys applied them. The bloom key scaled the engine's bloom intensity, the camera fx's third parameter
     # (TagTool 'BloomPoint'), which also sets what auto exposure measures (with it at 0 the picture went white);
     # the earlier bake put it in 'BloomIntensity' (the bloom brightness) by mistake.
+    # 2026-12-17 13:15, the keys again on that map (test F, the build's), their last values put in as well (log
+    # 67c945a8): exposure +2.63 stops (auto exposure's target and range, as the key moved them), bloom x0.00 (the key
+    # scaled the bloom extract only, not what auto exposure measures: the bloom brightness 0 draws the same picture
+    # and leaves the exposure alone), level lighting x0.16 (MCC_LIGHTMAP_SCALE 0.58 x 0.16 = 0.0928), object
+    # lighting x0.11 (MCC_PROBE_SCALE 0.1 x 0.11 = 0.011), fog thickness x0.16 and brightness x1.33 (_mombasa_fog).
+    # Not reproducible in the map: objects that sample the lightmap take the level's 0.16 rather than the object
+    # key's 0.11 (geometry_sampling.cpp reads the same scale the BSP's shader constants do).
     _P = 'digsite\\levels\\temp\\prototypes\\lighting_effects\\atlas_prototype'
     TAG_PATCHES += [
         ('Mombasa_Streets.map', ('chmt', _P), ('PerObjectTypeSettings', 0, 'MinimumLuminance'), 0.1),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomIntensity', 'Strength'), 0.2125),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('BloomIntensity', 'Strength'), 0.0),
         ('Mombasa_Streets.map', ('cfxs', _P), ('InherentBloom', 'Strength'), 0.025),
         ('Mombasa_Streets.map', ('cfxs', _P), ('BloomPoint', 'Strength'), 1.2 * 0.11),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17),
-        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'ExposureRange'), [0.75 - 0.17, 2.5 - 0.17]),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightness'), -5.05889368057251 - 0.17 + 2.63),
+        ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'ExposureRange'), [0.75 - 0.17 + 2.63, 2.5 - 0.17 + 2.63]),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'MaximumChange'), 0.20000000298023224),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'BlendSpeed'), 0.02500000037252903),
         ('Mombasa_Streets.map', ('cfxs', _P), ('Exposure', 'AutoBrightnessDelay'), 0.05000000074505806),
