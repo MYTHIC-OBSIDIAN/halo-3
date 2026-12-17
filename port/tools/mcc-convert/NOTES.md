@@ -531,3 +531,8 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   nothing from the placeholder lightmap's linear terms while MCC lights them, so its direction disagrees with MCC's.
   MCC_LIGHTMAP_AMBIENT=1 keeps only the constant term (scales 1-4 to 0), as MCC_PROBE_AMBIENT does for the probe:
   test G is F with it.
+  2026-12-17 10:50 shipped Mombasa Streets lighting = test F (asked for: "revert to test f lighting"):
+  MCC_MOMBASA_TUNED=1 MCC_LIGHTMAP_SCALE=0.58 MCC_PROBE_AMBIENT=1 MCC_PROBE_TINT=0.75,0.78,1.0
+  MCC_PROBE_UNLIT_INSTANCES=1 MCC_PROBE_SCALE=0.1 with the plain Mombasa arguments. Tried and not kept: test G
+  (+ MCC_LIGHTMAP_AMBIENT; same spot vs MCC out of 255: walls 77/32, ceiling 0/26, corridor end 30/64, floor 14/2)
+  and test H (G with MCC_PROBE_SCALE 0.037). Still open: the black ceilings (MCC ~26).
