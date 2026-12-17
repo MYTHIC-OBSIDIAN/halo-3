@@ -2102,6 +2102,15 @@ class Converter:
             for e in t.get('CoefficientsMapScale') or []:
                 e['Scale'] *= lscale
             note('lightmap coefficient scales scaled', (ref[1].rsplit('\\', 1)[-1], lscale))
+        if os.environ.get('MCC_LIGHTMAP_AMBIENT'):
+            # MCC_LIGHTMAP_AMBIENT (Mombasa Streets, 2026-12-17): only the lightmap's constant SH term. Against MCC
+            # at the same spot its placeholder lightmap left surfaces facing down black (the arch: 0 of 255, MCC 25)
+            # and lit the floor; scales 1-3 (the linear terms) and 4 (the dominant light) to 0, for both the BSP's
+            # shader constants and the objects that sample it (geometry_sampling.cpp: coefficients 0-3, dominant 4)
+            cms = t.get('CoefficientsMapScale') or []
+            for i in range(1, min(5, len(cms))):
+                cms[i]['Scale'] = 0.0
+            note('lightmap reduced to its constant term', (ref[1].rsplit('\\', 1)[-1], len(cms)))
         return t
 
     def mcc_sLdT(self, ref, t):

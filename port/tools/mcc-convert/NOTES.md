@@ -526,3 +526,8 @@ map). The 36 textures in "Missing textures" are not in either: their MCC entries
   key in 'BloomIntensity' instead of 'BloomPoint' (and the fog thickness in the sun), so it differed from their
   test build. MCC_MOMBASA_TUNED=1 (with the 12:10 build settings and MCC_LIGHTMAP_SCALE=0.58) rebuilds that test
   build as their keys made it; the one difference left: objects lit from the lightmap take its 0.58 too.
+  2026-12-17 08:08 test F (MCC_MOMBASA_TUNED) matches the user's test build better. Against MCC at the same spot:
+  instance walls 123 (MCC 32), arch 0 (MCC 25), corridor end 9 (MCC 65), floor 10 (MCC 2): surfaces facing down get
+  nothing from the placeholder lightmap's linear terms while MCC lights them, so its direction disagrees with MCC's.
+  MCC_LIGHTMAP_AMBIENT=1 keeps only the constant term (scales 1-4 to 0), as MCC_PROBE_AMBIENT does for the probe:
+  test G is F with it.
