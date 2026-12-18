@@ -9062,7 +9062,7 @@ extern "C" void *port_find_companion(const char *path, int original,
     const char *base = path;
     for (const char *c = path; *c; ++c)
         if (*c == '/' || *c == '\\') base = c + 1;
-    const char *names[] = {original ? "halo3_shaders_performance.pack" : "halo3_shaders_xenos.pack",
+    const char *names[] = {original ? nullptr : "halo3_shaders_xenos.pack", // no Performance pack: the Original shaders have no companion
                            original ? nullptr : "halo3_shaders.pack",
                            original ? nullptr : "halo3_shaders.abi6.pack"};
     char exe[PORT_STORAGE_PATH] = {}, candidate[PORT_STORAGE_PATH], relative[80];

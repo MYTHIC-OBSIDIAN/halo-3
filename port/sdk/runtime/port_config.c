@@ -1037,8 +1037,7 @@ static int find_pack_file(const char *variable, const char *const *names, unsign
 // executable, in the portable game folder or in the data folder.
 static void find_shader_pack(const char *exe_directory, const char *data_directory)
 {
-    static const char *const k_names[] = { "halo3_shaders_xenos.pack", "halo3_shaders_all.pack", "halo3_shaders.pack",
-                                           "halo3_shaders_performance.pack" };
+    static const char *const k_names[] = { "halo3_shaders_xenos.pack", "halo3_shaders_all.pack", "halo3_shaders.pack" };
     // The renderer handles shaders/ in the effective data directory. Keep the Vulkan path automatic here
     // so it can try halo3_shaders.abi6.pack before falling back to the managed ABI 5 pack.
     const char *data_override = port_config_host_getenv("HALO3_DATA");

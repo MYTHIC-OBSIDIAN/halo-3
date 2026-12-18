@@ -243,16 +243,6 @@ fi
       for file in /src/port/data/pipeline_keys.bin /src/port/packaging/android/assets/*pipeline_keys.v2.*.bin; do
         [[ ! -f $file ]] || install -m644 "$file" "$1/"
       done
-      # The Performance shader pack (shaderpack --cleanroom, which needs dxc): build-pc/performance/ (a local copy, not
-      # in the repository), else tmp/work/performance-shaders/
-      local perf_pack="/src/build-pc/performance/halo3_shaders_performance.pack"
-      [[ -s $perf_pack ]] || perf_pack="/src/tmp/work/performance-shaders/halo3_shaders_performance.pack"
-      if [[ -s $perf_pack ]]; then
-        install -m644 "$perf_pack" "$1/halo3_shaders_performance.pack"
-      else
-        echo "ERROR: Missing Performance shader pack: $perf_pack" >&2
-        exit 1
-      fi
     }
 
     stage_fonts() {
