@@ -5,6 +5,8 @@
 // the list gets a seventh row, the sixth's definition one row (the sixth's step from the fifth) lower, and shows QUIT
 // without scrolling.
 // @flags /TP /O2 /Oc
+#include "interface/interface_constants_inline.h"
+#include "interface/interface_constants.h"
 #include "interface/gui_widget_tree.h"
 #include "interface/gui_list_widget_queries.h"
 #include "interface/user_interface_clock.h"
@@ -1556,6 +1558,21 @@ extern "C" void gui_widget_get_anchor_offset(c_gui_widget *widget, unsigned long
     case 9: offset->x = 0.0f; offset->y = height; break;
     default: offset->x = 0.0f; offset->y = 0.0f; break;
     }
+#if defined(HALO3_64BIT)
+    // PC: in authored units, as a keyframe's own origin is: scale_about_local_point and rotate_about_local_point scale
+    // the origin to the display, and the current bounds are at the display's size already. The 360 drew its menus at
+    // their authored size, where the two are one; above 1152x640 an anchored scale or rotation swung about a point
+    // too far off (at 4K three times as far).
+    const real_vector2d target_scale = interface_get_authoring_to_target_dimensions_scaling();
+    const real_vector2d conversion = interface_get_authoring_aspect_conversion_scaling(
+        (e_authored_ui_aspect_ratio)interface_get_closest_authored_ui_aspect_ratio());
+    const float scale_x = target_scale.i * conversion.i;
+    const float scale_y = target_scale.j * conversion.j;
+    if (scale_x > 0.0f)
+        offset->x /= scale_x;
+    if (scale_y > 0.0f)
+        offset->y /= scale_y;
+#endif
 }
 
 static __forceinline float gui_keyframe_transition_progress(long transition_type, const c_function_definition *custom_function,
