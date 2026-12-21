@@ -27,8 +27,12 @@ unsigned int PORT_MS_ABI port_storage_rename_replace(const char *xbox_from, cons
 // The host path of `name` in the port's own data directory (HALO3_DATA, else the host's user data directory: the parent
 // of the cache0 / cache1 drives, which the game may format), the directory created. For files the port keeps for
 // itself, such as the renderer's pipeline cache. A name may hold directories ("profiles/<xuid>/achievements.bin"), which
-// are created. Returns 1, or 0 when there is no data directory or the path is too long.
+// are created. Returns 1, or 0 when there is no data directory or the path is too long. Save data - names under
+// profiles/ and road_to_recon/ - is in the savegame folder beside data instead (HALO3_SAVEGAME).
 int port_storage_data_file(const char *name, char host_path[PORT_STORAGE_PATH]);
+// The host path of `name` in the savegame folder (HALO3_SAVEGAME, else beside the data directory), as
+// port_storage_data_file: the profiles' own content packages are kept there.
+int port_storage_savegame_file(const char *name, char host_path[PORT_STORAGE_PATH]);
 // Whole-file access to the files of the data directory (port_storage_data_file). Each returns 0 (ERROR_SUCCESS) or a
 // Win32 error. Read: *size the file's length; ERROR_FILE_NOT_FOUND when there is none, ERROR_INSUFFICIENT_BUFFER when it
 // holds more than `capacity` bytes. Write replaces the file atomically and durably (<name>.tmp, flushed, renamed over

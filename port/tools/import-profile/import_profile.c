@@ -316,12 +316,12 @@ static unsigned char *read_whole(const char *path, size_t *size, size_t cap)
     return buf;
 }
 
-// ---- the data folder (the same rules as port/sdk/kernel/storage_*.c) ----
+// ---- the save folder (the same rules as port/sdk/kernel/storage_*.c): savegame beside data ----
 
 static int default_data_dir(char *out)
 {
-    const char *data = getenv("HALO3_DATA");
-    if (data && data[0]) return snprintf(out, PATH_CAP, "%s", data) < PATH_CAP;
+    const char *save = getenv("HALO3_SAVEGAME");
+    if (save && save[0]) return snprintf(out, PATH_CAP, "%s", save) < PATH_CAP;
 #ifdef _WIN32
     char dir[PATH_CAP];
     unsigned long len = GetModuleFileNameA(NULL, dir, (unsigned long)sizeof(dir));
@@ -336,7 +336,7 @@ static int default_data_dir(char *out)
         const int m = snprintf(launcher, sizeof(launcher), "%.*s\\Halo3.exe", (int)(name - dir), dir);
         if (m > 0 && m < (int)sizeof(launcher) && is_file(launcher)) *name = 0;
     }
-    return snprintf(out, PATH_CAP, "%s\\data", dir) < PATH_CAP;
+    return snprintf(out, PATH_CAP, "%s\\savegame", dir) < PATH_CAP;
 #else
     const char *xdg = getenv("XDG_DATA_HOME");
     if (xdg && xdg[0]) return snprintf(out, PATH_CAP, "%s/halo3", xdg) < PATH_CAP;
@@ -474,12 +474,12 @@ static void usage(const char *self)
     report(
         "Halo 3 Xbox 360 profile importer\n"
         "Copies an Xbox 360 profile's Halo 3 progress (campaign, skulls, controls, emblem, service tag,\n"
-        "achievements) into the port's data folder as a local profile with the same gamertag.\n\n"
+        "achievements) into the port's save folder as a local profile with the same gamertag.\n\n"
         "Usage:\n"
-        "  %s <profile file | folder> [data folder] [--gamertag NAME] [--force]\n\n"
+        "  %s <profile file | folder> [save folder] [--gamertag NAME] [--force]\n\n"
         "  profile file   the profile package from the console: Content\\<XUID>\\FFFE07D1\\00010000\\<XUID>\n"
         "  folder         a folder holding one (a copied Content or <XUID> folder)\n"
-        "  data folder    default: $HALO3_DATA, else data beside Halo3.exe (Windows) or\n"
+        "  save folder    default: $HALO3_SAVEGAME, else savegame beside Halo3.exe (Windows) or\n"
         "                 ~/.local/share/halo3 (Linux)\n"
         "  --gamertag     the port profile's name (default: the profile's gamertag)\n"
         "  --force        replace that profile's progress if it already has some (the old files are\n"

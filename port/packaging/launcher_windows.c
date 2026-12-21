@@ -95,6 +95,7 @@ typedef struct {
     wchar_t here_dir[PATH_CAP];
     wchar_t bin_dir[PATH_CAP];
     wchar_t data_dir[PATH_CAP];
+    wchar_t save_dir[PATH_CAP]; // savegame, beside data: the save data (HALO3_SAVEGAME for the game)
     wchar_t iso_path[PATH_CAP];
     wchar_t disc_path[PATH_CAP];
     wchar_t saved_disc_path[PATH_CAP];
@@ -269,6 +270,34 @@ static void ensure_dir_recursive(const wchar_t *path) {
         }
     }
     CreateDirectoryW(tmp, NULL);
+}
+
+// Save data from before the savegame folder, moved from data to savegame once: whole folders, renamed (both are beside
+// each other, on one volume). The game keeps all of it in one place (HALO3_SAVEGAME), so it is moved together or not at
+// all: when one cannot be moved, those moved already go back and the data folder is used as before (0).
+static int move_save_data(void) {
+    static const wchar_t *const k_folders[] = { L"profiles", L"content", L"road_to_recon" };
+    int moved[3] = { 0, 0, 0 };
+    for (int i = 0; i < 3; i++) {
+        wchar_t from[PATH_CAP], to[PATH_CAP];
+        if (!join_path(from, PATH_CAP, g_cfg.data_dir, k_folders[i]) || !join_path(to, PATH_CAP, g_cfg.save_dir, k_folders[i]))
+            goto undo;
+        if (!dir_exists(from) || dir_exists(to))
+            continue;
+        ensure_dir_recursive(g_cfg.save_dir);
+        if (!MoveFileExW(from, to, 0))
+            goto undo;
+        moved[i] = 1;
+    }
+    return 1;
+undo:
+    for (int i = 0; i < 3; i++) {
+        wchar_t from[PATH_CAP], to[PATH_CAP];
+        if (moved[i] && join_path(from, PATH_CAP, g_cfg.data_dir, k_folders[i]) &&
+            join_path(to, PATH_CAP, g_cfg.save_dir, k_folders[i]))
+            MoveFileExW(to, from, 0);
+    }
+    return 0;
 }
 
 static void read_small_text_file(const wchar_t *path, wchar_t *out, size_t cap) {
@@ -454,11 +483,11 @@ static void add_profile_unique(const char *tag) {
     g_cfg.profile_count++;
 }
 
-// The game's created profiles (data\\profiles\\catalog.txt, port/sdk/xam/profiles.c), including those Import 360
+// The game's created profiles (savegame\\profiles\\catalog.txt, port/sdk/xam/profiles.c), including those Import 360
 // Profile.exe adds, into the gamertag list: read at start and again whenever the window is activated.
 static void add_catalog_profiles(void) {
     wchar_t cat_path[PATH_CAP];
-    join_path(cat_path, PATH_CAP, g_cfg.data_dir, L"profiles\\catalog.txt");
+    join_path(cat_path, PATH_CAP, g_cfg.save_dir, L"profiles\\catalog.txt");
     FILE *cf = _wfopen(cat_path, L"rb");
     if (cf) {
         char line[128];
@@ -579,7 +608,7 @@ static int commit_selected_profile(wchar_t *err_out, size_t err_cap) {
     if (!gamertag_ieq(cleaned, "Player 1") && !gamertag_ieq(cleaned, "Player 2") &&
         !gamertag_ieq(cleaned, "Player 3") && !gamertag_ieq(cleaned, "Player 4")) {
         wchar_t prof_dir[PATH_CAP], cat_path[PATH_CAP];
-        join_path(prof_dir, PATH_CAP, g_cfg.data_dir, L"profiles");
+        join_path(prof_dir, PATH_CAP, g_cfg.save_dir, L"profiles");
         ensure_dir_recursive(prof_dir);
         join_path(cat_path, PATH_CAP, prof_dir, L"catalog.txt");
 
@@ -1641,9 +1670,9 @@ static void import_360_profile(HWND hwnd) {
     CoTaskMemFree(pidl);
     char path[PATH_CAP], data[PATH_CAP];
     BOOL lossy = FALSE, data_lossy = FALSE;
-    ensure_dir_recursive(g_cfg.data_dir);
+    ensure_dir_recursive(g_cfg.save_dir); // the profile goes in savegame\profiles
     if (!have || !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder, -1, path, sizeof(path), NULL, &lossy) || lossy ||
-        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.data_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
+        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.save_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
         data_lossy) {
         MessageBoxW(hwnd, L"That folder's path cannot be read. Move the profile folder somewhere with a plain name "
                           L"(for example C:\\360 Profile) and try again.",
@@ -1701,7 +1730,7 @@ static void import_maps_and_modes(HWND hwnd) {
     CoTaskMemFree(pidl);
     char path[PATH_CAP], data[PATH_CAP], builtin[PATH_CAP] = {0};
     BOOL lossy = FALSE, data_lossy = FALSE, builtin_lossy = FALSE;
-    ensure_dir_recursive(g_cfg.data_dir);
+    ensure_dir_recursive(g_cfg.save_dir); // the variants go in savegame\content
     // the Forge maps every profile already has (bin\builtin): not imported again
     wchar_t wbuiltin[PATH_CAP];
     if (!join_path(wbuiltin, PATH_CAP, g_cfg.bin_dir, L"builtin") ||
@@ -1709,7 +1738,7 @@ static void import_maps_and_modes(HWND hwnd) {
         builtin_lossy)
         builtin[0] = 0;
     if (!have || !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, folder, -1, path, sizeof(path), NULL, &lossy) || lossy ||
-        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.data_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
+        !WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, g_cfg.save_dir, -1, data, sizeof(data), NULL, &data_lossy) ||
         data_lossy) {
         MessageBoxW(hwnd, L"That folder's path cannot be read. Move the folder somewhere with a plain name "
                           L"(for example C:\\360 Maps) and try again.",
@@ -2375,7 +2404,7 @@ static void draw_owner_button(const DRAWITEMSTRUCT *dis) {
 // ---- the gamerpic picker: bin\media\gamerpics\000.png on (000 the default), one per profile ----
 // The picture sits at the right of the card with an arrow on each side (as OpenCE's achievements header): the arrows,
 // or the mouse wheel over the picture, cycle the pictures, and the choice is the profile's
-// (data\profiles\gamerpics.txt, "<n> <gamertag>"). GDI+ (gdiplus.dll, loaded at run time) decodes and scales them.
+// (savegame\profiles\gamerpics.txt, "<n> <gamertag>"). GDI+ (gdiplus.dll, loaded at run time) decodes and scales them.
 typedef struct { UINT32 version; void *debug_callback; BOOL no_background_thread; BOOL no_external_codecs; } gp_input;
 typedef int(WINAPI *gp_startup_fn)(ULONG_PTR *, const gp_input *, void *);
 typedef int(WINAPI *gp_path_fn)(const WCHAR *, void **);
@@ -2813,12 +2842,12 @@ static RECT skip_checkbox_rect(void) {
 static const wchar_t *const k_plates[] = { L"None", L"Bungie.net", L"Bungie Pro", L"Bungie Staff" };
 #define PLATE_COUNT ((int)(sizeof(k_plates) / sizeof(k_plates[0])))
 
-// data\profiles\<file>: a line per profile "<value> .. <gamertag>" (exp.txt: the EXP; skills.txt: the Highest Skill;
+// savegame\profiles\<file>: a line per profile "<value> .. <gamertag>" (exp.txt: the EXP; skills.txt: the Highest Skill;
 // nameplates.txt: the k_plates index; games.txt: the Ranked, Social and Custom games), read by the game
 // (port/sdk/online/xlive_offline.cpp)
 static int profile_file_path(const wchar_t *file, wchar_t *path) {
     wchar_t dir[PATH_CAP];
-    if (!join_path(dir, PATH_CAP, g_cfg.data_dir, L"profiles")) return 0;
+    if (!join_path(dir, PATH_CAP, g_cfg.save_dir, L"profiles")) return 0;
     ensure_dir_recursive(dir);
     return join_path(path, PATH_CAP, dir, file);
 }
@@ -2897,7 +2926,7 @@ static void save_profile_line(const wchar_t *file, const char *gamertag, int v0,
     save_profile_values(file, gamertag, v, v1 < 0 ? 1 : 2);
 }
 
-// The Ranked, Social and Custom games entered for the profile (data\profiles\games.txt, "<ranked> <social> <custom>
+// The Ranked, Social and Custom games entered for the profile (savegame\profiles\games.txt, "<ranked> <social> <custom>
 // <gamertag>", each 0..100000: the player details screen shows them and the service record's Training pin counts their
 // total, port/sdk/online/xlive_offline.cpp: port_profile_games), else 0
 static void games_for_profile(const char *gamertag, int values[3]) {
@@ -2934,14 +2963,14 @@ static int plate_for_profile(const char *gamertag) {
     return profile_line_lookup(L"nameplates.txt", gamertag, 1, &value) && value < PLATE_COUNT ? value : 0;
 }
 
-// The profile's Highest Skill (data\profiles\skills.txt, "<skill> <gamertag>": the 1-50 skill the game shows beside its
+// The profile's Highest Skill (savegame\profiles\skills.txt, "<skill> <gamertag>": the 1-50 skill the game shows beside its
 // rank, and which with its EXP gives the rank, port/sdk/online/xlive_offline.cpp: port_profile_skill), else 1
 static int skill_for_profile(const char *gamertag) {
     int value;
     return profile_line_lookup(L"skills.txt", gamertag, 1, &value) && value >= 1 && value <= 50 ? value : 1;
 }
 
-// The profile's EXP (data\profiles\exp.txt, "<exp> <gamertag>", 0..100000, port/sdk/online/xlive_offline.cpp:
+// The profile's EXP (savegame\profiles\exp.txt, "<exp> <gamertag>", 0..100000, port/sdk/online/xlive_offline.cpp:
 // port_profile_experience); a profile with a rank an earlier launcher chose and no EXP yet is given the least EXP and
 // skill that rank takes, saved. Else 0.
 static int exp_for_profile(const char *gamertag) {
@@ -2959,7 +2988,7 @@ static int exp_for_profile(const char *gamertag) {
 // The gamertag in the box, UTF-8
 static void current_gamertag(char *out, int cap);
 
-// The profile's gamerpic (data\profiles\gamerpics.txt), or 000 (the default)
+// The profile's gamerpic (savegame\profiles\gamerpics.txt), or 000 (the default)
 static void gamerpic_load_for_profile(const char *gamertag) {
     int value;
     gamerpic_init();
@@ -3845,15 +3874,18 @@ static void ensure_hd_map_icons(void) {
 #endif
 }
 
-// Road to Recon (port/sdk/online/xlive_offline.cpp): Halo 3's data folder noted for the current Windows user, where
-// Halo 3: ODST's launcher finds it (HKCU\Software\Halo 3 PC\DataFolder), so both games write the Vidmaster
-// achievements a profile has unlocked to the same road_to_recon folder.
+// Road to Recon (port/sdk/online/xlive_offline.cpp): Halo 3's savegame folder noted for the current Windows user, where
+// Halo 3: ODST's launcher finds it (HKCU\Software\Halo 3 PC\SaveFolder; DataFolder too, for an ODST build from before
+// the savegame folder), so both games write the Vidmaster achievements a profile has unlocked to the same road_to_recon
+// folder.
 static void note_data_folder(void) {
     HKEY key;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Halo 3 PC", 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS)
         return;
     RegSetValueExW(key, L"DataFolder", 0, REG_SZ, (const BYTE *)g_cfg.data_dir,
                    (DWORD)((wcslen(g_cfg.data_dir) + 1) * sizeof(wchar_t)));
+    RegSetValueExW(key, L"SaveFolder", 0, REG_SZ, (const BYTE *)g_cfg.save_dir,
+                   (DWORD)((wcslen(g_cfg.save_dir) + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
 }
 
@@ -3863,6 +3895,7 @@ static int launch_game(void) {
     note_data_folder();
 
     SetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir);
+    SetEnvironmentVariableW(L"HALO3_SAVEGAME", g_cfg.save_dir);
     SetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path);
     SetEnvironmentVariableW(L"HALO3_SHADER_PACK", g_cfg.custom_shader_pack ? g_cfg.shader_pack : NULL);
     wchar_t odst_menu[PATH_CAP];
@@ -3981,12 +4014,17 @@ static int init_defaults(void) {
     join_path(f, PATH_CAP, g_cfg.here_dir, L"SHADER_ABI");
     read_small_text_file(f, g_cfg.shader_abi, 64);
 
-    // always portable: data and halo3.ini in .\data next to Halo3.exe (HALO3_DATA / HALO3_CONFIG still override)
+    // always portable: data and halo3.ini in .\data, the save data (profiles, saved games, Road to Recon) in .\savegame,
+    // next to Halo3.exe (HALO3_DATA / HALO3_SAVEGAME / HALO3_CONFIG still override)
     g_cfg.portable_mode = 1;
 
     len = GetEnvironmentVariableW(L"HALO3_DATA", g_cfg.data_dir, PATH_CAP);
     if (len >= PATH_CAP) return 0;
     if (!len && !join_path(g_cfg.data_dir, PATH_CAP, g_cfg.here_dir, L"data"))
+        return 0;
+    len = GetEnvironmentVariableW(L"HALO3_SAVEGAME", g_cfg.save_dir, PATH_CAP);
+    if (len >= PATH_CAP) return 0;
+    if (!len && !join_path(g_cfg.save_dir, PATH_CAP, g_cfg.here_dir, L"savegame"))
         return 0;
 
     if (GetEnvironmentVariableW(L"HALO3_DISC", g_cfg.disc_path, PATH_CAP) >= PATH_CAP) return 0;
@@ -4126,10 +4164,16 @@ static int parse_args(int argc, wchar_t **argv) {
         }
     }
 
-    if (!absolute_path(g_cfg.data_dir, g_cfg.data_dir) ||
+    if (!absolute_path(g_cfg.data_dir, g_cfg.data_dir) || !absolute_path(g_cfg.save_dir, g_cfg.save_dir) ||
         (g_cfg.disc_path[0] && !absolute_path(g_cfg.disc_path, g_cfg.disc_path)))
         goto path_error;
     if (!game_path_supported(g_cfg.data_dir, sizeof("\\shaders\\halo3_shaders.abi6.pack") - 1))
+        goto game_path_error;
+    // the save data in savegame beside data (profiles, their content packages, Road to Recon's files); that of an
+    // earlier build moved from data once, or, when it cannot be, used there
+    if (!move_save_data())
+        wcscpy(g_cfg.save_dir, g_cfg.data_dir);
+    if (!game_path_supported(g_cfg.save_dir, 64))
         goto game_path_error;
     if (g_cfg.custom_shader_pack) {
         if (!absolute_path(g_cfg.shader_pack, g_cfg.shader_pack)) goto path_error;

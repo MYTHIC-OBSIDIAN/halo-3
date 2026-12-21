@@ -175,10 +175,49 @@ static int port_resolve_data_root(char base[PORT_STORAGE_PATH])
     return 0;
 }
 
-int port_storage_data_file(const char *name, char host_path[PORT_STORAGE_PATH])
+// PC: the save data - the profiles, Road to Recon's files and the profiles' own content packages (saved games, films,
+// screenshots, variants) - lives in a savegame folder beside data (HALO3_SAVEGAME, which the launcher sets; else
+// <data root>/../savegame when the data root is a folder named data, else <data root>/savegame).
+static int port_resolve_savegame_root(char base[PORT_STORAGE_PATH])
+{
+    const char *override = getenv("HALO3_SAVEGAME");
+    if (override != 0 && override[0] != 0)
+        return port_copy_trimmed_root(base, override);
+    char data[PORT_STORAGE_PATH];
+    if (!port_resolve_data_root(data))
+        return 0;
+    port_size n = port_str_len(data);
+    while (n > 1 && (data[n - 1] == '\\' || data[n - 1] == '/'))
+        data[--n] = 0;
+    port_size s = n;
+    while (s > 0 && data[s - 1] != '\\' && data[s - 1] != '/')
+        s--;
+    if (s > 1 && n - s == 4 && (data[s] | 32) == 'd' && (data[s + 1] | 32) == 'a' && (data[s + 2] | 32) == 't' &&
+        (data[s + 3] | 32) == 'a') {
+        data[s - 1] = 0; // its parent
+        return port_join_subpath(base, data, "savegame");
+    }
+    return port_join_subpath(base, data, "savegame");
+}
+
+// Whether data name `name` is save data (port_resolve_savegame_root): profiles/..., road_to_recon/...
+static int port_storage_name_is_save(const char *name)
+{
+    static const char *const k_prefixes[] = { "profiles", "road_to_recon" };
+    for (unsigned i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
+        const char *p = k_prefixes[i], *q = name;
+        while (*p != 0 && *q == *p)
+            p++, q++;
+        if (*p == 0 && (*q == 0 || *q == '/' || *q == '\\'))
+            return 1;
+    }
+    return 0;
+}
+
+static int port_storage_file_in(int save, const char *name, char host_path[PORT_STORAGE_PATH])
 {
     char base[PORT_STORAGE_PATH];
-    if (name == 0 || name[0] == 0 || !port_resolve_data_root(base) ||
+    if (name == 0 || name[0] == 0 || !(save ? port_resolve_savegame_root(base) : port_resolve_data_root(base)) ||
         port_host_make_directories(base) != PORT_ERROR_SUCCESS || !port_join_subpath(host_path, base, name))
         return 0;
     // a name with directories in it ("profiles/<xuid>/achievements.bin"): those directories too
@@ -193,6 +232,16 @@ int port_storage_data_file(const char *name, char host_path[PORT_STORAGE_PATH])
             return 0;
     }
     return 1;
+}
+
+int port_storage_data_file(const char *name, char host_path[PORT_STORAGE_PATH])
+{
+    return port_storage_file_in(name != 0 && port_storage_name_is_save(name), name, host_path);
+}
+
+int port_storage_savegame_file(const char *name, char host_path[PORT_STORAGE_PATH])
+{
+    return port_storage_file_in(1, name, host_path);
 }
 
 port_dword PORT_MS_ABI port_storage_data_read(const char *name, void *buffer, port_dword capacity, port_dword *size)
