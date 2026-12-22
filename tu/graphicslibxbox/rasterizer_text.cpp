@@ -70,6 +70,7 @@
 #include "text/draw_string.h"
 #include "text/font_package_types.h"
 #include "../../port/probe/extra/hd_text_atlas.h"
+#include "../../port/sdk/input/keycap.h"
 
 // @address 0x10b0 k_font_cache_vtable
 
@@ -1454,7 +1455,8 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
         float scale = get_scale_internal();
         float cosine_rotation = m_cosine;
         real_vector2d render_scale = rasterizer_text_get_aspect_ratio_scaling();
-        const int conduit_size = port_ui_hd_text_enabled() ? rasterizer_text_conduit_size(texture_index) : 0;
+        const bool hd_text = port_ui_hd_text_enabled();
+        const int conduit_size = hd_text ? rasterizer_text_conduit_size(texture_index) : 0;
         const unsigned int pixel_height = conduit_size > 0 && port_ui_hd_text_prepare_atlas()
             ? (unsigned int)(conduit_size * scale * render_scale.j + 0.5f) : 0;
         rectangle2d bounds;
@@ -1499,7 +1501,30 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
             real_rectangle2d hd_uv;
             D3DTexture *hd_texture = NULL;
             bool icon = false;
-            if (pixel_height && character.character >= 0xe100 && character.character <= 0xe111 &&
+            if (hd_text && character.character >= k_keycap_first &&
+                character.character < k_keycap_first + k_keycap_color_count * k_keycap_stride &&
+                hardware_character->font_character_pointer)
+            {
+                // HD Text: a keyboard or mouse key drawn taller than its strike (a 4K menu's 21 px key is 63 px) is
+                // the same key from a 48 or 96 px atlas. The quad and its colour are the strike's, its drop shadow too:
+                // only the texels it shows are finer.
+                const s_font_character *metrics = hardware_character->font_character_pointer;
+                const float shown = (float)metrics->height * scale * render_scale.j;
+                if (metrics->width > 0 && metrics->height > 0 && shown > (float)metrics->height * 1.05f)
+                    hd_texture = port_ui_keycap_glyph(character.character, shown, &hd_uv);
+                if (hd_texture)
+                {
+                    // the quad shows texels tx .. tx + width, ty .. ty + height of the key's tile
+                    const float u0 = hd_uv.x0, v0 = hd_uv.y0;
+                    const float du = (hd_uv.x1 - hd_uv.x0) / (float)metrics->width;
+                    const float dv = (hd_uv.y1 - hd_uv.y0) / (float)metrics->height;
+                    hd_uv.x0 = u0 + tx * du;
+                    hd_uv.x1 = u0 + (tx + width) * du;
+                    hd_uv.y0 = v0 + ty * dv;
+                    hd_uv.y1 = v0 + (ty + height) * dv;
+                }
+            }
+            else if (pixel_height && character.character >= 0xe100 && character.character <= 0xe111 &&
                 hardware_character->font_character_pointer)
             {
                 // HD Text: a controller button glyph is the button's icon, square in the glyph's cell, in its own
@@ -1615,7 +1640,7 @@ bool c_rasterizer_draw_string::render_glyphs_with_color_and_offset(c_font_cache 
                     }
                 }
             }
-            if (pixel_height)
+            if (hd_text)
             {
                 hd_textures[triangle_count / 2] = hd_texture;
                 has_hd_glyphs |= hd_texture != NULL;
